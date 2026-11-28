@@ -372,11 +372,16 @@ impl Specializer {
                 else {
                     return None;
                 };
+                let variant = if is_prelude_enum(&name, "Option") {
+                    "Some"
+                } else {
+                    "Ok"
+                };
                 self.enum_declarations
                     .get(&name)?
                     .variants
                     .iter()
-                    .find(|variant| variant.name == "Ok")?
+                    .find(|candidate| candidate.name == variant)?
                     .payload
                     .first()
                     .cloned()

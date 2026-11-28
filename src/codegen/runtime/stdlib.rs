@@ -1,10 +1,38 @@
 use super::super::*;
 
 impl<'ctx> Codegen<'ctx> {
+    /// Runtime C helpers must not reuse a user-defined Vaca function that
+    /// happens to have the same LLVM symbol name.
+    fn reject_runtime_libc_collisions(
+        &self,
+        program: &Program,
+        names: &[&str],
+    ) -> Result<(), Diagnostic> {
+        for name in names {
+            if let Some(function) = program
+                .functions
+                .iter()
+                .find(|function| function.name == *name)
+            {
+                return Err(Diagnostic::at(
+                    function.span.into(),
+                    format!(
+                        "function `{name}` conflicts with a C library function used by the standard library"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Emit native primitives used by the Vaca-written standard library. They
     /// use names beginning with `__std_` and are resolved like ordinary
     /// functions by sema, but their bodies are supplied by the compiler.
-    pub(in crate::codegen) fn emit_std_string_builtins(&mut self) -> Result<(), Diagnostic> {
+    pub(in crate::codegen) fn emit_std_string_builtins(
+        &mut self,
+        program: &Program,
+    ) -> Result<(), Diagnostic> {
+        self.reject_runtime_libc_collisions(program, &["strstr", "snprintf"])?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i8_type = self.context.i8_type();
         let i64_type = self.i64_type();
@@ -366,7 +394,11 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    pub(in crate::codegen) fn emit_std_io_builtins(&mut self) -> Result<(), Diagnostic> {
+    pub(in crate::codegen) fn emit_std_io_builtins(
+        &mut self,
+        program: &Program,
+    ) -> Result<(), Diagnostic> {
+        self.reject_runtime_libc_collisions(program, &["free"])?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
@@ -379,6 +411,21 @@ impl<'ctx> Codegen<'ctx> {
             .module
             .get_function("vaca_alloc")
             .ok_or("missing allocator runtime function")?;
+        let free = self.module.get_function("free").unwrap_or_else(|| {
+            self.module.add_function(
+                "free",
+                self.context.void_type().fn_type(&[pointer.into()], false),
+                None,
+            )
+        });
+        let ferror = self.module.get_function("ferror").unwrap_or_else(|| {
+            self.module
+                .add_function("ferror", i32_type.fn_type(&[pointer.into()], false), None)
+        });
+        let stdin = self
+            .module
+            .get_global("stdin")
+            .unwrap_or_else(|| self.module.add_global(pointer, None, "stdin"));
         let read_line = self.module.add_function(
             "vaca_std_read_line",
             i64_type.fn_type(&[pointer.into()], false),
@@ -392,6 +439,10 @@ impl<'ctx> Codegen<'ctx> {
         let eof = self.context.append_basic_block(read_line, "line.eof");
         let finish = self.context.append_basic_block(read_line, "line.finish");
         let invalid = self.context.append_basic_block(read_line, "line.invalid");
+        let read_error = self
+            .context
+            .append_basic_block(read_line, "line.read.error");
+        let discard = self.context.append_basic_block(read_line, "line.discard");
         self.builder.position_at_end(entry);
         let slot = read_line
             .get_nth_param(0)
@@ -486,7 +537,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(not_eof);
         self.builder
-            .build_conditional_branch(nul_test, invalid, not_nul)
+            .build_conditional_branch(nul_test, discard, not_nul)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(not_nul);
         self.builder
@@ -675,6 +726,34 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(eof);
+        let stdin_stream = self
+            .builder
+            .build_load(pointer, stdin.as_pointer_value(), "line.stdin")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let read_status = self
+            .builder
+            .build_call(ferror, &[stdin_stream.into()], "line.ferror")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("ferror returned void")?
+            .into_int_value();
+        let read_failed = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                read_status,
+                i32_type.const_zero(),
+                "line.read.failed",
+            )
+            .map_err(|error| error.to_string())?;
+        let eof_check = self.context.append_basic_block(read_line, "line.eof.check");
+        self.builder
+            .build_conditional_branch(read_failed, read_error, eof_check)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(eof_check);
         let eof_length = self
             .builder
             .build_load(i64_type, length_slot, "line.eof.length")
@@ -727,14 +806,71 @@ impl<'ctx> Codegen<'ctx> {
             .build_return(Some(&i64_type.const_zero()))
             .map_err(|error| error.to_string())?;
 
-        self.builder.position_at_end(finish);
-        self.builder
-            .build_return(Some(&i64_type.const_all_ones()))
+        for (block, status, label) in [
+            (finish, i64_type.const_all_ones(), "line.finish.free"),
+            (invalid, i64_type.const_int(1, false), "line.invalid.free"),
+            (
+                read_error,
+                i64_type.const_int(2, false),
+                "line.read.error.free",
+            ),
+        ] {
+            self.builder.position_at_end(block);
+            let buffer = self
+                .builder
+                .build_load(pointer, buffer_slot, label)
+                .map_err(|error| error.to_string())?
+                .into_pointer_value();
+            self.builder
+                .build_call(free, &[buffer.into()], label)
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_return(Some(&status))
+                .map_err(|error| error.to_string())?;
+        }
+
+        self.builder.position_at_end(discard);
+        let discarded = self
+            .builder
+            .build_call(getchar, &[], "line.discard.getchar")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("getchar returned void")?
+            .into_int_value();
+        let at_eof = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                discarded,
+                i32_type.const_all_ones(),
+                "line.discard.eof",
+            )
             .map_err(|error| error.to_string())?;
-        self.builder.position_at_end(invalid);
-        self.builder
-            .build_return(Some(&i64_type.const_int(1, false)))
+        let at_newline = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                discarded,
+                i32_type.const_int(10, false),
+                "line.discard.newline",
+            )
             .map_err(|error| error.to_string())?;
+        let discard_end = self
+            .builder
+            .build_or(at_eof, at_newline, "line.discard.end")
+            .map_err(|error| error.to_string())?;
+        let discard_next = self
+            .context
+            .append_basic_block(read_line, "line.discard.next");
+        self.builder
+            .build_conditional_branch(discard_end, invalid, discard_next)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(discard_next);
+        self.builder
+            .build_unconditional_branch(discard)
+            .map_err(|error| error.to_string())?;
+
         self.functions.insert("__std_read_line".into(), read_line);
         let slot_type = self.resolve_type(
             &Type::RawPointer(Box::new(Type::Str), true),
@@ -750,7 +886,14 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    pub(in crate::codegen) fn emit_std_fs_builtins(&mut self) -> Result<(), Diagnostic> {
+    pub(in crate::codegen) fn emit_std_fs_builtins(
+        &mut self,
+        program: &Program,
+    ) -> Result<(), Diagnostic> {
+        self.reject_runtime_libc_collisions(
+            program,
+            &["fopen", "fclose", "ferror", "fread", "fwrite"],
+        )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i8_type = self.context.i8_type();
         let i32_type = self.context.i32_type();
@@ -838,6 +981,32 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_alloca(i64_type, "read.scan.index")
             .map_err(|error| error.to_string())?;
+        let mode = self
+            .builder
+            .build_global_string_ptr("rb", "read.mode")
+            .map_err(|error| error.to_string())?
+            .as_pointer_value();
+        let file = self
+            .builder
+            .build_call(fopen, &[path.into(), mode.into()], "read.file.open")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("fopen returned void")?
+            .into_pointer_value();
+        self.builder
+            .build_store(file_slot, file)
+            .map_err(|error| error.to_string())?;
+        let open_failed = self
+            .builder
+            .build_is_null(file, "read.file.null")
+            .map_err(|error| error.to_string())?;
+        let open_success = self.context.append_basic_block(read, "read.open.success");
+        self.builder
+            .build_conditional_branch(open_failed, open_error, open_success)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(open_success);
         let initial = self
             .builder
             .build_call(
@@ -861,28 +1030,8 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_store(capacity_slot, i64_type.const_int(4096, false))
             .map_err(|error| error.to_string())?;
-        let mode = self
-            .builder
-            .build_global_string_ptr("rb", "read.mode")
-            .map_err(|error| error.to_string())?
-            .as_pointer_value();
-        let file = self
-            .builder
-            .build_call(fopen, &[path.into(), mode.into()], "read.file.open")
-            .map_err(|error| error.to_string())?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("fopen returned void")?
-            .into_pointer_value();
         self.builder
-            .build_store(file_slot, file)
-            .map_err(|error| error.to_string())?;
-        let open_failed = self
-            .builder
-            .build_is_null(file, "read.file.null")
-            .map_err(|error| error.to_string())?;
-        self.builder
-            .build_conditional_branch(open_failed, open_error, loop_block)
+            .build_unconditional_branch(loop_block)
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(loop_block);
@@ -1265,7 +1414,7 @@ impl<'ctx> Codegen<'ctx> {
         );
         let entry = self.context.append_basic_block(write, "entry");
         let open_error = self.context.append_basic_block(write, "write.open.error");
-        let close_error = self.context.append_basic_block(write, "write.close.error");
+        let write_error = self.context.append_basic_block(write, "write.error");
         let success = self.context.append_basic_block(write, "write.success");
         self.builder.position_at_end(entry);
         let path = write.get_nth_param(0).ok_or("missing write path")?;
@@ -1339,16 +1488,14 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_int_compare(IntPredicate::NE, written, length, "write.short")
             .map_err(|error| error.to_string())?;
-        let close_success = self
-            .context
-            .append_basic_block(write, "write.close.success");
+        let close_once = self.context.append_basic_block(write, "write.close");
         self.builder
-            .build_conditional_branch(short, close_error, close_success)
+            .build_unconditional_branch(close_once)
             .map_err(|error| error.to_string())?;
-        self.builder.position_at_end(close_success);
+        self.builder.position_at_end(close_once);
         let close_status = self
             .builder
-            .build_call(fclose, &[file.into()], "write.close")
+            .build_call(fclose, &[file.into()], "write.close.call")
             .map_err(|error| error.to_string())?
             .try_as_basic_value()
             .basic()
@@ -1363,17 +1510,18 @@ impl<'ctx> Codegen<'ctx> {
                 "write.close.failed",
             )
             .map_err(|error| error.to_string())?;
+        let failed = self
+            .builder
+            .build_or(short, close_failed, "write.failed")
+            .map_err(|error| error.to_string())?;
         self.builder
-            .build_conditional_branch(close_failed, close_error, success)
+            .build_conditional_branch(failed, write_error, success)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(open_error);
         self.builder
             .build_return(Some(&i64_type.const_int(1, false)))
             .map_err(|error| error.to_string())?;
-        self.builder.position_at_end(close_error);
-        self.builder
-            .build_call(fclose, &[file.into()], "write.error.close")
-            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(write_error);
         self.builder
             .build_return(Some(&i64_type.const_int(2, false)))
             .map_err(|error| error.to_string())?;

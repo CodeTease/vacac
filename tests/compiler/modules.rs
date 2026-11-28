@@ -44,6 +44,26 @@ fn imports_can_shadow_prelude_enum_names() {
 }
 
 #[test]
+fn imported_module_named_option_shadows_the_prelude_prefix() {
+    let (directory, compile) = module_project(
+        "import-module-option-shadow",
+        "mod math;\nuse math::Option;\nfn main() -> i64 { Option::value() - 7 }\n",
+        &[
+            ("math.vca", "mod Option;\n"),
+            ("math/Option.vca", "pub fn value() -> i64 { 7 }\n"),
+        ],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
 fn parser_reports_syntax_errors_from_root_and_nested_modules_together() {
     let (directory, compile) = module_project(
         "parser-errors-multiple-modules",

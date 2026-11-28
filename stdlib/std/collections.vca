@@ -10,16 +10,19 @@ pub enum Bucket<K, V> {
 
 pub struct HashMap<K: Eq + Hash, V> {
     slots: Vec<Bucket<K, V>>,
+    occupied: Vec<i64>,
 }
 
 pub fn hash_map_new<K: Eq + Hash, V>() -> HashMap<K, V> {
     let slots: Vec<Bucket<K, V>> = vec_new();
     hash_map_fill(slots, 8);
-    HashMap::<K, V> { slots: slots }
+    let occupied: Vec<i64> = vec_new();
+    vec_push(occupied, 0);
+    HashMap::<K, V> { slots: slots, occupied: occupied }
 }
 
 pub fn hash_map_len<K: Eq + Hash, V>(map: HashMap<K, V>) -> i64 {
-    hash_map_occupied(map.slots)
+    map.occupied[0]
 }
 
 pub fn hash_map_get<K: Eq + Hash, V>(map: HashMap<K, V>, key: K) -> Option<V> {
@@ -64,20 +67,21 @@ pub fn hash_map_insert<K: Eq + Hash, V>(
     value: V,
 ) -> Option<V> {
     let slots = map.slots;
+    let occupied = map.occupied;
     let capacity = len(slots);
     if capacity == 0 {
         hash_map_fill(slots, 8);
     }
     let current = len(slots);
-    let occupied = hash_map_occupied(slots);
-    if occupied * 4 >= current * 3 {
-        hash_map_rehash(slots, current * 2);
+    if occupied[0] * 4 >= current * 3 {
+        hash_map_rehash(slots, occupied, current * 2);
     }
-    hash_map_put(slots, Hash::hash(key), key, value)
+    hash_map_put(slots, occupied, Hash::hash(key), key, value)
 }
 
 pub fn hash_map_remove<K: Eq + Hash, V>(map: HashMap<K, V>, key: K) -> Option<V> {
     let slots = map.slots;
+    let occupied = map.occupied;
     let capacity = len(slots);
     if capacity == 0 {
         return None;
@@ -106,22 +110,9 @@ pub fn hash_map_remove<K: Eq + Hash, V>(map: HashMap<K, V>, key: K) -> Option<V>
     }
     if found >= 0 {
         slots[found] = Bucket::<K, V>::Tombstone;
+        occupied[0] = occupied[0] - 1;
     }
     result
-}
-
-fn hash_map_occupied<K: Eq + Hash, V>(slots: Vec<Bucket<K, V>>) -> i64 {
-    let length = len(slots);
-    let index = 0;
-    let occupied = 0;
-    while index < length {
-        match slots[index] {
-            Bucket::Occupied(_, _, _) => { occupied = occupied + 1; () },
-            _ => { () }
-        };
-        index = index + 1;
-    }
-    occupied
 }
 
 fn hash_map_fill<K: Eq + Hash, V>(slots: Vec<Bucket<K, V>>, count: i64) -> unit {
@@ -133,7 +124,11 @@ fn hash_map_fill<K: Eq + Hash, V>(slots: Vec<Bucket<K, V>>, count: i64) -> unit 
     }
 }
 
-fn hash_map_rehash<K: Eq + Hash, V>(slots: Vec<Bucket<K, V>>, count: i64) -> unit {
+fn hash_map_rehash<K: Eq + Hash, V>(
+    slots: Vec<Bucket<K, V>>,
+    occupied: Vec<i64>,
+    count: i64,
+) -> unit {
     let saved: Vec<Bucket<K, V>> = vec_new();
     for bucket in slots {
         match bucket {
@@ -142,10 +137,11 @@ fn hash_map_rehash<K: Eq + Hash, V>(slots: Vec<Bucket<K, V>>, count: i64) -> uni
         };
     }
     hash_map_fill(slots, count);
+    occupied[0] = 0;
     for bucket in saved {
         match bucket {
             Bucket::Occupied(hash, key, value) => {
-                hash_map_put(slots, hash, key, value);
+                hash_map_put(slots, occupied, hash, key, value);
                 ()
             },
             _ => { () }
@@ -214,6 +210,7 @@ fn hash_map_insert_index<K: Eq + Hash, V>(
 
 fn hash_map_put<K: Eq + Hash, V>(
     slots: Vec<Bucket<K, V>>,
+    occupied: Vec<i64>,
     hash: i64,
     key: K,
     value: V,
@@ -229,6 +226,7 @@ fn hash_map_put<K: Eq + Hash, V>(
     } else {
         let target = hash_map_insert_index(slots, hash);
         slots[target] = Bucket::<K, V>::Occupied(hash, key, value);
+        occupied[0] = occupied[0] + 1;
         None
     }
 }

@@ -43,7 +43,7 @@ target/release/vacac examples/factorial.vca --run
 target/release/vacac app.vca --run -- alpha "two words"
 ```
 
-They appear in `std::env::args()` together with `argv[0]`. Program arguments are rejected outside `--run`.
+`std::env::args()` returns the running program's argument vector: its own program name (`argv[0]`) followed by the forwarded arguments after `--`. Compiler flags and the source path are not included. It returns `Err(ArgsError::NotUnicode(index))` if any argument is not valid UTF-8, where `index` identifies the first such argument. Program arguments are rejected outside `--run`.
 
 ## Checking a program
 

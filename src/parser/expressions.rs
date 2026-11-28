@@ -199,8 +199,13 @@ impl Parser {
                 span: Span::from(&start),
             });
         }
-        let token = self.advance().clone();
+        let mut token = self.advance().clone();
         let span = Span::from(&token);
+        // `str` is a type keyword, but it is also a module name. Only treat it
+        // as a path head, never as a bare identifier.
+        if matches!(&token.kind, TokenKind::Str) && self.at(&TokenKind::DoubleColon) {
+            token.kind = TokenKind::Ident("str".into());
+        }
         match token.kind {
             TokenKind::Integer(n) => Ok(Expr::Integer(n, span)),
             TokenKind::Float32(n) => Ok(Expr::Float32(n, span)),
@@ -415,11 +420,13 @@ impl Parser {
                         span,
                     });
                 }
+                let enum_prefix = path
+                    .get(path.len().saturating_sub(2))
+                    .expect("path is non-empty")
+                    .clone();
                 if path.len() >= 2
-                    && self.enum_names.contains(
-                        path.get(path.len() - 2)
-                            .expect("path has at least two segments"),
-                    )
+                    && self.enum_names.contains(&enum_prefix)
+                    && !self.import_names.contains(&enum_prefix)
                 {
                     let variant_name = path.pop().expect("path has multiple segments");
                     let enum_name = path.join("::");

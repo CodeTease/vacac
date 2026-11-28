@@ -1011,6 +1011,7 @@ impl Checker {
                 if declaration.module != self.module_context && !declaration.is_public {
                     return Err(at(span, format!("struct `{name}` is private")));
                 }
+                self.reject_opaque_std_struct(&declaration, span)?;
                 let mut seen_fields = std::collections::HashSet::new();
                 for (field_name, pattern, field_span) in fields {
                     if !seen_fields.insert(field_name.as_str()) {

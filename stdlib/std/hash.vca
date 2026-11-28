@@ -23,7 +23,7 @@ impl Hash for str {
         let hash = 0;
         while index < length {
             let byte = byte_at(value, index);
-            hash = ((hash << 6) | (hash >> 58)) ^ byte;
+            hash = ((hash << 6) | ((hash >> 58) & 63)) ^ byte;
             index = index + 1;
         }
         hash

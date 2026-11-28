@@ -26,6 +26,6 @@ Indexing uses signed `i64` indexes and invalid indexes exit with status 1.
 
 ## Iteration
 
-Vector iteration evaluates the handle once and captures its starting length, so elements appended during the loop are not visited; element bindings remain immutable. Structural removals are observed, and clearing the vector ends the loop early. Vector allocations persist until process exit.
+Vector iteration evaluates the handle once and captures its starting length. Each iteration visits the next position only while that position is below both the captured starting length and the vector's live length, so appending alone cannot extend the positional bound. An appended element can still be visited when it occupies a position below both limits, such as after an earlier removal. Structural removals are observed, and clearing the vector ends the loop early; clearing and repopulating follows the same positional rule. Element bindings remain immutable, and vector allocations persist until process exit.
 
 Raw addresses can target vector elements, including nested subplaces such as `&raw mut rows[i].cells[j]`. The resulting pointer refers to the vector's current backing storage; a later `vec_push` through any alias may relocate that storage, so reacquire the address afterward. See [References and raw pointers](references-and-pointers.md).

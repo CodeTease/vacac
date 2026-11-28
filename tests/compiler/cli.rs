@@ -163,6 +163,37 @@ fn json_diagnostics_use_null_for_unavailable_source_locations() {
 }
 
 #[test]
+fn json_before_the_separator_is_used_even_after_an_early_parse_error() {
+    let (dir, result) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }\n",
+        "json-before-separator-parse-error",
+        &["-O2", "-O3", "--json"],
+    );
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.starts_with("{\"severity\":\"error\""), "{stderr}");
+    assert!(
+        stderr.contains("optimization level may be specified only once"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn json_after_the_separator_does_not_select_compiler_diagnostics() {
+    let (dir, result) = run_compiler_with_args(
+        "fn main() -> i64 { true }\n",
+        "json-after-separator",
+        &["--run", "--", "--json"],
+    );
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.starts_with("vacac: "), "{stderr}");
+    assert!(!stderr.contains("\"severity\""), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn run_mode_rejects_output_paths() {
     let (dir, result) = run_compiler_with_args(
         "fn main() -> i64 { 0 }\n",

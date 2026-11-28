@@ -29,6 +29,18 @@ fn std_str_module_path_is_usable() {
         "stdlib-str-path",
     );
     assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        use std::{str};
+
+        fn main() -> i64 {
+            str::str_len("vaca") - 4
+        }
+        "#,
+        "stdlib-str-module-import",
+    );
+    assert_eq!(result.status.code(), Some(0));
 }
 
 #[test]
@@ -172,6 +184,24 @@ fn vector_sorting_handles_empty_and_single_element_vectors() {
 }
 
 #[test]
+fn direct_calls_to_standard_library_intrinsics_are_private() {
+    assert_compile_error(
+        "fn main() -> i64 {\n    let value = __std_sqrt_f64(4.0);\n    0\n}\n",
+        "stdlib-intrinsic-private",
+        "function `__std_sqrt_f64` is private",
+    );
+}
+
+#[test]
+fn standard_library_runtime_rejects_c_library_name_collisions() {
+    assert_compile_error(
+        "use std::fs::read_to_string;\nfn fopen(path: str) -> str { path }\nfn main() -> i64 { let result = read_to_string(\"missing\"); 0 }\n",
+        "stdlib-libc-name-collision",
+        "function `fopen` conflicts with a C library function used by the standard library",
+    );
+}
+
+#[test]
 fn math_helpers_wrap_llvm_floating_point_intrinsics() {
     let result = compile_and_run(
         r#"
@@ -237,24 +267,41 @@ fn std_io_read_line_handles_crlf_blank_lines_eof_and_nul() {
         use std::io::{read_line, IoError};
 
         fn main() -> i64 {
+            let invalid = match read_line() {
+                Ok(_) => { false },
+                Err(IoError::InvalidText) => { true },
+                Err(_) => { false },
+            };
+            if !invalid { return 1; }
             match read_line() {
-                Ok(_) => { 1 },
-                Err(IoError::InvalidText) => { 0 },
-                Err(_) => { 2 },
+                Ok(Some(value)) => { if value == "next" { 0 } else { 2 } },
+                _ => { 3 },
             }
         }
         "#,
         "stdlib-read-line-nul",
-        b"a\0b\n",
+        b"a\0b\nnext",
     );
     assert_eq!(result.status.code(), Some(0));
 }
 
 #[test]
 fn std_fs_reads_writes_and_reports_text_errors() {
-    let path = format!("/tmp/vacac-stdlib-fs-{}.txt", std::process::id());
-    let invalid_path = format!("/tmp/vacac-stdlib-fs-invalid-{}.txt", std::process::id());
+    let directory = std::env::temp_dir().join(format!(
+        "vacac-stdlib-fs-{}-{}",
+        std::process::id(),
+        "read-write"
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("data.txt");
+    let invalid_path = directory.join("invalid.txt");
+    let missing_path = directory.join("missing.txt");
+    let _ = std::fs::remove_file(&missing_path);
     std::fs::write(&invalid_path, [0x66u8, 0x80, 0x6f]).unwrap();
+    let path = path.to_string_lossy();
+    let invalid_path = invalid_path.to_string_lossy();
+    let missing_path = missing_path.to_string_lossy();
     let source = format!(
         r#"
         use std::fs::{{read_to_string, write_string}};
@@ -271,7 +318,7 @@ fn std_fs_reads_writes_and_reports_text_errors() {
                 Err(_) => {{ "" }},
             }};
             if contents != "hello\nworld" {{ return 2; }}
-            let opened = match read_to_string("/tmp/vacac-missing-stdlib-file") {{
+            let opened = match read_to_string("{missing_path}") {{
                 Ok(_) => {{ false }},
                 Err(IoError::Open) => {{ true }},
                 Err(_) => {{ false }},
@@ -288,8 +335,7 @@ fn std_fs_reads_writes_and_reports_text_errors() {
     );
     let result = compile_and_run(&source, "stdlib-fs");
     assert_eq!(result.status.code(), Some(0));
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(invalid_path);
+    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -379,6 +425,8 @@ fn hash_map_supports_collisions_resizing_replacement_and_removal() {
             if removed != 30 { return 5; }
             if hash_map_contains_key(map, Key { id: 3 }) { return 6; }
             if hash_map_len(map) != 19 { return 7; }
+            let alias = map;
+            if hash_map_len(alias) != 19 { return 9; }
             let missing = hash_map_get(map, Key { id: 3 });
             match missing { Some(_) => { 8 }, None => { 0 } }
         }
@@ -426,6 +474,18 @@ fn hash_map_representation_is_private() {
         }
         "#,
         "stdlib-hash-map-opaque",
+        "the fields of `std::collections::HashMap::<i64,i64>` are private to the standard library",
+    );
+    assert_compile_error(
+        r#"
+        use std::collections::{HashMap, hash_map_new};
+        fn main() -> i64 {
+            let map: HashMap<i64, i64> = hash_map_new::<i64, i64>();
+            let HashMap { .. } = map;
+            0
+        }
+        "#,
+        "stdlib-hash-map-opaque-pattern",
         "the fields of `std::collections::HashMap::<i64,i64>` are private to the standard library",
     );
 }

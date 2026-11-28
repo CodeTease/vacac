@@ -31,7 +31,7 @@ impl<'ctx> Codegen<'ctx> {
         codegen.emit_allocator_builtin()?;
         codegen.emit_string_concat_builtin()?;
         if uses_std_module("std::str") {
-            codegen.emit_std_string_builtins()?;
+            codegen.emit_std_string_builtins(program)?;
         }
         if uses_std_module("std::math") {
             codegen.emit_std_math_builtins()?;
@@ -40,10 +40,10 @@ impl<'ctx> Codegen<'ctx> {
             codegen.emit_std_process_builtins()?;
         }
         if uses_std_module("std::io") {
-            codegen.emit_std_io_builtins()?;
+            codegen.emit_std_io_builtins(program)?;
         }
         if uses_std_module("std::fs") {
-            codegen.emit_std_fs_builtins()?;
+            codegen.emit_std_fs_builtins(program)?;
         }
         codegen.emit_vector_runtime()?;
         codegen.emit_c_string_result_wrappers(program)?;

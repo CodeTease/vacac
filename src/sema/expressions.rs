@@ -568,6 +568,14 @@ impl Checker {
             Expr::Call {
                 name, args, span, ..
             } => {
+                if is_std_intrinsic(name)
+                    && self
+                        .function_visibility
+                        .get(name)
+                        .is_some_and(|(module, public)| module != &self.module_context && !public)
+                {
+                    return Err(at(*span, format!("function `{name}` is private")));
+                }
                 if name == "vec_new" {
                     if !args.is_empty() {
                         return Err(at(

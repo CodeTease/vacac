@@ -105,6 +105,14 @@ impl<'ctx> Codegen<'ctx> {
                         format!("struct `{name}` is private"),
                     ));
                 }
+                if is_std_opaque_struct(name)
+                    && self.structs[struct_id].module != self.module_context
+                {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!("the fields of `{name}` are private to the standard library"),
+                    ));
+                }
                 let declarations = self.structs[struct_id].fields.clone();
                 for (field_name, pattern, field_span) in fields {
                     let index = declarations

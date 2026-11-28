@@ -1033,10 +1033,7 @@ impl<'a> Resolver<'a> {
                     if is_std_module(self.module)
                         && let Some((enum_name, variant_name)) = prelude_variant(name)
                     {
-                        let mut type_arguments = std::mem::take(type_arguments);
-                        for argument in &mut type_arguments {
-                            resolve_type(argument, self.module, *span, self.scope)?;
-                        }
+                        let type_arguments = std::mem::take(type_arguments);
                         let payload = std::mem::take(args);
                         *expr = Expr::Variant {
                             enum_name: enum_name.into(),
@@ -1086,10 +1083,7 @@ impl<'a> Resolver<'a> {
                         && canonical.is_none()
                         && let Some((enum_name, variant_name)) = prelude_variant(name)
                     {
-                        let mut type_arguments = std::mem::take(type_arguments);
-                        for argument in &mut type_arguments {
-                            resolve_type(argument, self.module, *span, self.scope)?;
-                        }
+                        let type_arguments = std::mem::take(type_arguments);
                         let payload = std::mem::take(args);
                         *expr = Expr::Variant {
                             enum_name: enum_name.into(),

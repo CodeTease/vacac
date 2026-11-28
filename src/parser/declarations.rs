@@ -27,7 +27,7 @@ impl Parser {
             }
             loop {
                 let member_start = self.peek().clone();
-                let name = self.take_ident("grouped import name")?;
+                let name = self.take_path_segment("grouped import name")?;
                 let alias = self.parse_optional_alias()?;
                 let mut member_path = path.clone();
                 member_path.push(name);
