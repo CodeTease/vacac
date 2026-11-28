@@ -211,6 +211,26 @@ fn standard_library_math_rejects_pow_library_name_collisions() {
 }
 
 #[test]
+fn standard_library_math_rejects_rounding_library_name_collisions() {
+    for (name, signature) in [
+        ("floor", "value: f64"),
+        ("ceil", "value: f64"),
+        ("round", "value: f64"),
+        ("trunc", "value: f64"),
+    ] {
+        assert_compile_error(
+            &format!(
+                "use std::math::sqrt;\nfn {name}({signature}) -> f64 {{ value }}\nfn main() -> i64 {{ if sqrt(4.0) == 2.0 {{ 0 }} else {{ 1 }} }}\n"
+            ),
+            "stdlib-math-rounding-libc-name-collision",
+            &format!(
+                "function `{name}` conflicts with a C library function used by the standard library"
+            ),
+        );
+    }
+}
+
+#[test]
 fn math_helpers_wrap_llvm_floating_point_intrinsics() {
     let result = compile_and_run(
         r#"
@@ -488,6 +508,25 @@ fn hash_map_string_keys_with_shared_suffix_spread_across_initial_buckets() {
         }
         "#,
         "stdlib-hash-map-shared-suffix-buckets",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn string_hash_does_not_collide_on_fixed_byte_differences() {
+    let result = compile_and_run(
+        r#"
+        use std::hash::Hash;
+
+        fn main() -> i64 {
+            if Hash::hash("A!") == Hash::hash("@a") { return 1; }
+            if Hash::hash("prefixA!") == Hash::hash("prefix@a") { return 2; }
+            if Hash::hash("some longer prefix A!") == Hash::hash("some longer prefix @a") { return 3; }
+            if Hash::hash("") == Hash::hash("A") { return 4; }
+            0
+        }
+        "#,
+        "stdlib-hash-block-collision",
     );
     assert_eq!(result.status.code(), Some(0));
 }

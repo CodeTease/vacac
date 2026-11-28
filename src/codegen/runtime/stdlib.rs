@@ -357,7 +357,17 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         program: &Program,
     ) -> Result<(), Diagnostic> {
-        self.reject_runtime_libc_collisions(program, &["pow", "powf"])?;
+        // The backend lowers `llvm.pow`, `llvm.floor`, `llvm.ceil`,
+        // `llvm.round`, and `llvm.trunc` to the matching libm symbol when no
+        // native instruction is available, so user functions with those names
+        // would silently replace the intrinsic.
+        self.reject_runtime_libc_collisions(
+            program,
+            &[
+                "pow", "powf", "floor", "floorf", "ceil", "ceilf", "round", "roundf", "trunc",
+                "truncf",
+            ],
+        )?;
         let f64_type = self.context.f64_type();
         let f32_type = self.context.f32_type();
         for (name, intrinsic, result, arguments) in [
