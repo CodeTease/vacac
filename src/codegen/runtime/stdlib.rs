@@ -321,4 +321,48 @@ impl<'ctx> Codegen<'ctx> {
         );
         Ok(())
     }
+
+    /// Map the floating-point math surface onto LLVM intrinsics. Using
+    /// intrinsics rather than `extern "C"` declarations keeps user externs with
+    /// the same C symbol independent and avoids depending on libm symbols.
+    pub(in crate::codegen) fn emit_std_math_builtins(&mut self) -> Result<(), Diagnostic> {
+        let f64_type = self.context.f64_type();
+        let f32_type = self.context.f32_type();
+        for (name, intrinsic, result, arguments) in [
+            ("__std_sqrt_f64", "llvm.sqrt.f64", ValueType::F64, 1),
+            ("__std_sqrt_f32", "llvm.sqrt.f32", ValueType::F32, 1),
+            ("__std_pow_f64", "llvm.pow.f64", ValueType::F64, 2),
+            ("__std_pow_f32", "llvm.pow.f32", ValueType::F32, 2),
+            ("__std_floor_f64", "llvm.floor.f64", ValueType::F64, 1),
+            ("__std_floor_f32", "llvm.floor.f32", ValueType::F32, 1),
+            ("__std_ceil_f64", "llvm.ceil.f64", ValueType::F64, 1),
+            ("__std_ceil_f32", "llvm.ceil.f32", ValueType::F32, 1),
+            ("__std_round_f64", "llvm.round.f64", ValueType::F64, 1),
+            ("__std_round_f32", "llvm.round.f32", ValueType::F32, 1),
+            ("__std_trunc_f64", "llvm.trunc.f64", ValueType::F64, 1),
+            ("__std_trunc_f32", "llvm.trunc.f32", ValueType::F32, 1),
+            ("__std_abs_f64", "llvm.fabs.f64", ValueType::F64, 1),
+            ("__std_abs_f32", "llvm.fabs.f32", ValueType::F32, 1),
+        ] {
+            let scalar = match result {
+                ValueType::F64 => f64_type.into(),
+                ValueType::F32 => f32_type.into(),
+                _ => unreachable!(),
+            };
+            let parameters = vec![scalar; arguments];
+            let function_type = match result {
+                ValueType::F64 => f64_type.fn_type(&parameters, false),
+                ValueType::F32 => f32_type.fn_type(&parameters, false),
+                _ => unreachable!(),
+            };
+            let function = self
+                .module
+                .get_function(intrinsic)
+                .unwrap_or_else(|| self.module.add_function(intrinsic, function_type, None));
+            self.functions.insert(name.into(), function);
+            self.signatures
+                .insert(name.into(), (vec![result; arguments], result));
+        }
+        Ok(())
+    }
 }

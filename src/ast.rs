@@ -18,6 +18,20 @@ pub fn is_std_intrinsic(name: &str) -> bool {
             | "__std_str_find"
             | "__std_i64_to_str"
             | "__std_vec_truncate"
+            | "__std_sqrt_f64"
+            | "__std_sqrt_f32"
+            | "__std_pow_f64"
+            | "__std_pow_f32"
+            | "__std_floor_f64"
+            | "__std_floor_f32"
+            | "__std_ceil_f64"
+            | "__std_ceil_f32"
+            | "__std_round_f64"
+            | "__std_round_f32"
+            | "__std_trunc_f64"
+            | "__std_trunc_f32"
+            | "__std_abs_f64"
+            | "__std_abs_f32"
     )
 }
 

@@ -172,6 +172,36 @@ fn vector_sorting_handles_empty_and_single_element_vectors() {
 }
 
 #[test]
+fn math_helpers_wrap_llvm_floating_point_intrinsics() {
+    let result = compile_and_run(
+        r#"
+        use std::math::{abs, abs_f32, abs_f64, ceil, floor, max, max_f32, min, min_f64, pow, pow_f32, round, sqrt, sqrt_f32, trunc};
+
+        fn main() -> i64 {
+            if sqrt(81.0) != 9.0 { return 1; }
+            if sqrt_f32(16.0f32) != 4.0f32 { return 2; }
+            if pow(2.0, 10.0) != 1024.0 { return 3; }
+            if pow_f32(2.0f32, 3.0f32) != 8.0f32 { return 4; }
+            if floor(2.9) != 2.0 { return 5; }
+            if ceil(2.1) != 3.0 { return 6; }
+            if round(2.5) != 3.0 { return 7; }
+            if trunc(-2.9) != -2.0 { return 8; }
+            if abs(-3) != 3 { return 9; }
+            if abs_f64(-3.5) != 3.5 { return 10; }
+            if abs_f32(-3.5f32) != 3.5f32 { return 11; }
+            if min(-2, 5) != -2 { return 12; }
+            if max(-2, 5) != 5 { return 13; }
+            if min_f64(-2.0, 5.0) != -2.0 { return 14; }
+            if max_f32(-2.0f32, 5.0f32) != 5.0f32 { return 15; }
+            0
+        }
+        "#,
+        "stdlib-math",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn the_std_namespace_is_reserved() {
     assert_compile_error(
         "mod std;\nfn main() -> i64 { 0 }",

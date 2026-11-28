@@ -25,6 +25,7 @@ impl<'ctx> Codegen<'ctx> {
         codegen.emit_allocator_builtin()?;
         codegen.emit_string_concat_builtin()?;
         codegen.emit_std_string_builtins()?;
+        codegen.emit_std_math_builtins()?;
         codegen.emit_vector_runtime()?;
         codegen.emit_c_string_result_wrappers(program)?;
         codegen.emit_function_adapters()?;

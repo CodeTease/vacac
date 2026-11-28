@@ -484,6 +484,28 @@ impl Checker {
                 ValueType::I64,
             ),
             ("__std_i64_to_str", vec![ValueType::I64], ValueType::Str),
+            ("__std_sqrt_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_sqrt_f32", vec![ValueType::F32], ValueType::F32),
+            (
+                "__std_pow_f64",
+                vec![ValueType::F64, ValueType::F64],
+                ValueType::F64,
+            ),
+            (
+                "__std_pow_f32",
+                vec![ValueType::F32, ValueType::F32],
+                ValueType::F32,
+            ),
+            ("__std_floor_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_floor_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_ceil_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_ceil_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_round_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_round_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_trunc_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_trunc_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_abs_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_abs_f32", vec![ValueType::F32], ValueType::F32),
         ] {
             self.signatures.insert(
                 name.into(),
