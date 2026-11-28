@@ -1,3 +1,31 @@
+use std::str::{byte_at, str_len};
+
 pub trait Hash {
     fn hash(value: Self) -> i64;
+}
+
+impl Hash for i64 {
+    fn hash(value: i64) -> i64 {
+        value
+    }
+}
+
+impl Hash for bool {
+    fn hash(value: bool) -> i64 {
+        if value { 1 } else { 0 }
+    }
+}
+
+impl Hash for str {
+    fn hash(value: str) -> i64 {
+        let length = str_len(value);
+        let index = 0;
+        let hash = 0;
+        while index < length {
+            let byte = byte_at(value, index);
+            hash = ((hash << 6) | (hash >> 58)) ^ byte;
+            index = index + 1;
+        }
+        hash
+    }
 }

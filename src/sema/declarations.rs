@@ -734,6 +734,23 @@ impl Checker {
         Ok(())
     }
 
+    pub(super) fn reject_opaque_std_struct(
+        &self,
+        declaration: &StructDecl,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if is_std_opaque_struct(&declaration.name) && declaration.module != self.module_context {
+            return Err(at(
+                span,
+                format!(
+                    "the fields of `{}` are private to the standard library",
+                    declaration.name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn find_global_name(&self, name: &str) -> Option<String> {
         if let Some(root) = name.strip_prefix("::") {
             return self

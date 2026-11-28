@@ -237,6 +237,9 @@ fn check_import_visibility(
 /// Import names that cannot be bound because the compiler already provides a
 /// builtin with that identity. Prelude enums are ordinary shadowable names.
 fn reserved_import_reason(name: &str) -> Option<&'static str> {
+    if name == "std" {
+        return Some("the `std` namespace is reserved for the standard library");
+    }
     is_builtin(name).then_some("the name is a compiler built-in")
 }
 

@@ -341,6 +341,117 @@ fn program_arguments_require_run_mode() {
 }
 
 #[test]
+fn hash_map_supports_collisions_resizing_replacement_and_removal() {
+    let result = compile_and_run(
+        r#"
+        use std::cmp::Eq;
+        use std::collections::{HashMap, hash_map_contains_key, hash_map_get, hash_map_insert, hash_map_len, hash_map_new, hash_map_remove};
+        use std::hash::Hash;
+
+        struct Key { id: i64 }
+
+        impl Hash for Key {
+            fn hash(value: Key) -> i64 { 1 }
+        }
+
+        impl Eq for Key {
+            fn eq(left: Key, right: Key) -> bool { left.id == right.id }
+        }
+
+        fn main() -> i64 {
+            let map: HashMap<Key, i64> = hash_map_new::<Key, i64>();
+            let index = 0;
+            while index < 20 {
+                let prior = hash_map_insert(map, Key { id: index }, index * 10);
+                if index == 0 {
+                    let was_missing = match prior { Some(_) => { true }, None => { false } };
+                    if was_missing { return 1; }
+                }
+                index = index + 1;
+            }
+            if hash_map_len(map) != 20 { return 2; }
+            let replaced = hash_map_insert(map, Key { id: 7 }, 777);
+            let old = match replaced { Some(v) => { v }, None => { -1 } };
+            if old != 70 { return 3; }
+            let found = match hash_map_get(map, Key { id: 7 }) { Some(v) => { v }, None => { -1 } };
+            if found != 777 { return 4; }
+            let removed = match hash_map_remove(map, Key { id: 3 }) { Some(v) => { v }, None => { -1 } };
+            if removed != 30 { return 5; }
+            if hash_map_contains_key(map, Key { id: 3 }) { return 6; }
+            if hash_map_len(map) != 19 { return 7; }
+            let missing = hash_map_get(map, Key { id: 3 });
+            match missing { Some(_) => { 8 }, None => { 0 } }
+        }
+        "#,
+        "stdlib-hash-map",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn ord_and_generic_vector_sorting_use_static_dispatch() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::vec_sort;
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, 3);
+            vec_push(values, 1);
+            vec_push(values, 2);
+            vec_sort(values);
+            if values[0] != 1 || values[1] != 2 || values[2] != 3 { return 1; }
+            let text: Vec<str> = vec_new();
+            vec_push(text, "z");
+            vec_push(text, "a");
+            vec_push(text, "m");
+            vec_sort(text);
+            if text[0] != "a" || text[1] != "m" || text[2] != "z" { return 2; }
+            0
+        }
+        "#,
+        "stdlib-vec-sort-ord",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn hash_map_representation_is_private() {
+    assert_compile_error(
+        r#"
+        use std::collections::{HashMap, hash_map_new};
+        fn main() -> i64 {
+            let map: HashMap<i64, i64> = hash_map_new::<i64, i64>();
+            len(map.slots)
+        }
+        "#,
+        "stdlib-hash-map-opaque",
+        "the fields of `std::collections::HashMap::<i64,i64>` are private to the standard library",
+    );
+}
+
+#[test]
+fn std_prelude_types_remain_addressable_when_shadowed() {
+    let result = compile_and_run(
+        r#"
+        use std::str::find;
+
+        enum Option<T> { Custom(T) }
+
+        fn main() -> i64 {
+            let found = find("vaca", "ca", 0);
+            match found {
+                std::prelude::Option::Some(index) => { index },
+                std::prelude::Option::None => { -1 },
+            }
+        }
+        "#,
+        "stdlib-prelude-qualified",
+    );
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
 fn unused_std_functions_and_runtime_are_not_emitted() {
     let (directory, result) = run_compiler_with_args(
         "fn main() -> i64 { 0 }",
@@ -364,6 +475,11 @@ fn the_std_namespace_is_reserved() {
         "mod std;\nfn main() -> i64 { 0 }",
         "stdlib-reserved-module",
         "the `std` module namespace is reserved for the standard library",
+    );
+    assert_compile_error(
+        "use std::math as std;\nfn main() -> i64 { 0 }",
+        "stdlib-reserved-alias",
+        "the `std` namespace is reserved for the standard library",
     );
     assert_compile_error(
         "use std::math::missing;\nfn main() -> i64 { 0 }",

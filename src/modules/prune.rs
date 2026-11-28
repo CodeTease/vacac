@@ -1,15 +1,16 @@
-use crate::ast::{Block, Expr, Program, Stmt};
+use crate::ast::{Block, Expr, Function, GenericParam, Program, Stmt, TraitRef};
 use std::collections::{HashMap, HashSet};
 
 fn is_std_module(module: &str) -> bool {
     module == "std" || module.starts_with("std::")
 }
 
-/// Remove standard-library functions that cannot be reached from user code.
+/// Remove standard-library functions and impls that cannot be reached from
+/// user code.
 ///
 /// Loading the library always makes all names available to the resolver. Only
-/// the transitive callees of user declarations are checked and emitted, so an
-/// unused library does not consume generic instances, force file/console
+/// the transitive dependencies of user declarations are checked and emitted, so
+/// an unused library does not consume generic instances, force file/console
 /// runtime symbols into the object, or disturb user counts of generated IR.
 pub(super) fn prune_unused_std(program: &mut Program) {
     let std_names: HashSet<String> = program
@@ -21,201 +22,278 @@ pub(super) fn prune_unused_std(program: &mut Program) {
     if std_names.is_empty() {
         return;
     }
-    let mut reachable = HashSet::new();
-    let mut pending = Vec::new();
-    let record = |expr: &Expr, reachable: &mut HashSet<String>, pending: &mut Vec<String>| {
-        collect_expr_references(expr, &std_names, reachable, pending);
+    let std_traits: HashSet<String> = program
+        .traits
+        .iter()
+        .filter(|declaration| is_std_module(&declaration.module))
+        .map(|declaration| declaration.name.clone())
+        .collect();
+    let mut refs = References {
+        std_names,
+        std_traits,
+        reachable: HashSet::new(),
+        pending: Vec::new(),
+        traits: HashSet::new(),
     };
 
     for function in &program.functions {
-        if is_std_module(&function.module) {
-            continue;
+        if !is_std_module(&function.module) {
+            refs.block(&function.body);
+            refs.bounds(&function.generic_params);
         }
-        collect_block_references(&function.body, &std_names, &mut reachable, &mut pending);
+    }
+    for declaration in &program.structs {
+        if !is_std_module(&declaration.module) {
+            refs.bounds(&declaration.generic_params);
+        }
+    }
+    for declaration in &program.enums {
+        if !is_std_module(&declaration.module) {
+            refs.bounds(&declaration.generic_params);
+        }
     }
     for global in &program.globals {
-        record(&global.value, &mut reachable, &mut pending);
+        refs.expr(&global.value);
     }
     for implementation in &program.impls {
         if is_std_module(&implementation.module) {
             continue;
         }
+        refs.trait_name(&implementation.trait_name);
+        refs.bounds(&implementation.generic_params);
         for function in &implementation.functions {
-            collect_block_references(&function.body, &std_names, &mut reachable, &mut pending);
+            refs.block(&function.body);
+            refs.bounds(&function.generic_params);
         }
     }
     for declaration in &program.traits {
         if is_std_module(&declaration.module) {
             continue;
         }
+        refs.trait_name(&declaration.name);
+        refs.bounds(&declaration.generic_params);
         for function in &declaration.functions {
+            refs.bounds(&function.generic_params);
             if let Some(body) = &function.body {
-                collect_block_references(body, &std_names, &mut reachable, &mut pending);
+                refs.block(body);
             }
         }
     }
 
-    let by_name: HashMap<&str, &crate::ast::Function> = program
+    let by_name: HashMap<&str, &Function> = program
         .functions
         .iter()
         .filter(|function| is_std_module(&function.module))
         .map(|function| (function.name.as_str(), function))
         .collect();
-    while let Some(name) = pending.pop() {
-        let Some(function) = by_name.get(name.as_str()) else {
-            continue;
-        };
-        collect_block_references(&function.body, &std_names, &mut reachable, &mut pending);
+    refs.drain(&by_name);
+
+    let std_impls_present = program
+        .impls
+        .iter()
+        .any(|implementation| is_std_module(&implementation.module));
+    let keep_std_impls =
+        std_impls_present && (!refs.reachable.is_empty() || !refs.traits.is_empty());
+    if keep_std_impls {
+        for implementation in &program.impls {
+            if !is_std_module(&implementation.module) {
+                continue;
+            }
+            for function in &implementation.functions {
+                refs.block(&function.body);
+                refs.bounds(&function.generic_params);
+            }
+        }
+        for declaration in &program.traits {
+            if !is_std_module(&declaration.module) {
+                continue;
+            }
+            for function in &declaration.functions {
+                refs.bounds(&function.generic_params);
+                if let Some(body) = &function.body {
+                    refs.block(body);
+                }
+            }
+        }
+        refs.drain(&by_name);
     }
+
+    program.functions.retain(|function| {
+        !is_std_module(&function.module) || refs.reachable.contains(&function.name)
+    });
     program
-        .functions
-        .retain(|function| !is_std_module(&function.module) || reachable.contains(&function.name));
+        .impls
+        .retain(|implementation| !is_std_module(&implementation.module) || keep_std_impls);
 }
 
-fn collect_block_references(
-    block: &Block,
-    std_names: &HashSet<String>,
-    reachable: &mut HashSet<String>,
-    pending: &mut Vec<String>,
-) {
-    for statement in &block.statements {
-        match statement {
-            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
-                collect_expr_references(value, std_names, reachable, pending)
+struct References {
+    std_names: HashSet<String>,
+    std_traits: HashSet<String>,
+    reachable: HashSet<String>,
+    pending: Vec<String>,
+    traits: HashSet<String>,
+}
+
+impl References {
+    fn drain(&mut self, by_name: &HashMap<&str, &Function>) {
+        while let Some(name) = self.pending.pop() {
+            let Some(function) = by_name.get(name.as_str()) else {
+                continue;
+            };
+            self.block(&function.body);
+            self.bounds(&function.generic_params);
+        }
+    }
+
+    fn bounds(&mut self, parameters: &[GenericParam]) {
+        for parameter in parameters {
+            for bound in &parameter.bounds {
+                self.bound(bound);
             }
-            Stmt::If {
+        }
+    }
+
+    fn bound(&mut self, bound: &TraitRef) {
+        self.trait_name(&bound.name);
+    }
+
+    fn trait_name(&mut self, name: &str) {
+        if self.std_traits.contains(name) {
+            self.traits.insert(name.to_owned());
+        }
+    }
+
+    fn mark(&mut self, name: &str) {
+        let name = name.strip_prefix("::").unwrap_or(name);
+        if self.std_names.contains(name) && self.reachable.insert(name.to_owned()) {
+            self.pending.push(name.to_owned());
+        }
+    }
+
+    fn block(&mut self, block: &Block) {
+        for statement in &block.statements {
+            match statement {
+                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                    self.expr(value)
+                }
+                Stmt::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    self.expr(condition);
+                    self.block(then_block);
+                    if let Some(block) = else_block {
+                        self.block(block);
+                    }
+                }
+                Stmt::While { condition, body } => {
+                    self.expr(condition);
+                    self.block(body);
+                }
+                Stmt::For {
+                    start, end, body, ..
+                } => {
+                    self.expr(start);
+                    self.expr(end);
+                    self.block(body);
+                }
+                Stmt::ForArray { array, body, .. } => {
+                    self.expr(array);
+                    self.block(body);
+                }
+                Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
+                    if let Some(value) = value {
+                        self.expr(value);
+                    }
+                }
+                Stmt::Continue { .. } => {}
+                Stmt::AssignPlace { target, value, .. } => {
+                    self.expr(target);
+                    self.expr(value);
+                }
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.expr(tail);
+        }
+    }
+
+    fn expr(&mut self, expression: &Expr) {
+        match expression {
+            Expr::Variable(name, _) => self.mark(name),
+            Expr::Call { name, args, .. } => {
+                self.mark(name);
+                for argument in args {
+                    self.expr(argument);
+                }
+            }
+            Expr::CallValue { callee, args, .. } => {
+                self.expr(callee);
+                for argument in args {
+                    self.expr(argument);
+                }
+            }
+            Expr::TraitCall {
+                trait_name, args, ..
+            } => {
+                self.trait_name(trait_name);
+                for argument in args {
+                    self.expr(argument);
+                }
+            }
+            Expr::Array(values, _) | Expr::Tuple(values, _) => {
+                for value in values {
+                    self.expr(value);
+                }
+            }
+            Expr::Index { array, index, .. } => {
+                self.expr(array);
+                self.expr(index);
+            }
+            Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
+                self.expr(value)
+            }
+            Expr::Struct { fields, .. } => {
+                for (_, value, _) in fields {
+                    self.expr(value);
+                }
+            }
+            Expr::Binary { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            Expr::Lambda { body, .. } | Expr::Loop { body, .. } => self.block(body),
+            Expr::If {
                 condition,
                 then_block,
                 else_block,
+                ..
             } => {
-                collect_expr_references(condition, std_names, reachable, pending);
-                collect_block_references(then_block, std_names, reachable, pending);
-                if let Some(block) = else_block {
-                    collect_block_references(block, std_names, reachable, pending);
+                self.expr(condition);
+                self.block(then_block);
+                self.block(else_block);
+            }
+            Expr::Match { value, arms, .. } => {
+                self.expr(value);
+                for arm in arms {
+                    self.block(&arm.body);
                 }
             }
-            Stmt::While { condition, body } => {
-                collect_expr_references(condition, std_names, reachable, pending);
-                collect_block_references(body, std_names, reachable, pending);
-            }
-            Stmt::For {
-                start, end, body, ..
-            } => {
-                collect_expr_references(start, std_names, reachable, pending);
-                collect_expr_references(end, std_names, reachable, pending);
-                collect_block_references(body, std_names, reachable, pending);
-            }
-            Stmt::ForArray { array, body, .. } => {
-                collect_expr_references(array, std_names, reachable, pending);
-                collect_block_references(body, std_names, reachable, pending);
-            }
-            Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
-                if let Some(value) = value {
-                    collect_expr_references(value, std_names, reachable, pending);
+            Expr::Variant { payload, .. } => {
+                if let Some(payload) = payload {
+                    for value in payload {
+                        self.expr(value);
+                    }
                 }
             }
-            Stmt::Continue { .. } => {}
-            Stmt::AssignPlace { target, value, .. } => {
-                collect_expr_references(target, std_names, reachable, pending);
-                collect_expr_references(value, std_names, reachable, pending);
-            }
+            Expr::Integer(..)
+            | Expr::Float32(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::String(..)
+            | Expr::Null { .. }
+            | Expr::Unit(..) => {}
         }
-    }
-    if let Some(tail) = &block.tail {
-        collect_expr_references(tail, std_names, reachable, pending);
-    }
-}
-
-fn collect_expr_references(
-    expression: &Expr,
-    std_names: &HashSet<String>,
-    reachable: &mut HashSet<String>,
-    pending: &mut Vec<String>,
-) {
-    match expression {
-        Expr::Variable(name, _) => mark(name, std_names, reachable, pending),
-        Expr::Call { name, args, .. } => {
-            mark(name, std_names, reachable, pending);
-            for argument in args {
-                collect_expr_references(argument, std_names, reachable, pending);
-            }
-        }
-        Expr::CallValue { callee, args, .. } => {
-            collect_expr_references(callee, std_names, reachable, pending);
-            for argument in args {
-                collect_expr_references(argument, std_names, reachable, pending);
-            }
-        }
-        Expr::TraitCall { args, .. } => {
-            for argument in args {
-                collect_expr_references(argument, std_names, reachable, pending);
-            }
-        }
-        Expr::Array(values, _) | Expr::Tuple(values, _) => {
-            for value in values {
-                collect_expr_references(value, std_names, reachable, pending);
-            }
-        }
-        Expr::Index { array, index, .. } => {
-            collect_expr_references(array, std_names, reachable, pending);
-            collect_expr_references(index, std_names, reachable, pending);
-        }
-        Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
-            collect_expr_references(value, std_names, reachable, pending)
-        }
-        Expr::Struct { fields, .. } => {
-            for (_, value, _) in fields {
-                collect_expr_references(value, std_names, reachable, pending);
-            }
-        }
-        Expr::Binary { left, right, .. } => {
-            collect_expr_references(left, std_names, reachable, pending);
-            collect_expr_references(right, std_names, reachable, pending);
-        }
-        Expr::Lambda { body, .. } | Expr::Loop { body, .. } => {
-            collect_block_references(body, std_names, reachable, pending)
-        }
-        Expr::If {
-            condition,
-            then_block,
-            else_block,
-            ..
-        } => {
-            collect_expr_references(condition, std_names, reachable, pending);
-            collect_block_references(then_block, std_names, reachable, pending);
-            collect_block_references(else_block, std_names, reachable, pending);
-        }
-        Expr::Match { value, arms, .. } => {
-            collect_expr_references(value, std_names, reachable, pending);
-            for arm in arms {
-                collect_block_references(&arm.body, std_names, reachable, pending);
-            }
-        }
-        Expr::Variant { payload, .. } => {
-            if let Some(payload) = payload {
-                for value in payload {
-                    collect_expr_references(value, std_names, reachable, pending);
-                }
-            }
-        }
-        Expr::Integer(..)
-        | Expr::Float32(..)
-        | Expr::Float(..)
-        | Expr::Bool(..)
-        | Expr::String(..)
-        | Expr::Null { .. }
-        | Expr::Unit(..) => {}
-    }
-}
-
-fn mark(
-    name: &str,
-    std_names: &HashSet<String>,
-    reachable: &mut HashSet<String>,
-    pending: &mut Vec<String>,
-) {
-    let name = name.strip_prefix("::").unwrap_or(name);
-    if std_names.contains(name) && reachable.insert(name.to_owned()) {
-        pending.push(name.to_owned());
     }
 }

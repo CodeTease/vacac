@@ -327,6 +327,12 @@ impl<'ctx> Codegen<'ctx> {
                 format!("struct `{name}` is private"),
             ));
         }
+        if is_std_opaque_struct(name) && self.structs[struct_id].module != self.module_context {
+            return Err(Diagnostic::at(
+                span.into(),
+                format!("the fields of `{name}` are private to the standard library"),
+            ));
+        }
         let declaration = self.structs[struct_id].clone();
         let struct_type = self.struct_types[struct_id];
         let mut aggregate = struct_type.const_zero().as_basic_value_enum();

@@ -163,6 +163,7 @@ impl Checker {
                     }
                     return Err(at(*span, "field access requires a struct value"));
                 };
+                self.reject_opaque_std_struct(&self.structs[struct_id], *span)?;
                 let field = self.structs[struct_id]
                     .fields
                     .iter()
