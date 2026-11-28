@@ -34,7 +34,7 @@ impl<'ctx> Codegen<'ctx> {
             codegen.emit_std_string_builtins(program)?;
         }
         if uses_std_module("std::math") {
-            codegen.emit_std_math_builtins()?;
+            codegen.emit_std_math_builtins(program)?;
         }
         if uses_std_module("std::env") || uses_std_module("std::process") {
             codegen.emit_std_process_builtins()?;

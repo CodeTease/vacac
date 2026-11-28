@@ -194,6 +194,31 @@ fn json_after_the_separator_does_not_select_compiler_diagnostics() {
 }
 
 #[test]
+fn json_prescan_skips_option_values_and_only_stops_at_real_separators() {
+    let (dir, result) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }\n",
+        "json-option-value",
+        &["-o", "--json", "--unknown"],
+    );
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.starts_with("vacac: "), "{stderr}");
+    assert!(stderr.contains("unknown argument: --unknown"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+
+    let (dir, result) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }\n",
+        "json-consumed-separator",
+        &["-o", "--", "--json", "--unknown"],
+    );
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.starts_with("{\"severity\":\"error\""), "{stderr}");
+    assert!(stderr.contains("unknown argument: --unknown"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn run_mode_rejects_output_paths() {
     let (dir, result) = run_compiler_with_args(
         "fn main() -> i64 { 0 }\n",

@@ -202,6 +202,15 @@ fn standard_library_runtime_rejects_c_library_name_collisions() {
 }
 
 #[test]
+fn standard_library_math_rejects_pow_library_name_collisions() {
+    assert_compile_error(
+        "use std::math::sqrt;\nfn pow(base: f64, exponent: f64) -> f64 { base + exponent }\nfn main() -> i64 { if sqrt(4.0) == 2.0 { 0 } else { 1 } }\n",
+        "stdlib-math-libc-name-collision",
+        "function `pow` conflicts with a C library function used by the standard library",
+    );
+}
+
+#[test]
 fn math_helpers_wrap_llvm_floating_point_intrinsics() {
     let result = compile_and_run(
         r#"
@@ -432,6 +441,53 @@ fn hash_map_supports_collisions_resizing_replacement_and_removal() {
         }
         "#,
         "stdlib-hash-map",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn hash_map_string_keys_with_shared_suffix_spread_across_initial_buckets() {
+    let result = compile_and_run(
+        r#"
+        use std::collections::{HashMap, hash_map_get, hash_map_insert, hash_map_len, hash_map_new};
+        use std::hash::Hash;
+
+        fn main() -> i64 {
+            let keys = [
+                "00000.json", "00001.json", "00002.json", "00003.json",
+                "00004.json", "00005.json", "00006.json", "00007.json",
+                "00008.json", "00009.json", "00010.json", "00011.json",
+                "00012.json", "00013.json", "00014.json", "00015.json",
+            ];
+            let count = len(keys);
+            let map: HashMap<str, i64> = hash_map_new::<str, i64>();
+            let index = 0;
+            while index < count {
+                hash_map_insert(map, keys[index], index);
+                index = index + 1;
+            }
+            if hash_map_len(map) != count { return 1; }
+            index = 0;
+            while index < count {
+                let value = match hash_map_get(map, keys[index]) {
+                    Some(value) => { value },
+                    None => { -1 },
+                };
+                if value != index { return 2; }
+                index = index + 1;
+            }
+            let bucket = Hash::hash(keys[0]) & 7;
+            let spread = false;
+            index = 0;
+            while index < count {
+                if (Hash::hash(keys[index]) & 7) != bucket { spread = true; }
+                index = index + 1;
+            }
+            if !spread { return 3; }
+            0
+        }
+        "#,
+        "stdlib-hash-map-shared-suffix-buckets",
     );
     assert_eq!(result.status.code(), Some(0));
 }

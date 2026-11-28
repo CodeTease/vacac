@@ -353,7 +353,11 @@ impl<'ctx> Codegen<'ctx> {
     /// Map the floating-point math surface onto LLVM intrinsics. Using
     /// intrinsics rather than `extern "C"` declarations keeps user externs with
     /// the same C symbol independent and avoids depending on libm symbols.
-    pub(in crate::codegen) fn emit_std_math_builtins(&mut self) -> Result<(), Diagnostic> {
+    pub(in crate::codegen) fn emit_std_math_builtins(
+        &mut self,
+        program: &Program,
+    ) -> Result<(), Diagnostic> {
+        self.reject_runtime_libc_collisions(program, &["pow", "powf"])?;
         let f64_type = self.context.f64_type();
         let f32_type = self.context.f32_type();
         for (name, intrinsic, result, arguments) in [

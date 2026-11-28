@@ -83,11 +83,28 @@ impl ParseError {
     }
 }
 
+fn json_requested(args: impl IntoIterator<Item = OsString>) -> bool {
+    let mut args = args.into_iter();
+    while let Some(argument) = args.next() {
+        match argument.to_str() {
+            Some("--") => return false,
+            Some("-o")
+            | Some("--emit-obj")
+            | Some("--link-object")
+            | Some("--link-search")
+            | Some("--link-lib")
+            | Some("--emit-llvm") => {
+                args.next();
+            }
+            Some("--json") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn parse_args() -> Result<ParseArgs, ParseError> {
-    let json = std::env::args_os()
-        .skip(1)
-        .take_while(|argument| argument != "--")
-        .any(|argument| argument == "--json");
+    let json = json_requested(std::env::args_os().skip(1));
     let mut args = std::env::args_os().skip(1);
     let mut source: Option<PathBuf> = None;
     let mut positional_only = false;
@@ -657,5 +674,28 @@ mod tests {
             Some("pub fn value() { missing }")
         );
         assert!(diagnostic.render_human().contains("nested/child.vca:1:18"));
+    }
+
+    #[test]
+    fn json_prescan_respects_option_values_and_the_separator() {
+        let args = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| OsString::from(*value))
+                .collect::<Vec<_>>()
+        };
+        assert!(json_requested(args(&["--json", "app.vca"])));
+        assert!(!json_requested(args(&["-o", "--json", "--unknown"])));
+        assert!(json_requested(args(&["-o", "--", "--json", "--unknown"])));
+        assert!(!json_requested(args(&["--run", "--", "--json"])));
+        for option in [
+            "--emit-obj",
+            "--link-object",
+            "--link-search",
+            "--link-lib",
+            "--emit-llvm",
+        ] {
+            assert!(!json_requested(args(&[option, "--json"])));
+        }
     }
 }

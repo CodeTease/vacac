@@ -26,6 +26,11 @@ impl Hash for str {
             hash = ((hash << 6) | ((hash >> 58) & 63)) ^ byte;
             index = index + 1;
         }
+        // Fold high bits into the low bits used for bucket selection.
+        hash = hash ^ (hash >> 32);
+        hash = hash ^ (hash >> 16);
+        hash = hash ^ (hash >> 8);
+        hash = hash ^ (hash >> 4);
         hash
     }
 }

@@ -424,10 +424,13 @@ impl Parser {
                     .get(path.len().saturating_sub(2))
                     .expect("path is non-empty")
                     .clone();
-                if path.len() >= 2
-                    && self.enum_names.contains(&enum_prefix)
-                    && !self.import_names.contains(&enum_prefix)
-                {
+                // An imported module may shadow a bare prelude enum prefix, but
+                // explicit type arguments and qualified paths still name the
+                // enum variant. Keep `Option::value()` on its value-path branch.
+                let shadowed_prefix = self.import_names.contains(&enum_prefix)
+                    && path.first().is_some_and(|first| first == &enum_prefix)
+                    && type_arguments.is_empty();
+                if path.len() >= 2 && self.enum_names.contains(&enum_prefix) && !shadowed_prefix {
                     let variant_name = path.pop().expect("path has multiple segments");
                     let enum_name = path.join("::");
                     let payload = if self.take(&TokenKind::LParen) {

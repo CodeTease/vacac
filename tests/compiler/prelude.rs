@@ -48,6 +48,31 @@ fn option_question_mark_requires_an_option_return_type() {
 }
 
 #[test]
+fn qualified_prelude_variants_keep_explicit_type_arguments_when_option_is_imported() {
+    let result = compile_and_run(
+        r#"
+        use std::prelude::Option;
+
+        fn main() -> i64 {
+            let direct = Option::<i64>::None;
+            let qualified = std::prelude::Option::<i64>::None;
+            let a = match direct {
+                Option::Some(value) => { value },
+                Option::None => { 0 },
+            };
+            let b = match qualified {
+                std::prelude::Option::Some(value) => { value },
+                std::prelude::Option::None => { 0 },
+            };
+            a + b
+        }
+        "#,
+        "prelude-option-import-type-arguments",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn user_types_shadow_the_prelude_names() {
     let result = compile_and_run(
         r#"
