@@ -42,16 +42,6 @@ pub(super) fn monomorphize(
     program: &mut Program,
     traits: &crate::modules::traits::TraitRegistry,
 ) -> Result<(), Diagnostic> {
-    if let Some(declaration) = program
-        .enums
-        .iter()
-        .find(|declaration| declaration.name == "Result" && declaration.span.file.is_some())
-    {
-        return Err(Diagnostic::at(
-            declaration.span.into(),
-            "`Result` is a reserved compiler-provided prelude enum",
-        ));
-    }
     validation::validate_templates(program)?;
     const RESERVED_FUNCTIONS: &[&str] = &[
         "print_i64",
@@ -88,7 +78,8 @@ pub(super) fn monomorphize(
                 "the entry point `main` cannot be generic",
             ));
         }
-        if RESERVED_FUNCTIONS.contains(&function.name.as_str()) {
+        if RESERVED_FUNCTIONS.contains(&function.name.as_str()) || is_std_intrinsic(&function.name)
+        {
             return Err(Diagnostic::at(
                 function.span.into(),
                 format!("`{}` is a reserved compiler/runtime name", function.name),

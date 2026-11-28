@@ -281,10 +281,33 @@ impl<'ctx> Codegen<'ctx> {
 
     pub(in crate::codegen) fn emit_c_main_wrapper(&mut self) -> Result<(), Diagnostic> {
         let vaca_main = *self.functions.get("main").ok_or("missing main function")?;
-        let wrapper_type = self.context.i32_type().fn_type(&[], false);
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let wrapper_type = self
+            .context
+            .i32_type()
+            .fn_type(&[self.context.i32_type().into(), pointer.into()], false);
         let wrapper = self.module.add_function("main", wrapper_type, None);
         let entry = self.context.append_basic_block(wrapper, "entry");
         self.builder.position_at_end(entry);
+        let argc = wrapper
+            .get_nth_param(0)
+            .ok_or("missing argc")?
+            .into_int_value();
+        let argv = wrapper.get_nth_param(1).ok_or("missing argv")?;
+        if let Some(argc_global) = self.module.get_global("vaca_std_argc") {
+            let argc_i64 = self
+                .builder
+                .build_int_s_extend(argc, self.i64_type(), "argc.value")
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(argc_global.as_pointer_value(), argc_i64)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(argv_global) = self.module.get_global("vaca_std_argv") {
+            self.builder
+                .build_store(argv_global.as_pointer_value(), argv)
+                .map_err(|error| error.to_string())?;
+        }
         let result = self
             .builder
             .build_call(vaca_main, &[], "vaca_result")

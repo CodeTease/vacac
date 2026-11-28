@@ -408,6 +408,17 @@ impl<'ctx> Codegen<'ctx> {
                         format!("struct `{}` is private", self.structs[struct_id].name),
                     ));
                 }
+                if is_std_opaque_struct(&self.structs[struct_id].name)
+                    && self.structs[struct_id].module != self.module_context
+                {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!(
+                            "the fields of `{}` are private to the standard library",
+                            self.structs[struct_id].name
+                        ),
+                    ));
+                }
                 let field_index = self.structs[struct_id]
                     .fields
                     .iter()

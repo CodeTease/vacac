@@ -1,0 +1,644 @@
+use crate::common::*;
+
+#[test]
+fn embedded_std_modules_support_grouped_imports_and_aliases() {
+    let result = compile_and_run(
+        r#"
+        use std::math::{abs, max as largest};
+        use std::math::{min,};
+
+        fn main() -> i64 {
+            abs(-40) + largest(1, 2) + min(3, 4) - 44
+        }
+        "#,
+        "stdlib-grouped-imports",
+    );
+    assert_eq!(result.status.code(), Some(1));
+}
+
+#[test]
+fn std_str_module_path_is_usable() {
+    let result = compile_and_run(
+        r#"
+        use std::str::str_len;
+
+        fn main() -> i64 {
+            str_len("vaca") - 4
+        }
+        "#,
+        "stdlib-str-path",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        use std::{str};
+
+        fn main() -> i64 {
+            str::str_len("vaca") - 4
+        }
+        "#,
+        "stdlib-str-module-import",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn string_helpers_validate_ranges_and_convert_integers() {
+    let result = compile_and_run(
+        r#"
+        use std::str::{compare, concat, ends_with, find, parse_i64, slice, starts_with, str_len, to_string};
+
+        fn main() -> i64 {
+            let text = concat("héllo ", "world");
+            let part = match slice(text, 1, 3) { Some(value) => { value }, None => { "?" } };
+            let invalid = match slice(text, 2, 3) { Some(_) => { 1 }, None => { 0 } };
+            let missing = match find(text, "absent", 0) { Some(_) => { 1 }, None => { 0 } };
+            let min = match parse_i64("-9223372036854775808") { Some(value) => { value }, None => { 1 } };
+            let too_large = match parse_i64("9223372036854775808") { Some(_) => { 1 }, None => { 0 } };
+            let trailing = match parse_i64("12x") { Some(_) => { 1 }, None => { 0 } };
+            let spaced = match parse_i64(" 1") { Some(_) => { 1 }, None => { 0 } };
+            if part != "é" { return 1; }
+            if compare("a", "b") != -1 { return 1; }
+            if !starts_with(text, "hé") || !ends_with(text, "world") { return 1; }
+            print_i64(str_len(text));
+            println(to_string(min));
+            invalid + missing + too_large + trailing + spaced
+        }
+        "#,
+        "stdlib-string-helpers",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout),
+        "12\n-9223372036854775808\n"
+    );
+}
+
+#[test]
+fn vector_helpers_mutate_grow_shrink_and_sort() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::{vec_clear, vec_get, vec_insert, vec_pop, vec_remove, vec_set, vec_sort_by};
+
+        fn descending(left: i64, right: i64) -> i64 { right - left }
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, 30);
+            vec_push(values, 10);
+            vec_push(values, 20);
+            if !vec_set(values, 1, 15) { return 1; }
+            if vec_set(values, 9, 0) { return 2; }
+            if !vec_insert(values, 3, 99) { return 3; }
+            if vec_insert(values, 9, 1) { return 4; }
+            let removed = match vec_remove(values, 0) { Some(value) => { value }, None => { -1 } };
+            if removed < 0 { return 5; }
+            vec_sort_by(values, descending);
+            let expected = [99, 20, 15];
+            let index = 0;
+            for value in values {
+                if value != expected[index] { return 6; }
+                index = index + 1;
+            }
+            let popped = match vec_pop(values) { Some(value) => { value }, None => { -1 } };
+            if popped < 0 { return 7; }
+            let missing = match vec_get(values, 99) { Some(_) => { 1 }, None => { 0 } };
+            vec_clear(values);
+            if len(values) != 0 { return 8; }
+            if !vec_insert(values, 0, 7) { return 9; }
+            removed - 30 + popped - 15 + missing + values[0] - 7
+        }
+        "#,
+        "stdlib-vector-helpers",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn vector_iteration_observes_shrinks_but_not_appends() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::{vec_clear, vec_pop};
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, 1);
+            vec_push(values, 2);
+            vec_push(values, 3);
+            let visited = 0;
+            for value in values {
+                visited = visited + 1;
+                if value == 2 { vec_pop(values); }
+            }
+            if visited != 2 { return 1; }
+
+            let appended: Vec<i64> = vec_new();
+            vec_push(appended, 10);
+            vec_push(appended, 20);
+            let appended_visits = 0;
+            for value in appended {
+                appended_visits = appended_visits + value;
+                if value == 10 { vec_push(appended, 1000); }
+            }
+            if appended_visits != 30 { return 2; }
+
+            let cleared: Vec<i64> = vec_new();
+            vec_push(cleared, 1);
+            vec_push(cleared, 2);
+            vec_push(cleared, 3);
+            let clear_visits = 0;
+            for _ in cleared {
+                clear_visits = clear_visits + 1;
+                vec_clear(cleared);
+            }
+            if clear_visits != 1 { return 3; }
+            0
+        }
+        "#,
+        "stdlib-vector-iteration-live-length",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn vector_sorting_handles_empty_and_single_element_vectors() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::{vec_sort_by};
+
+        fn ascending(left: i64, right: i64) -> i64 { left - right }
+
+        fn main() -> i64 {
+            let empty: Vec<i64> = vec_new();
+            vec_sort_by(empty, ascending);
+            let single: Vec<i64> = vec_new();
+            vec_push(single, 42);
+            vec_sort_by(single, ascending);
+            single[0] - 42
+        }
+        "#,
+        "stdlib-vector-sort-empty",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn direct_calls_to_standard_library_intrinsics_are_private() {
+    assert_compile_error(
+        "fn main() -> i64 {\n    let value = __std_sqrt_f64(4.0);\n    0\n}\n",
+        "stdlib-intrinsic-private",
+        "function `__std_sqrt_f64` is private",
+    );
+}
+
+#[test]
+fn standard_library_runtime_rejects_c_library_name_collisions() {
+    assert_compile_error(
+        "use std::fs::read_to_string;\nfn fopen(path: str) -> str { path }\nfn main() -> i64 { let result = read_to_string(\"missing\"); 0 }\n",
+        "stdlib-libc-name-collision",
+        "function `fopen` conflicts with a C library function used by the standard library",
+    );
+}
+
+#[test]
+fn standard_library_math_rejects_pow_library_name_collisions() {
+    assert_compile_error(
+        "use std::math::sqrt;\nfn pow(base: f64, exponent: f64) -> f64 { base + exponent }\nfn main() -> i64 { if sqrt(4.0) == 2.0 { 0 } else { 1 } }\n",
+        "stdlib-math-libc-name-collision",
+        "function `pow` conflicts with a C library function used by the standard library",
+    );
+}
+
+#[test]
+fn standard_library_math_rejects_rounding_library_name_collisions() {
+    for (name, signature) in [
+        ("floor", "value: f64"),
+        ("ceil", "value: f64"),
+        ("round", "value: f64"),
+        ("trunc", "value: f64"),
+    ] {
+        assert_compile_error(
+            &format!(
+                "use std::math::sqrt;\nfn {name}({signature}) -> f64 {{ value }}\nfn main() -> i64 {{ if sqrt(4.0) == 2.0 {{ 0 }} else {{ 1 }} }}\n"
+            ),
+            "stdlib-math-rounding-libc-name-collision",
+            &format!(
+                "function `{name}` conflicts with a C library function used by the standard library"
+            ),
+        );
+    }
+}
+
+#[test]
+fn math_helpers_wrap_llvm_floating_point_intrinsics() {
+    let result = compile_and_run(
+        r#"
+        use std::math::{abs, abs_f32, abs_f64, ceil, floor, max, max_f32, min, min_f64, pow, pow_f32, round, sqrt, sqrt_f32, trunc};
+
+        fn main() -> i64 {
+            if sqrt(81.0) != 9.0 { return 1; }
+            if sqrt_f32(16.0f32) != 4.0f32 { return 2; }
+            if pow(2.0, 10.0) != 1024.0 { return 3; }
+            if pow_f32(2.0f32, 3.0f32) != 8.0f32 { return 4; }
+            if floor(2.9) != 2.0 { return 5; }
+            if ceil(2.1) != 3.0 { return 6; }
+            if round(2.5) != 3.0 { return 7; }
+            if trunc(-2.9) != -2.0 { return 8; }
+            if abs(-3) != 3 { return 9; }
+            if abs_f64(-3.5) != 3.5 { return 10; }
+            if abs_f32(-3.5f32) != 3.5f32 { return 11; }
+            if min(-2, 5) != -2 { return 12; }
+            if max(-2, 5) != 5 { return 13; }
+            if min_f64(-2.0, 5.0) != -2.0 { return 14; }
+            if max_f32(-2.0f32, 5.0f32) != 5.0f32 { return 15; }
+            0
+        }
+        "#,
+        "stdlib-math",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn std_io_read_line_handles_crlf_blank_lines_eof_and_nul() {
+    let result = compile_and_run_with_stdin(
+        r#"
+        use std::io::{read_line, IoError};
+
+        fn next(line: Result<Option<str>, IoError>) -> str {
+            match line {
+                Ok(Some(value)) => { value },
+                Ok(None) => { "<eof>" },
+                Err(_) => { "<error>" },
+            }
+        }
+
+        fn main() -> i64 {
+            println(next(read_line()));
+            println(next(read_line()));
+            println(next(read_line()));
+            println(next(read_line()));
+            0
+        }
+        "#,
+        "stdlib-read-line",
+        b"first\r\n\r\nlast",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout),
+        "first\n\nlast\n<eof>\n"
+    );
+
+    let result = compile_and_run_with_stdin(
+        r#"
+        use std::io::{read_line, IoError};
+
+        fn main() -> i64 {
+            let invalid = match read_line() {
+                Ok(_) => { false },
+                Err(IoError::InvalidText) => { true },
+                Err(_) => { false },
+            };
+            if !invalid { return 1; }
+            match read_line() {
+                Ok(Some(value)) => { if value == "next" { 0 } else { 2 } },
+                _ => { 3 },
+            }
+        }
+        "#,
+        "stdlib-read-line-nul",
+        b"a\0b\nnext",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn std_fs_reads_writes_and_reports_text_errors() {
+    let directory = std::env::temp_dir().join(format!(
+        "vacac-stdlib-fs-{}-{}",
+        std::process::id(),
+        "read-write"
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("data.txt");
+    let invalid_path = directory.join("invalid.txt");
+    let missing_path = directory.join("missing.txt");
+    let _ = std::fs::remove_file(&missing_path);
+    std::fs::write(&invalid_path, [0x66u8, 0x80, 0x6f]).unwrap();
+    let path = path.to_string_lossy();
+    let invalid_path = invalid_path.to_string_lossy();
+    let missing_path = missing_path.to_string_lossy();
+    let source = format!(
+        r#"
+        use std::fs::{{read_to_string, write_string}};
+        use std::io::IoError;
+
+        fn main() -> i64 {{
+            let written = match write_string("{path}", "hello\nworld") {{
+                Ok(_) => {{ true }},
+                Err(_) => {{ false }},
+            }};
+            if !written {{ return 1; }}
+            let contents = match read_to_string("{path}") {{
+                Ok(value) => {{ value }},
+                Err(_) => {{ "" }},
+            }};
+            if contents != "hello\nworld" {{ return 2; }}
+            let opened = match read_to_string("{missing_path}") {{
+                Ok(_) => {{ false }},
+                Err(IoError::Open) => {{ true }},
+                Err(_) => {{ false }},
+            }};
+            let invalid = match read_to_string("{invalid_path}") {{
+                Ok(_) => {{ false }},
+                Err(IoError::InvalidText) => {{ true }},
+                Err(_) => {{ false }},
+            }};
+            if !opened || !invalid {{ return 3; }}
+            0
+        }}
+        "#
+    );
+    let result = compile_and_run(&source, "stdlib-fs");
+    assert_eq!(result.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn std_env_args_and_process_exit_are_available() {
+    let (directory, result) = run_compiler_with_args(
+        r#"
+        use std::env::args;
+        use std::process::exit;
+        use std::vec::vec_get;
+
+        fn main() -> i64 {
+            let values = match args() {
+                Ok(value) => { value },
+                Err(_) => { let empty: Vec<str> = vec_new(); empty },
+            };
+            if len(values) != 3 { return 1; }
+            let second = match vec_get(values, 1) { Some(value) => { value }, None => { "" } };
+            let third = match vec_get(values, 2) { Some(value) => { value }, None => { "" } };
+            if second != "alpha" || third != "two words" { return 2; }
+            exit(7);
+            0
+        }
+        "#,
+        "stdlib-env-exit",
+        &["--run", "--", "alpha", "two words"],
+    );
+    assert_eq!(result.status.code(), Some(7), "{result:?}");
+    assert!(
+        result.status.success() || result.status.code() == Some(7),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn program_arguments_require_run_mode() {
+    let (directory, result) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }",
+        "stdlib-args-without-run",
+        &["--", "argument"],
+    );
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("program arguments after `--` require --run")
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn hash_map_supports_collisions_resizing_replacement_and_removal() {
+    let result = compile_and_run(
+        r#"
+        use std::cmp::Eq;
+        use std::collections::{HashMap, hash_map_contains_key, hash_map_get, hash_map_insert, hash_map_len, hash_map_new, hash_map_remove};
+        use std::hash::Hash;
+
+        struct Key { id: i64 }
+
+        impl Hash for Key {
+            fn hash(value: Key) -> i64 { 1 }
+        }
+
+        impl Eq for Key {
+            fn eq(left: Key, right: Key) -> bool { left.id == right.id }
+        }
+
+        fn main() -> i64 {
+            let map: HashMap<Key, i64> = hash_map_new::<Key, i64>();
+            let index = 0;
+            while index < 20 {
+                let prior = hash_map_insert(map, Key { id: index }, index * 10);
+                if index == 0 {
+                    let was_missing = match prior { Some(_) => { true }, None => { false } };
+                    if was_missing { return 1; }
+                }
+                index = index + 1;
+            }
+            if hash_map_len(map) != 20 { return 2; }
+            let replaced = hash_map_insert(map, Key { id: 7 }, 777);
+            let old = match replaced { Some(v) => { v }, None => { -1 } };
+            if old != 70 { return 3; }
+            let found = match hash_map_get(map, Key { id: 7 }) { Some(v) => { v }, None => { -1 } };
+            if found != 777 { return 4; }
+            let removed = match hash_map_remove(map, Key { id: 3 }) { Some(v) => { v }, None => { -1 } };
+            if removed != 30 { return 5; }
+            if hash_map_contains_key(map, Key { id: 3 }) { return 6; }
+            if hash_map_len(map) != 19 { return 7; }
+            let alias = map;
+            if hash_map_len(alias) != 19 { return 9; }
+            let missing = hash_map_get(map, Key { id: 3 });
+            match missing { Some(_) => { 8 }, None => { 0 } }
+        }
+        "#,
+        "stdlib-hash-map",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn hash_map_string_keys_with_shared_suffix_spread_across_initial_buckets() {
+    let result = compile_and_run(
+        r#"
+        use std::collections::{HashMap, hash_map_get, hash_map_insert, hash_map_len, hash_map_new};
+        use std::hash::Hash;
+
+        fn main() -> i64 {
+            let keys = [
+                "00000.json", "00001.json", "00002.json", "00003.json",
+                "00004.json", "00005.json", "00006.json", "00007.json",
+                "00008.json", "00009.json", "00010.json", "00011.json",
+                "00012.json", "00013.json", "00014.json", "00015.json",
+            ];
+            let count = len(keys);
+            let map: HashMap<str, i64> = hash_map_new::<str, i64>();
+            let index = 0;
+            while index < count {
+                hash_map_insert(map, keys[index], index);
+                index = index + 1;
+            }
+            if hash_map_len(map) != count { return 1; }
+            index = 0;
+            while index < count {
+                let value = match hash_map_get(map, keys[index]) {
+                    Some(value) => { value },
+                    None => { -1 },
+                };
+                if value != index { return 2; }
+                index = index + 1;
+            }
+            let bucket = Hash::hash(keys[0]) & 7;
+            let spread = false;
+            index = 0;
+            while index < count {
+                if (Hash::hash(keys[index]) & 7) != bucket { spread = true; }
+                index = index + 1;
+            }
+            if !spread { return 3; }
+            0
+        }
+        "#,
+        "stdlib-hash-map-shared-suffix-buckets",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn string_hash_does_not_collide_on_fixed_byte_differences() {
+    let result = compile_and_run(
+        r#"
+        use std::hash::Hash;
+
+        fn main() -> i64 {
+            if Hash::hash("A!") == Hash::hash("@a") { return 1; }
+            if Hash::hash("prefixA!") == Hash::hash("prefix@a") { return 2; }
+            if Hash::hash("some longer prefix A!") == Hash::hash("some longer prefix @a") { return 3; }
+            if Hash::hash("") == Hash::hash("A") { return 4; }
+            0
+        }
+        "#,
+        "stdlib-hash-block-collision",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn ord_and_generic_vector_sorting_use_static_dispatch() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::vec_sort;
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, 3);
+            vec_push(values, 1);
+            vec_push(values, 2);
+            vec_sort(values);
+            if values[0] != 1 || values[1] != 2 || values[2] != 3 { return 1; }
+            let text: Vec<str> = vec_new();
+            vec_push(text, "z");
+            vec_push(text, "a");
+            vec_push(text, "m");
+            vec_sort(text);
+            if text[0] != "a" || text[1] != "m" || text[2] != "z" { return 2; }
+            0
+        }
+        "#,
+        "stdlib-vec-sort-ord",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn hash_map_representation_is_private() {
+    assert_compile_error(
+        r#"
+        use std::collections::{HashMap, hash_map_new};
+        fn main() -> i64 {
+            let map: HashMap<i64, i64> = hash_map_new::<i64, i64>();
+            len(map.slots)
+        }
+        "#,
+        "stdlib-hash-map-opaque",
+        "the fields of `std::collections::HashMap::<i64,i64>` are private to the standard library",
+    );
+    assert_compile_error(
+        r#"
+        use std::collections::{HashMap, hash_map_new};
+        fn main() -> i64 {
+            let map: HashMap<i64, i64> = hash_map_new::<i64, i64>();
+            let HashMap { .. } = map;
+            0
+        }
+        "#,
+        "stdlib-hash-map-opaque-pattern",
+        "the fields of `std::collections::HashMap::<i64,i64>` are private to the standard library",
+    );
+}
+
+#[test]
+fn std_prelude_types_remain_addressable_when_shadowed() {
+    let result = compile_and_run(
+        r#"
+        use std::str::find;
+
+        enum Option<T> { Custom(T) }
+
+        fn main() -> i64 {
+            let found = find("vaca", "ca", 0);
+            match found {
+                std::prelude::Option::Some(index) => { index },
+                std::prelude::Option::None => { -1 },
+            }
+        }
+        "#,
+        "stdlib-prelude-qualified",
+    );
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
+fn unused_std_functions_and_runtime_are_not_emitted() {
+    let (directory, result) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }",
+        "stdlib-unused-ir",
+        &["--emit-llvm", "minimal.ll", "--quiet"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let ir = std::fs::read_to_string(directory.join("minimal.ll")).unwrap();
+    assert!(!ir.contains("std::"), "{ir}");
+    assert!(!ir.contains("vaca_std_"), "{ir}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn the_std_namespace_is_reserved() {
+    assert_compile_error(
+        "mod std;\nfn main() -> i64 { 0 }",
+        "stdlib-reserved-module",
+        "the `std` module namespace is reserved for the standard library",
+    );
+    assert_compile_error(
+        "use std::math as std;\nfn main() -> i64 { 0 }",
+        "stdlib-reserved-alias",
+        "the `std` namespace is reserved for the standard library",
+    );
+    assert_compile_error(
+        "use std::math::missing;\nfn main() -> i64 { 0 }",
+        "stdlib-missing-member",
+        "no module or declaration has that path",
+    );
+}

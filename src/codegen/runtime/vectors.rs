@@ -259,6 +259,82 @@ impl<'ctx> Codegen<'ctx> {
             i8_type,
             i64_type,
         )?;
+
+        let truncate = self.module.add_function(
+            "vaca_vec_truncate",
+            self.context
+                .void_type()
+                .fn_type(&[pointer.into(), i64_type.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(truncate, "entry");
+        let failure = self
+            .context
+            .append_basic_block(truncate, "vector.truncate.error");
+        let valid = self
+            .context
+            .append_basic_block(truncate, "vector.truncate.valid");
+        self.builder.position_at_end(entry);
+        let truncate_header = truncate
+            .get_nth_param(0)
+            .ok_or("missing vector header")?
+            .into_pointer_value();
+        let new_length = truncate
+            .get_nth_param(1)
+            .ok_or("missing vector length")?
+            .into_int_value();
+        let truncate_len_ptr = self
+            .builder
+            .build_struct_gep(header_type, truncate_header, 1, "vector.truncate.len.ptr")
+            .map_err(|error| error.to_string())?;
+        let current_length = self
+            .builder
+            .build_load(i64_type, truncate_len_ptr, "vector.truncate.len")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let negative = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLT,
+                new_length,
+                i64_type.const_zero(),
+                "vector.truncate.negative",
+            )
+            .map_err(|error| error.to_string())?;
+        let too_large = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGT,
+                new_length,
+                current_length,
+                "vector.truncate.too.large",
+            )
+            .map_err(|error| error.to_string())?;
+        let invalid = self
+            .builder
+            .build_or(negative, too_large, "vector.truncate.invalid")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(invalid, failure, valid)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(failure);
+        self.builder
+            .build_call(
+                exit,
+                &[self.context.i32_type().const_int(1, false).into()],
+                "vector.truncate.exit",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(valid);
+        self.builder
+            .build_store(truncate_len_ptr, new_length)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_return(None)
+            .map_err(|error| error.to_string())?;
         Ok(())
     }
 

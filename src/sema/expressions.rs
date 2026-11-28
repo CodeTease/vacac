@@ -212,6 +212,7 @@ impl Checker {
                 let ValueType::Struct(struct_id) = value_type else {
                     return Err(at(*span, "field access requires a struct value"));
                 };
+                self.reject_opaque_std_struct(&self.structs[struct_id], *span)?;
                 let field = self.structs[struct_id]
                     .fields
                     .iter()
@@ -242,6 +243,7 @@ impl Checker {
                 {
                     return Err(at(*span, format!("struct `{name}` is private")));
                 }
+                self.reject_opaque_std_struct(&self.structs[struct_id], *span)?;
                 let declaration = self.structs[struct_id].clone();
                 let mut seen = std::collections::HashSet::new();
                 for (field_name, value, field_span) in fields {
@@ -566,6 +568,14 @@ impl Checker {
             Expr::Call {
                 name, args, span, ..
             } => {
+                if is_std_intrinsic(name)
+                    && self
+                        .function_visibility
+                        .get(name)
+                        .is_some_and(|(module, public)| module != &self.module_context && !public)
+                {
+                    return Err(at(*span, format!("function `{name}` is private")));
+                }
                 if name == "vec_new" {
                     if !args.is_empty() {
                         return Err(at(
@@ -602,6 +612,32 @@ impl Checker {
                         element_type,
                         span_of_expr(&args[1]),
                         "vector element",
+                    )?;
+                    return Ok(ValueType::Unit);
+                }
+                if name == "__std_vec_truncate" {
+                    if args.len() != 2 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `__std_vec_truncate` expects 2 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let vector_type = self.check_expr(&args[0], false)?;
+                    if !matches!(vector_type, ValueType::Vector(_)) {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "argument 1 to `__std_vec_truncate` must be a vector",
+                        ));
+                    }
+                    let length_type = self.check_expr(&args[1], false)?;
+                    self.expect_type(
+                        length_type,
+                        ValueType::I64,
+                        span_of_expr(&args[1]),
+                        "vector length",
                     )?;
                     return Ok(ValueType::Unit);
                 }
@@ -908,11 +944,42 @@ impl Checker {
                     return Err(at(*span, "postfix `?` requires a `Result<T, E>` value"));
                 };
                 let operand = self.enums[operand_id].clone();
-                if !operand.name.starts_with("Result::<") {
+                if !is_prelude_enum(&operand.name, "Result")
+                    && !is_prelude_enum(&operand.name, "Option")
+                {
                     return Err(at(
                         *span,
-                        "postfix `?` requires the built-in `Result<T, E>` type",
+                        "postfix `?` requires the built-in `Option<T>` or `Result<T, E>` type",
                     ));
+                }
+                if is_prelude_enum(&operand.name, "Option") {
+                    let ValueType::Enum(return_id) = self.current_return_type else {
+                        return Err(at(
+                            *span,
+                            "postfix `?` on `Option<T>` can only be used in a function returning `Option<U>`",
+                        ));
+                    };
+                    let return_enum = &self.enums[return_id];
+                    if !is_prelude_enum(&return_enum.name, "Option") {
+                        return Err(at(
+                            *span,
+                            "postfix `?` on `Option<T>` can only be used in a function returning `Option<U>`",
+                        ));
+                    }
+                    let Some(some) = operand
+                        .variants
+                        .iter()
+                        .find(|variant| variant.name == "Some")
+                    else {
+                        return Err(at(*span, "built-in `Option<T>` has no `Some` variant"));
+                    };
+                    if some.payload.len() != 1 {
+                        return Err(at(
+                            *span,
+                            "built-in `Option<T>` must have one payload in `Some`",
+                        ));
+                    }
+                    return self.resolve_type(&some.payload[0], *span);
                 }
                 let ok = operand.variants.iter().find(|variant| variant.name == "Ok");
                 let err = operand
@@ -939,7 +1006,7 @@ impl Checker {
                     ));
                 };
                 let return_enum = &self.enums[return_id];
-                if !return_enum.name.starts_with("Result::<") {
+                if !is_prelude_enum(&return_enum.name, "Result") {
                     return Err(at(
                         *span,
                         "postfix `?` can only be used in a function returning `Result<T, E>`",

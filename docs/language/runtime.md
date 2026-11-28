@@ -8,6 +8,14 @@ The required Vaca entry point is `fn main() -> i64`. The entry point must be def
 
 The compiler emits a small C-ABI `main` wrapper that returns the low 8 bits of the Vaca result as the process exit status, following the host OS convention.
 
+## Arguments and line input
+
+`std::env::args()` returns the process arguments, including `argv[0]`, and
+`std::io::read_line()` reads from the same stdin stream as `read_i64()`. With
+`--run`, pass program arguments after a separator:
+`vacac app.vca --run -- alpha "two words"`. See the
+[standard library](../stdlib.md#stdio-stdfs-and-stdprocess).
+
 ## Standard input
 
 `read_i64()` accepts optional leading ASCII whitespace and an optional `+` or `-`, followed by at least one decimal digit and then whitespace or EOF. The first whitespace after a number is consumed as its delimiter; any following token remains available to the next call.

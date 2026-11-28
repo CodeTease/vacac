@@ -2,6 +2,7 @@ use crate::diagnostic::Diagnostic;
 use crate::parser::{
     ArrayElementType, BinaryOp, Block, EnumDecl, Expr, Function, GlobalDecl, LambdaCapture,
     LambdaKey, MatchArm, MatchPattern, Program, Span, Stmt, StructDecl, Type, UnaryOp,
+    is_prelude_enum, is_std_intrinsic, is_std_opaque_struct,
 };
 use std::collections::HashMap;
 

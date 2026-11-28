@@ -130,15 +130,24 @@ fn question_mark_rejects_non_results_and_incompatible_returns() {
 }
 
 #[test]
-fn result_identity_is_reserved_and_arbitrary_ok_err_enums_are_not_propagatable() {
-    assert_compile_error(
-        "enum Result<T, E> { Ok(T), Err(E) } fn main() -> i64 { 0 }",
-        "result-reserved-name",
-        "`Result` is a reserved compiler-provided prelude enum",
+fn user_result_enums_shadow_the_prelude_and_arbitrary_ok_err_enums_are_not_propagatable() {
+    let result = compile_and_run(
+        r#"
+        enum Result<T, E> { Ok(T), Err(E) }
+        fn main() -> i64 {
+            let value: Result<i64, bool> = Result::Ok(42);
+            match value {
+                Result::Ok(number) => { number - 42 },
+                Result::Err(_) => { 1 },
+            }
+        }
+        "#,
+        "result-shadowing-name",
     );
+    assert_eq!(result.status.code(), Some(0));
     assert_compile_error(
         "enum Lookalike { Ok(i64), Err(i64) } fn make() -> Lookalike { Lookalike::Ok(1) } fn use_it() -> i64 { make()? } fn main() -> i64 { 0 }",
         "try-lookalike-enum",
-        "postfix `?` requires the built-in `Result<T, E>` type",
+        "postfix `?` requires the built-in `Option<T>` or `Result<T, E>` type",
     );
 }

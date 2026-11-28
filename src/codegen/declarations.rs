@@ -20,10 +20,31 @@ impl<'ctx> Codegen<'ctx> {
                 error
             }
         })?;
+        let uses_std_module = |module: &str| {
+            program
+                .functions
+                .iter()
+                .any(|function| function.module == module)
+        };
         codegen.emit_print_builtins()?;
         codegen.emit_read_i64_builtin()?;
         codegen.emit_allocator_builtin()?;
         codegen.emit_string_concat_builtin()?;
+        if uses_std_module("std::str") {
+            codegen.emit_std_string_builtins(program)?;
+        }
+        if uses_std_module("std::math") {
+            codegen.emit_std_math_builtins(program)?;
+        }
+        if uses_std_module("std::env") || uses_std_module("std::process") {
+            codegen.emit_std_process_builtins()?;
+        }
+        if uses_std_module("std::io") {
+            codegen.emit_std_io_builtins(program)?;
+        }
+        if uses_std_module("std::fs") {
+            codegen.emit_std_fs_builtins(program)?;
+        }
         codegen.emit_vector_runtime()?;
         codegen.emit_c_string_result_wrappers(program)?;
         codegen.emit_function_adapters()?;
@@ -929,7 +950,8 @@ impl<'ctx> Codegen<'ctx> {
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
-            ) {
+            ) || is_std_intrinsic(&function.name)
+            {
                 return Err(Diagnostic::at(
                     function.span.into(),
                     format!("`{}` is a reserved compiler/runtime name", function.name),
@@ -1136,6 +1158,32 @@ impl<'ctx> Codegen<'ctx> {
         }
         self.signatures
             .insert("read_i64".into(), (vec![], ValueType::I64));
+        for (name, params, result) in [
+            ("__std_str_len", vec![ValueType::Str], ValueType::I64),
+            (
+                "__std_str_cmp",
+                vec![ValueType::Str, ValueType::Str],
+                ValueType::I64,
+            ),
+            (
+                "__std_str_byte",
+                vec![ValueType::Str, ValueType::I64],
+                ValueType::I64,
+            ),
+            (
+                "__std_str_slice",
+                vec![ValueType::Str, ValueType::I64, ValueType::I64],
+                ValueType::Str,
+            ),
+            (
+                "__std_str_find",
+                vec![ValueType::Str, ValueType::Str, ValueType::I64],
+                ValueType::I64,
+            ),
+            ("__std_i64_to_str", vec![ValueType::I64], ValueType::Str),
+        ] {
+            self.signatures.insert(name.into(), (params, result));
+        }
         Ok(())
     }
 }

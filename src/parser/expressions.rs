@@ -199,8 +199,13 @@ impl Parser {
                 span: Span::from(&start),
             });
         }
-        let token = self.advance().clone();
+        let mut token = self.advance().clone();
         let span = Span::from(&token);
+        // `str` is a type keyword, but it is also a module name. Only treat it
+        // as a path head, never as a bare identifier.
+        if matches!(&token.kind, TokenKind::Str) && self.at(&TokenKind::DoubleColon) {
+            token.kind = TokenKind::Ident("str".into());
+        }
         match token.kind {
             TokenKind::Integer(n) => Ok(Expr::Integer(n, span)),
             TokenKind::Float32(n) => Ok(Expr::Float32(n, span)),
@@ -288,10 +293,10 @@ impl Parser {
             TokenKind::Ident(first) => {
                 let mut path = vec![first];
                 while self.at(&TokenKind::DoubleColon)
-                    && matches!(&self.peek_n(1).kind, TokenKind::Ident(_))
+                    && matches!(&self.peek_n(1).kind, TokenKind::Ident(_) | TokenKind::Str)
                 {
                     self.advance();
-                    path.push(self.take_ident("name after `::`")?);
+                    path.push(self.take_path_segment("name after `::`")?);
                 }
                 let mut type_arguments = if self.at(&TokenKind::DoubleColon)
                     && matches!(&self.peek_n(1).kind, TokenKind::Less)
@@ -306,7 +311,7 @@ impl Parser {
                     !type_arguments.is_empty() && self.at(&TokenKind::DoubleColon);
                 if self.at(&TokenKind::DoubleColon) {
                     self.advance();
-                    path.push(self.take_ident("name after `::`")?);
+                    path.push(self.take_path_segment("name after `::`")?);
                 }
                 let name = path.join("::");
                 if (path.len() >= 2 || !type_arguments.is_empty()) && self.take(&TokenKind::LParen)
@@ -415,12 +420,17 @@ impl Parser {
                         span,
                     });
                 }
-                if path.len() >= 2
-                    && self.enum_names.contains(
-                        path.get(path.len() - 2)
-                            .expect("path has at least two segments"),
-                    )
-                {
+                let enum_prefix = path
+                    .get(path.len().saturating_sub(2))
+                    .expect("path is non-empty")
+                    .clone();
+                // An imported module may shadow a bare prelude enum prefix, but
+                // explicit type arguments and qualified paths still name the
+                // enum variant. Keep `Option::value()` on its value-path branch.
+                let shadowed_prefix = self.import_names.contains(&enum_prefix)
+                    && path.first().is_some_and(|first| first == &enum_prefix)
+                    && type_arguments.is_empty();
+                if path.len() >= 2 && self.enum_names.contains(&enum_prefix) && !shadowed_prefix {
                     let variant_name = path.pop().expect("path has multiple segments");
                     let enum_name = path.join("::");
                     let payload = if self.take(&TokenKind::LParen) {

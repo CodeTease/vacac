@@ -37,7 +37,13 @@ For a quick compile-and-run without leaving build artifacts:
 target/release/vacac examples/factorial.vca --run
 ```
 
-`--run` builds in a temporary directory and runs the result. Linker inputs are supported in this mode.
+`--run` builds in a temporary directory and runs the result. Linker inputs are supported in this mode. Program arguments follow a `--` separator and are forwarded unchanged:
+
+```sh
+target/release/vacac app.vca --run -- alpha "two words"
+```
+
+`std::env::args()` returns the running program's argument vector: its own program name (`argv[0]`) followed by the forwarded arguments after `--`. Compiler flags and the source path are not included. It returns `Err(ArgsError::NotUnicode(index))` if any argument is not valid UTF-8, where `index` identifies the first such argument. Program arguments are rejected outside `--run`.
 
 ## Checking a program
 

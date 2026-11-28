@@ -52,6 +52,17 @@ fn radius(shape: Shape) -> i64 {
 }
 ```
 
-Imports are private to the module that declares them, so another module needs its own `use` declaration. Re-exports (`pub use`), grouped imports (`use a::{b, c}`), and glob imports are not supported. Each local name may be imported once, may not collide with a declaration or submodule of the same name in the module, and cannot be `Result` or a built-in. Importing a private declaration from another module is rejected, and imported names stay unusable outside the importing module. In a `match` arm an imported unit variant is a variant pattern rather than a new binding.
+Grouped imports select several names from one path, with optional aliases and a
+trailing comma:
+
+```vaca
+use std::math::{sqrt, pow as power};
+use std::str::{str_len,};
+```
+
+Imports are private to the module that declares them, so another module needs its own `use` declaration. Re-exports (`pub use`) and glob imports (`use a::*;`) are not supported. Each local name may be imported once, may not collide with a declaration or submodule of the same name in the module, and cannot be a built-in. The `std` namespace is reserved: `mod std;` and imports that bind `std` are rejected. Prelude enum names such as `Option` and `Result` may be shadowed explicitly. Importing a private declaration from another module is rejected, and imported names stay unusable outside the importing module. In a `match` arm an imported unit variant is a variant pattern rather than a new binding.
+
+The compiler embeds the standard library under `std`; see the
+[standard library guide](../stdlib.md).
 
 Internal names are still fully qualified, so imports are resolved before trait validation and generic specialization and add no runtime cost. See [Traits and static dispatch](traits.md) and [Generics](generics.md).

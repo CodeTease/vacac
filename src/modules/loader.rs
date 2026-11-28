@@ -1,4 +1,4 @@
-use crate::ast::{EnumDecl, EnumVariant, Program, Span, Type};
+use crate::ast::{EnumDecl, EnumVariant, GenericParam, PRELUDE_MODULE, Program, Span, Type};
 use crate::diagnostic::{Diagnostic, DiagnosticSet};
 use crate::{lexer, parser};
 use std::collections::{HashMap, HashSet};
@@ -18,38 +18,23 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
     let mut loader = Loader {
         active: HashSet::new(),
         loaded: HashMap::new(),
+        embedded: super::stdlib::files().into_iter().collect(),
         diagnostics: Vec::new(),
         program: Program {
-            enums: vec![EnumDecl {
-                name: "Result".into(),
-                generic_params: vec![
-                    crate::ast::GenericParam {
-                        name: "T".into(),
-                        bounds: Vec::new(),
-                        span: result_span,
-                    },
-                    crate::ast::GenericParam {
-                        name: "E".into(),
-                        bounds: Vec::new(),
-                        span: result_span,
-                    },
-                ],
-                variants: vec![
-                    EnumVariant {
-                        name: "Ok".into(),
-                        payload: vec![Type::Parameter("T".into())],
-                        span: result_span,
-                    },
-                    EnumVariant {
-                        name: "Err".into(),
-                        payload: vec![Type::Parameter("E".into())],
-                        span: result_span,
-                    },
-                ],
-                span: result_span,
-                is_public: true,
-                module: String::new(),
-            }],
+            enums: vec![
+                prelude_enum(
+                    "Option",
+                    &["T"],
+                    &[("Some", "T"), ("None", "")],
+                    result_span,
+                ),
+                prelude_enum(
+                    "Result",
+                    &["T", "E"],
+                    &[("Ok", "T"), ("Err", "E")],
+                    result_span,
+                ),
+            ],
             structs: Vec::new(),
             globals: Vec::new(),
             functions: Vec::new(),
@@ -67,15 +52,67 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
     if let Err(error) = loader.visit(&root, String::new(), None) {
         loader.diagnostics.push(error);
     }
+    let std_span = Span {
+        line: 1,
+        column: 1,
+        end_column: 1,
+        file: None,
+    };
+    if let Err(error) = loader.visit(Path::new(super::stdlib::ROOT), "std".into(), Some(std_span)) {
+        loader.diagnostics.push(error);
+    }
+    loader.program.modules.push(crate::ast::ModuleDecl {
+        name: PRELUDE_MODULE.into(),
+        span: std_span,
+    });
     if !loader.diagnostics.is_empty() {
         return Err(DiagnosticSet::new(loader.diagnostics));
     }
     Ok(loader.program)
 }
 
+/// Build a compiler-provided generic enum. Prelude names live in a hidden
+/// module so a user declaration with the same short name is an ordinary
+/// shadowing declaration, while `?` and constructor fallbacks can identify the
+/// compiler's types unambiguously after specialization.
+fn prelude_enum(
+    name: &str,
+    parameters: &[&str],
+    variants: &[(&str, &str)],
+    span: Span,
+) -> EnumDecl {
+    EnumDecl {
+        name: name.into(),
+        generic_params: parameters
+            .iter()
+            .map(|parameter| GenericParam {
+                name: (*parameter).into(),
+                bounds: Vec::new(),
+                span,
+            })
+            .collect(),
+        variants: variants
+            .iter()
+            .map(|(variant, payload)| EnumVariant {
+                name: (*variant).into(),
+                payload: if payload.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Type::Parameter((*payload).into())]
+                },
+                span,
+            })
+            .collect(),
+        span,
+        is_public: true,
+        module: PRELUDE_MODULE.into(),
+    }
+}
+
 struct Loader {
     active: HashSet<PathBuf>,
     loaded: HashMap<PathBuf, String>,
+    embedded: HashMap<PathBuf, &'static str>,
     diagnostics: Vec<Diagnostic>,
     program: Program,
 }
@@ -87,10 +124,15 @@ impl Loader {
         module: String,
         declaration_span: Option<Span>,
     ) -> Result<(), Diagnostic> {
-        let path = std::fs::canonicalize(path).map_err(|error| {
-            Diagnostic::new(format!("cannot load module source: {error}"))
-                .with_file(path.display().to_string())
-        })?;
+        let embedded_source = self.embedded.get(path).copied();
+        let path = if embedded_source.is_some() {
+            path.to_path_buf()
+        } else {
+            std::fs::canonicalize(path).map_err(|error| {
+                Diagnostic::new(format!("cannot load module source: {error}"))
+                    .with_file(path.display().to_string())
+            })?
+        };
         if self.active.contains(&path) {
             return Err(Diagnostic::new(format!(
                 "cyclic module declaration involving `{}`",
@@ -115,13 +157,16 @@ impl Loader {
             });
         }
 
-        let source = match std::fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) => {
-                self.active.remove(&path);
-                return Err(Diagnostic::new(format!("cannot read source file: {error}"))
-                    .with_file(path.display().to_string()));
-            }
+        let source = match embedded_source {
+            Some(source) => source.to_owned(),
+            None => match std::fs::read_to_string(&path) {
+                Ok(source) => source,
+                Err(error) => {
+                    self.active.remove(&path);
+                    return Err(Diagnostic::new(format!("cannot read source file: {error}"))
+                        .with_file(path.display().to_string()));
+                }
+            },
         };
         let source_id = self.program.source_files.len();
         let filename = path.display().to_string();

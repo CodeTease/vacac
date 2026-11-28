@@ -1,0 +1,39 @@
+use std::str::compare as compare_strings;
+
+pub trait Eq {
+    fn eq(left: Self, right: Self) -> bool;
+}
+
+pub trait Ord {
+    fn compare(left: Self, right: Self) -> i64;
+}
+
+impl Eq for i64 {
+    fn eq(left: i64, right: i64) -> bool {
+        left == right
+    }
+}
+
+impl Eq for bool {
+    fn eq(left: bool, right: bool) -> bool {
+        left == right
+    }
+}
+
+impl Eq for str {
+    fn eq(left: str, right: str) -> bool {
+        left == right
+    }
+}
+
+impl Ord for i64 {
+    fn compare(left: i64, right: i64) -> i64 {
+        if left < right { -1 } else { if left > right { 1 } else { 0 } }
+    }
+}
+
+impl Ord for str {
+    fn compare(left: str, right: str) -> i64 {
+        compare_strings(left, right)
+    }
+}

@@ -4,12 +4,15 @@ use std::path::Path;
 
 mod generics;
 mod loader;
+mod prune;
 mod resolve;
+mod stdlib;
 mod traits;
 
 pub(crate) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
     let mut program = loader::load(root)?;
     resolve::resolve_names(&mut program).map_err(|error| with_source(&program, error))?;
+    prune::prune_unused_std(&mut program);
     program.modules.clear();
     let traits = traits::prepare(&mut program).map_err(|error| with_source(&program, error))?;
     generics::monomorphize(&mut program, &traits).map_err(|error| with_source(&program, error))?;

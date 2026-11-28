@@ -27,7 +27,8 @@ impl Checker {
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
-            ) {
+            ) || crate::ast::is_std_intrinsic(&global.name)
+            {
                 return Err(at(
                     global.span,
                     format!("`{}` is a reserved compiler/runtime name", global.name),
@@ -163,7 +164,8 @@ impl Checker {
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
-            ) {
+            ) || crate::ast::is_std_intrinsic(&function.name)
+            {
                 return Err(at(
                     function.span,
                     format!("`{}` is a reserved compiler/runtime name", function.name),
@@ -304,7 +306,9 @@ impl Checker {
                     ));
                 }
             }
-            if RESERVED_LINK_SYMBOLS.contains(&function.link_name.as_str()) {
+            if RESERVED_LINK_SYMBOLS.contains(&function.link_name.as_str())
+                || crate::ast::is_std_intrinsic(&function.link_name)
+            {
                 return Err(at(
                     function.span,
                     format!(
@@ -410,6 +414,38 @@ impl Checker {
                 .unwrap_or_else(|| message.into()));
         }
         self.function_visibility = visibility;
+        for (name, module) in [
+            ("__std_str_len", "std::str"),
+            ("__std_str_cmp", "std::str"),
+            ("__std_str_byte", "std::str"),
+            ("__std_str_slice", "std::str"),
+            ("__std_str_find", "std::str"),
+            ("__std_i64_to_str", "std::str"),
+            ("__std_vec_truncate", "std::vec"),
+            ("__std_sqrt_f64", "std::math"),
+            ("__std_sqrt_f32", "std::math"),
+            ("__std_pow_f64", "std::math"),
+            ("__std_pow_f32", "std::math"),
+            ("__std_floor_f64", "std::math"),
+            ("__std_floor_f32", "std::math"),
+            ("__std_ceil_f64", "std::math"),
+            ("__std_ceil_f32", "std::math"),
+            ("__std_round_f64", "std::math"),
+            ("__std_round_f32", "std::math"),
+            ("__std_trunc_f64", "std::math"),
+            ("__std_trunc_f32", "std::math"),
+            ("__std_abs_f64", "std::math"),
+            ("__std_abs_f32", "std::math"),
+            ("__std_exit", "std::process"),
+            ("__std_arg_count", "std::env"),
+            ("__std_arg_at", "std::env"),
+            ("__std_read_line", "std::io"),
+            ("__std_fs_read", "std::fs"),
+            ("__std_fs_write", "std::fs"),
+        ] {
+            self.function_visibility
+                .insert(name.into(), (module.into(), false));
+        }
         self.signatures.insert(
             "print_i64".into(),
             Signature {
@@ -457,6 +493,89 @@ impl Checker {
                 return_parameter_indices: Vec::new(),
             },
         );
+        for (name, params, result) in [
+            ("__std_str_len", vec![ValueType::Str], ValueType::I64),
+            (
+                "__std_str_cmp",
+                vec![ValueType::Str, ValueType::Str],
+                ValueType::I64,
+            ),
+            (
+                "__std_str_byte",
+                vec![ValueType::Str, ValueType::I64],
+                ValueType::I64,
+            ),
+            (
+                "__std_str_slice",
+                vec![ValueType::Str, ValueType::I64, ValueType::I64],
+                ValueType::Str,
+            ),
+            (
+                "__std_str_find",
+                vec![ValueType::Str, ValueType::Str, ValueType::I64],
+                ValueType::I64,
+            ),
+            ("__std_i64_to_str", vec![ValueType::I64], ValueType::Str),
+            ("__std_sqrt_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_sqrt_f32", vec![ValueType::F32], ValueType::F32),
+            (
+                "__std_pow_f64",
+                vec![ValueType::F64, ValueType::F64],
+                ValueType::F64,
+            ),
+            (
+                "__std_pow_f32",
+                vec![ValueType::F32, ValueType::F32],
+                ValueType::F32,
+            ),
+            ("__std_floor_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_floor_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_ceil_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_ceil_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_round_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_round_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_trunc_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_trunc_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_abs_f64", vec![ValueType::F64], ValueType::F64),
+            ("__std_abs_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_exit", vec![ValueType::I64], ValueType::Unit),
+            ("__std_arg_count", vec![], ValueType::I64),
+            ("__std_arg_at", vec![ValueType::I64], ValueType::Str),
+        ] {
+            self.signatures.insert(
+                name.into(),
+                Signature {
+                    params,
+                    return_type: result,
+                    return_lifetime: None,
+                    return_parameter_indices: Vec::new(),
+                },
+            );
+        }
+        let str_slot = self.raw_pointer_type(ValueType::Str, true);
+        for (name, params, result) in [
+            ("__std_read_line", vec![str_slot], ValueType::I64),
+            (
+                "__std_fs_read",
+                vec![ValueType::Str, str_slot],
+                ValueType::I64,
+            ),
+            (
+                "__std_fs_write",
+                vec![ValueType::Str, ValueType::Str],
+                ValueType::I64,
+            ),
+        ] {
+            self.signatures.insert(
+                name.into(),
+                Signature {
+                    params,
+                    return_type: result,
+                    return_lifetime: None,
+                    return_parameter_indices: Vec::new(),
+                },
+            );
+        }
         Ok(())
     }
 
@@ -643,6 +762,23 @@ impl Checker {
                     "global initializers must be compile-time constant expressions",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn reject_opaque_std_struct(
+        &self,
+        declaration: &StructDecl,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if is_std_opaque_struct(&declaration.name) && declaration.module != self.module_context {
+            return Err(at(
+                span,
+                format!(
+                    "the fields of `{}` are private to the standard library",
+                    declaration.name
+                ),
+            ));
         }
         Ok(())
     }

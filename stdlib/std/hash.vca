@@ -1,0 +1,41 @@
+use std::str::{byte_at, str_len};
+
+pub trait Hash {
+    fn hash(value: Self) -> i64;
+}
+
+impl Hash for i64 {
+    fn hash(value: i64) -> i64 {
+        value
+    }
+}
+
+impl Hash for bool {
+    fn hash(value: bool) -> i64 {
+        if value { 1 } else { 0 }
+    }
+}
+
+impl Hash for str {
+    fn hash(value: str) -> i64 {
+        let length = str_len(value);
+        let index = 0;
+        // FNV-1a. The multiply carries information between bits, so inputs
+        // whose bytes differ by a fixed XOR pattern cannot cancel out to the
+        // same final hash. It stays in 32 bits because signed `i64`
+        // multiplication traps on overflow.
+        let hash = 2166136261;
+        while index < length {
+            let byte = byte_at(value, index);
+            hash = ((hash ^ byte) * 16777619) & 4294967295;
+            index = index + 1;
+        }
+        // Avalanche the state into the low bits used for bucket selection.
+        hash = hash ^ (hash >> 16);
+        hash = (hash * 16777619) & 4294967295;
+        hash = hash ^ (hash >> 13);
+        hash = (hash * 16777619) & 4294967295;
+        hash = hash ^ (hash >> 16);
+        hash
+    }
+}

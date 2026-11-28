@@ -45,6 +45,13 @@ Float `match` patterns use IEEE equality, treat signed zeros as equal for duplic
 
 Integer literals must fit in `i64`; the magnitude `9223372036854775808` is accepted only as the operand of unary minus, allowing `-9223372036854775808` to spell `i64::MIN`. Signed `i64` addition, subtraction, multiplication, and negation trap on overflow and terminate with status 1; the direct minimum-literal spelling remains valid.
 
+## Prelude types
+
+`Option<T>` and `Result<T, E>` are available in every file with their `Some`,
+`None`, `Ok`, and `Err` constructors. They are ordinary generic enums, support
+matching and equality like user enums, and can be shadowed. Postfix `?` supports
+both as described in [Recoverable errors](recoverable-errors.md).
+
 ## Unit
 
 `unit` is a zero-sized value spelled `()` or `unit` as a type (`()` also works as a type). Unit-returning functions can finish without a value or use `return;`, and their results may be used as expression statements, bound to locals, or returned. Unit values are valid generic arguments and enum payloads, so `Result<unit, E>` with postfix `?` supports fallible side-effect-only operations. Unit parameters, unit struct fields, unit tuple or array elements, unit vector elements, and unit globals are not supported.

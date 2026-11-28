@@ -164,6 +164,49 @@ impl<'ctx> Codegen<'ctx> {
                 ty: ValueType::Unit,
             });
         }
+        if name == "__std_vec_truncate" {
+            if args.len() != 2 {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    format!(
+                        "function `__std_vec_truncate` expects 2 argument(s), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let vector = self.emit_expression(&args[0])?;
+            let ValueType::Vector(_) = vector.ty else {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    "argument 1 to `__std_vec_truncate` must be a vector".to_string(),
+                ));
+            };
+            let length = self.emit_expression_expected(&args[1], ValueType::I64)?;
+            if length.ty != ValueType::I64 {
+                return Err(Diagnostic::at(
+                    codegen_span_of_expr(&args[1]).into(),
+                    "argument 2 to `__std_vec_truncate` must be i64".to_string(),
+                ));
+            }
+            let runtime = self
+                .module
+                .get_function("vaca_vec_truncate")
+                .ok_or("missing vector runtime truncate")?;
+            self.builder
+                .build_call(
+                    runtime,
+                    &[
+                        vector.value.ok_or("vector has no handle")?.into(),
+                        length.value.ok_or("vector length has no value")?.into(),
+                    ],
+                    "vec.truncate",
+                )
+                .map_err(|error| error.to_string())?;
+            return Ok(TypedValue {
+                value: None,
+                ty: ValueType::Unit,
+            });
+        }
         if name == "len" {
             if args.len() != 1 {
                 return Err(Diagnostic::at(

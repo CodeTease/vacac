@@ -15,7 +15,7 @@ cargo build --release
 scripts/test-examples.sh
 ```
 
-The script checks and runs every top-level `examples/*.vca` and nested `main.vca` entry point (module implementation files are not independent programs), using `--check` and `--run`. It supplies `42` to `read_number.vca` and accepts `VACAC=/path/to/vacac`.
+The script checks and runs every top-level `examples/*.vca` (including the standard-library tour [`stdlib.vca`](../examples/stdlib.vca)) and nested `main.vca` entry point (module implementation files are not independent programs), using `--check` and `--run`. It supplies `42` to `read_number.vca` and accepts `VACAC=/path/to/vacac`.
 
 ## Adversarial corpus
 

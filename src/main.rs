@@ -55,10 +55,12 @@ struct Options {
     source: PathBuf,
     mode: OutputMode,
     quiet: bool,
+    json: bool,
     optimization_level: Option<codegen::OptLevel>,
     link_objects: Vec<PathBuf>,
     link_search: Vec<PathBuf>,
     link_libs: Vec<OsString>,
+    program_args: Vec<OsString>,
 }
 
 enum ParseArgs {
@@ -67,7 +69,42 @@ enum ParseArgs {
     Options(Options),
 }
 
-fn parse_args() -> Result<ParseArgs, String> {
+struct ParseError {
+    message: String,
+    json: bool,
+}
+
+impl ParseError {
+    fn new(json: bool, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            json,
+        }
+    }
+}
+
+fn json_requested(args: impl IntoIterator<Item = OsString>) -> bool {
+    let mut args = args.into_iter();
+    while let Some(argument) = args.next() {
+        match argument.to_str() {
+            Some("--") => return false,
+            Some("-o")
+            | Some("--emit-obj")
+            | Some("--link-object")
+            | Some("--link-search")
+            | Some("--link-lib")
+            | Some("--emit-llvm") => {
+                args.next();
+            }
+            Some("--json") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn parse_args() -> Result<ParseArgs, ParseError> {
+    let json = json_requested(std::env::args_os().skip(1));
     let mut args = std::env::args_os().skip(1);
     let mut source: Option<PathBuf> = None;
     let mut positional_only = false;
@@ -79,9 +116,16 @@ fn parse_args() -> Result<ParseArgs, String> {
     let mut link_objects = Vec::new();
     let mut link_search = Vec::new();
     let mut link_libs = Vec::new();
+    let mut program_args = Vec::new();
+    let mut saw_separator = false;
     let mut mode: Option<OutputMode> = None;
     let mut quiet = false;
     let mut optimization_level = None;
+    macro_rules! fail {
+        ($($arg:tt)*) => {
+            return Err(ParseError::new(json, format!($($arg)*)))
+        };
+    }
     while let Some(arg) = args.next() {
         if !positional_only {
             match arg.to_str() {
@@ -89,75 +133,79 @@ fn parse_args() -> Result<ParseArgs, String> {
                 Some("-V") | Some("--version") => return Ok(ParseArgs::Version),
                 Some("--") => {
                     positional_only = true;
+                    saw_separator = true;
                     continue;
                 }
                 Some("-o") => {
-                    output = args.next().map(PathBuf::from).ok_or("-o requires a path")?;
+                    output = args
+                        .next()
+                        .map(PathBuf::from)
+                        .ok_or_else(|| ParseError::new(json, "-o requires a path"))?;
                     output_was_set = true;
                     continue;
                 }
                 Some("--emit-obj") => {
                     if object_was_set {
-                        return Err("--emit-obj may be specified only once".into());
+                        fail!("--emit-obj may be specified only once");
                     }
                     object = Some(
                         args.next()
                             .map(PathBuf::from)
-                            .ok_or("--emit-obj requires a path")?,
+                            .ok_or_else(|| ParseError::new(json, "--emit-obj requires a path"))?,
                     );
                     object_was_set = true;
                     continue;
                 }
                 Some("--link-object") => {
                     link_objects.push(
-                        args.next()
-                            .map(PathBuf::from)
-                            .ok_or("--link-object requires a path")?,
+                        args.next().map(PathBuf::from).ok_or_else(|| {
+                            ParseError::new(json, "--link-object requires a path")
+                        })?,
                     );
                     continue;
                 }
                 Some("--link-search") => {
-                    link_search.push(
-                        args.next()
-                            .map(PathBuf::from)
-                            .ok_or("--link-search requires a directory")?,
-                    );
+                    link_search.push(args.next().map(PathBuf::from).ok_or_else(|| {
+                        ParseError::new(json, "--link-search requires a directory")
+                    })?);
                     continue;
                 }
                 Some("--link-lib") => {
-                    link_libs.push(args.next().ok_or("--link-lib requires a library name")?);
+                    link_libs.push(args.next().ok_or_else(|| {
+                        ParseError::new(json, "--link-lib requires a library name")
+                    })?);
                     continue;
                 }
                 Some("--check") => {
-                    set_mode(&mut mode, OutputMode::Check)?;
+                    set_mode(&mut mode, OutputMode::Check, json)?;
                     continue;
                 }
                 Some("--run") => {
-                    set_mode(&mut mode, OutputMode::Run)?;
+                    set_mode(&mut mode, OutputMode::Run, json)?;
                     continue;
                 }
                 Some("--emit-llvm") => {
                     let path = args
                         .next()
                         .map(PathBuf::from)
-                        .ok_or("--emit-llvm requires a path")?;
-                    set_mode(&mut mode, OutputMode::EmitLlvm(path))?;
+                        .ok_or_else(|| ParseError::new(json, "--emit-llvm requires a path"))?;
+                    set_mode(&mut mode, OutputMode::EmitLlvm(path), json)?;
                     continue;
                 }
                 Some("-O0") => {
-                    set_optimization_level(&mut optimization_level, codegen::OptLevel::O0)?;
+                    set_optimization_level(&mut optimization_level, codegen::OptLevel::O0, json)?;
                     continue;
                 }
                 Some("-O1") => {
-                    set_optimization_level(&mut optimization_level, codegen::OptLevel::O1)?;
+                    set_optimization_level(&mut optimization_level, codegen::OptLevel::O1, json)?;
                     continue;
                 }
                 Some("-O2") => {
-                    set_optimization_level(&mut optimization_level, codegen::OptLevel::O2)?;
+                    set_optimization_level(&mut optimization_level, codegen::OptLevel::O2, json)?;
                     continue;
                 }
                 Some("-O3") => {
-                    set_optimization_level(&mut optimization_level, codegen::OptLevel::O3)?;
+                    set_optimization_level(&mut optimization_level, codegen::OptLevel::O3, json)?;
                     continue;
                 }
                 Some("--quiet") | Some("-q") => {
@@ -166,52 +214,57 @@ fn parse_args() -> Result<ParseArgs, String> {
                 }
                 Some("--json") => continue,
                 Some(flag) if flag.starts_with("-O") => {
-                    return Err(format!(
-                        "unsupported optimization level: {flag} (supported: -O0, -O1, -O2, -O3)"
-                    ));
+                    fail!("unsupported optimization level: {flag} (supported: -O0, -O1, -O2, -O3)");
                 }
                 Some(flag) if flag.starts_with('-') => {
-                    return Err(format!("unknown argument: {flag} (try --help)"));
+                    fail!("unknown argument: {flag} (try --help)");
                 }
                 _ => {}
             }
         }
         if source.is_some() {
-            return Err(format!(
+            if saw_separator && positional_only {
+                program_args.push(arg);
+                continue;
+            }
+            fail!(
                 "unexpected argument: {} (try --help)",
                 arg.to_string_lossy()
-            ));
+            );
         }
         source = Some(PathBuf::from(arg));
     }
     let Some(source) = source else {
-        return Err("missing source file (try --help)".into());
+        fail!("missing source file (try --help)");
     };
+    if !program_args.is_empty() && !matches!(mode, Some(OutputMode::Run)) {
+        fail!("program arguments after `--` require --run");
+    }
     let mode = match mode {
         Some(OutputMode::Check) => {
             if !link_objects.is_empty() || !link_search.is_empty() || !link_libs.is_empty() {
-                return Err("linker inputs cannot be used with --check".into());
+                fail!("linker inputs cannot be used with --check");
             }
             if output_was_set || object_was_set {
-                return Err("-o and --emit-obj cannot be used with --check".into());
+                fail!("-o and --emit-obj cannot be used with --check");
             }
             if optimization_level.is_some() {
-                return Err("optimization levels cannot be used with --check".into());
+                fail!("optimization levels cannot be used with --check");
             }
             OutputMode::Check
         }
         Some(OutputMode::EmitLlvm(path)) => {
             if !link_objects.is_empty() || !link_search.is_empty() || !link_libs.is_empty() {
-                return Err("linker inputs cannot be used with --emit-llvm".into());
+                fail!("linker inputs cannot be used with --emit-llvm");
             }
             if output_was_set || object_was_set {
-                return Err("-o and --emit-obj cannot be used with --emit-llvm".into());
+                fail!("-o and --emit-obj cannot be used with --emit-llvm");
             }
             OutputMode::EmitLlvm(path)
         }
         Some(OutputMode::Run) => {
             if output_was_set || object_was_set {
-                return Err("-o and --emit-obj cannot be used with --run".into());
+                fail!("-o and --emit-obj cannot be used with --run");
             }
             OutputMode::Run
         }
@@ -222,30 +275,40 @@ fn parse_args() -> Result<ParseArgs, String> {
         source,
         mode,
         quiet,
+        json,
         optimization_level,
         link_objects,
         link_search,
         link_libs,
+        program_args,
     }))
 }
 
 fn set_optimization_level(
     slot: &mut Option<codegen::OptLevel>,
     level: codegen::OptLevel,
-) -> Result<(), String> {
+    json: bool,
+) -> Result<(), ParseError> {
     if slot.is_some() {
-        return Err("optimization level may be specified only once".into());
+        return Err(ParseError::new(
+            json,
+            "optimization level may be specified only once",
+        ));
     }
     *slot = Some(level);
     Ok(())
 }
 
-fn set_mode(mode: &mut Option<OutputMode>, new_mode: OutputMode) -> Result<(), String> {
+fn set_mode(
+    mode: &mut Option<OutputMode>,
+    new_mode: OutputMode,
+    json: bool,
+) -> Result<(), ParseError> {
     if mode.is_some() {
-        return Err(
-            "output mode options may be specified only once; --check, --run, and --emit-llvm are mutually exclusive"
-                .into(),
-        );
+        return Err(ParseError::new(
+            json,
+            "output mode options may be specified only once; --check, --run, and --emit-llvm are mutually exclusive",
+        ));
     }
     *mode = Some(new_mode);
     Ok(())
@@ -353,8 +416,8 @@ fn linker_argument(path: &Path) -> OsString {
     }
 }
 
-fn run() -> Result<i32, DiagnosticSet> {
-    let options = match parse_args()? {
+fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
+    let options = match parsed {
         ParseArgs::Help => {
             print!("{HELP}");
             return Ok(0);
@@ -369,11 +432,12 @@ fn run() -> Result<i32, DiagnosticSet> {
         source: source_path,
         mode,
         quiet,
+        json: _,
         optimization_level,
         link_objects,
         link_search,
         link_libs,
-        ..
+        program_args,
     } = options;
     let mut program = modules::load(&source_path)?;
     reject_output_collisions(&program, &mode, &link_objects)?;
@@ -438,6 +502,7 @@ fn run() -> Result<i32, DiagnosticSet> {
                 return Err(Diagnostic::new(format!("linker exited with status {status}")).into());
             }
             let status = Command::new(&executable)
+                .args(&program_args)
                 .status()
                 .map_err(|e| Diagnostic::new(format!("failed to run program: {e}")))?;
             return Ok(status.code().unwrap_or(1));
@@ -532,8 +597,20 @@ fn backend_diagnostic(
 }
 
 fn main() -> ExitCode {
-    let json_diagnostics = std::env::args_os().any(|arg| arg == "--json");
-    match run() {
+    let parsed = match parse_args() {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let diagnostic = Diagnostic::new(error.message);
+            if error.json {
+                eprintln!("{}", diagnostic.render_json());
+            } else {
+                eprintln!("vacac: {}", diagnostic.render_human());
+            }
+            return ExitCode::from(1);
+        }
+    };
+    let json_diagnostics = matches!(&parsed, ParseArgs::Options(options) if options.json);
+    match run(parsed) {
         Ok(code) => ExitCode::from(code as u8),
         Err(errors) => {
             if json_diagnostics {
@@ -597,5 +674,28 @@ mod tests {
             Some("pub fn value() { missing }")
         );
         assert!(diagnostic.render_human().contains("nested/child.vca:1:18"));
+    }
+
+    #[test]
+    fn json_prescan_respects_option_values_and_the_separator() {
+        let args = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| OsString::from(*value))
+                .collect::<Vec<_>>()
+        };
+        assert!(json_requested(args(&["--json", "app.vca"])));
+        assert!(!json_requested(args(&["-o", "--json", "--unknown"])));
+        assert!(json_requested(args(&["-o", "--", "--json", "--unknown"])));
+        assert!(!json_requested(args(&["--run", "--", "--json"])));
+        for option in [
+            "--emit-obj",
+            "--link-object",
+            "--link-search",
+            "--link-lib",
+            "--emit-llvm",
+        ] {
+            assert!(!json_requested(args(&[option, "--json"])));
+        }
     }
 }

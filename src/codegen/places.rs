@@ -144,6 +144,17 @@ impl<'ctx> Codegen<'ctx> {
                         "field access requires a struct value".to_string(),
                     ));
                 };
+                if is_std_opaque_struct(&self.structs[struct_id].name)
+                    && self.structs[struct_id].module != self.module_context
+                {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!(
+                            "the fields of `{}` are private to the standard library",
+                            self.structs[struct_id].name
+                        ),
+                    ));
+                }
                 let field_index = self.structs[struct_id]
                     .fields
                     .iter()

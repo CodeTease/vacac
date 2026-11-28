@@ -1,0 +1,299 @@
+use crate::ast::{Block, Expr, Function, GenericParam, Program, Stmt, TraitRef};
+use std::collections::{HashMap, HashSet};
+
+fn is_std_module(module: &str) -> bool {
+    module == "std" || module.starts_with("std::")
+}
+
+/// Remove standard-library functions and impls that cannot be reached from
+/// user code.
+///
+/// Loading the library always makes all names available to the resolver. Only
+/// the transitive dependencies of user declarations are checked and emitted, so
+/// an unused library does not consume generic instances, force file/console
+/// runtime symbols into the object, or disturb user counts of generated IR.
+pub(super) fn prune_unused_std(program: &mut Program) {
+    let std_names: HashSet<String> = program
+        .functions
+        .iter()
+        .filter(|function| is_std_module(&function.module))
+        .map(|function| function.name.clone())
+        .collect();
+    if std_names.is_empty() {
+        return;
+    }
+    let std_traits: HashSet<String> = program
+        .traits
+        .iter()
+        .filter(|declaration| is_std_module(&declaration.module))
+        .map(|declaration| declaration.name.clone())
+        .collect();
+    let mut refs = References {
+        std_names,
+        std_traits,
+        reachable: HashSet::new(),
+        pending: Vec::new(),
+        traits: HashSet::new(),
+    };
+
+    for function in &program.functions {
+        if !is_std_module(&function.module) {
+            refs.block(&function.body);
+            refs.bounds(&function.generic_params);
+        }
+    }
+    for declaration in &program.structs {
+        if !is_std_module(&declaration.module) {
+            refs.bounds(&declaration.generic_params);
+        }
+    }
+    for declaration in &program.enums {
+        if !is_std_module(&declaration.module) {
+            refs.bounds(&declaration.generic_params);
+        }
+    }
+    for global in &program.globals {
+        refs.expr(&global.value);
+    }
+    for implementation in &program.impls {
+        if is_std_module(&implementation.module) {
+            continue;
+        }
+        refs.trait_name(&implementation.trait_name);
+        refs.bounds(&implementation.generic_params);
+        for function in &implementation.functions {
+            refs.block(&function.body);
+            refs.bounds(&function.generic_params);
+        }
+    }
+    for declaration in &program.traits {
+        if is_std_module(&declaration.module) {
+            continue;
+        }
+        refs.trait_name(&declaration.name);
+        refs.bounds(&declaration.generic_params);
+        for function in &declaration.functions {
+            refs.bounds(&function.generic_params);
+            if let Some(body) = &function.body {
+                refs.block(body);
+            }
+        }
+    }
+
+    let by_name: HashMap<&str, &Function> = program
+        .functions
+        .iter()
+        .filter(|function| is_std_module(&function.module))
+        .map(|function| (function.name.as_str(), function))
+        .collect();
+    refs.drain(&by_name);
+
+    let std_impls_present = program
+        .impls
+        .iter()
+        .any(|implementation| is_std_module(&implementation.module));
+    let keep_std_impls =
+        std_impls_present && (!refs.reachable.is_empty() || !refs.traits.is_empty());
+    if keep_std_impls {
+        for implementation in &program.impls {
+            if !is_std_module(&implementation.module) {
+                continue;
+            }
+            for function in &implementation.functions {
+                refs.block(&function.body);
+                refs.bounds(&function.generic_params);
+            }
+        }
+        for declaration in &program.traits {
+            if !is_std_module(&declaration.module) {
+                continue;
+            }
+            for function in &declaration.functions {
+                refs.bounds(&function.generic_params);
+                if let Some(body) = &function.body {
+                    refs.block(body);
+                }
+            }
+        }
+        refs.drain(&by_name);
+    }
+
+    program.functions.retain(|function| {
+        !is_std_module(&function.module) || refs.reachable.contains(&function.name)
+    });
+    program
+        .impls
+        .retain(|implementation| !is_std_module(&implementation.module) || keep_std_impls);
+}
+
+struct References {
+    std_names: HashSet<String>,
+    std_traits: HashSet<String>,
+    reachable: HashSet<String>,
+    pending: Vec<String>,
+    traits: HashSet<String>,
+}
+
+impl References {
+    fn drain(&mut self, by_name: &HashMap<&str, &Function>) {
+        while let Some(name) = self.pending.pop() {
+            let Some(function) = by_name.get(name.as_str()) else {
+                continue;
+            };
+            self.block(&function.body);
+            self.bounds(&function.generic_params);
+        }
+    }
+
+    fn bounds(&mut self, parameters: &[GenericParam]) {
+        for parameter in parameters {
+            for bound in &parameter.bounds {
+                self.bound(bound);
+            }
+        }
+    }
+
+    fn bound(&mut self, bound: &TraitRef) {
+        self.trait_name(&bound.name);
+    }
+
+    fn trait_name(&mut self, name: &str) {
+        if self.std_traits.contains(name) {
+            self.traits.insert(name.to_owned());
+        }
+    }
+
+    fn mark(&mut self, name: &str) {
+        let name = name.strip_prefix("::").unwrap_or(name);
+        if self.std_names.contains(name) && self.reachable.insert(name.to_owned()) {
+            self.pending.push(name.to_owned());
+        }
+    }
+
+    fn block(&mut self, block: &Block) {
+        for statement in &block.statements {
+            match statement {
+                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                    self.expr(value)
+                }
+                Stmt::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    self.expr(condition);
+                    self.block(then_block);
+                    if let Some(block) = else_block {
+                        self.block(block);
+                    }
+                }
+                Stmt::While { condition, body } => {
+                    self.expr(condition);
+                    self.block(body);
+                }
+                Stmt::For {
+                    start, end, body, ..
+                } => {
+                    self.expr(start);
+                    self.expr(end);
+                    self.block(body);
+                }
+                Stmt::ForArray { array, body, .. } => {
+                    self.expr(array);
+                    self.block(body);
+                }
+                Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
+                    if let Some(value) = value {
+                        self.expr(value);
+                    }
+                }
+                Stmt::Continue { .. } => {}
+                Stmt::AssignPlace { target, value, .. } => {
+                    self.expr(target);
+                    self.expr(value);
+                }
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.expr(tail);
+        }
+    }
+
+    fn expr(&mut self, expression: &Expr) {
+        match expression {
+            Expr::Variable(name, _) => self.mark(name),
+            Expr::Call { name, args, .. } => {
+                self.mark(name);
+                for argument in args {
+                    self.expr(argument);
+                }
+            }
+            Expr::CallValue { callee, args, .. } => {
+                self.expr(callee);
+                for argument in args {
+                    self.expr(argument);
+                }
+            }
+            Expr::TraitCall {
+                trait_name, args, ..
+            } => {
+                self.trait_name(trait_name);
+                for argument in args {
+                    self.expr(argument);
+                }
+            }
+            Expr::Array(values, _) | Expr::Tuple(values, _) => {
+                for value in values {
+                    self.expr(value);
+                }
+            }
+            Expr::Index { array, index, .. } => {
+                self.expr(array);
+                self.expr(index);
+            }
+            Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
+                self.expr(value)
+            }
+            Expr::Struct { fields, .. } => {
+                for (_, value, _) in fields {
+                    self.expr(value);
+                }
+            }
+            Expr::Binary { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            Expr::Lambda { body, .. } | Expr::Loop { body, .. } => self.block(body),
+            Expr::If {
+                condition,
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.expr(condition);
+                self.block(then_block);
+                self.block(else_block);
+            }
+            Expr::Match { value, arms, .. } => {
+                self.expr(value);
+                for arm in arms {
+                    self.block(&arm.body);
+                }
+            }
+            Expr::Variant { payload, .. } => {
+                if let Some(payload) = payload {
+                    for value in payload {
+                        self.expr(value);
+                    }
+                }
+            }
+            Expr::Integer(..)
+            | Expr::Float32(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::String(..)
+            | Expr::Null { .. }
+            | Expr::Unit(..) => {}
+        }
+    }
+}

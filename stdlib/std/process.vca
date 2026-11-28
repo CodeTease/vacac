@@ -1,0 +1,3 @@
+pub fn exit(code: i64) -> unit {
+    __std_exit(code)
+}

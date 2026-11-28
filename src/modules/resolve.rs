@@ -36,6 +36,10 @@ impl<'a> Scope<'a> {
             .and_then(|imports| imports.get(name))
     }
 
+    fn name_is_shadowed(&self, module: &str, name: &str) -> bool {
+        self.import(module, name).is_some() || self.find(name, module).is_some()
+    }
+
     /// The enum and variant named by a direct variant import.
     fn variant_import(&self, module: &str, name: &str) -> Option<(&'a str, &'a str)> {
         self.import(module, name)
@@ -230,10 +234,11 @@ fn check_import_visibility(
     ))
 }
 
-/// Import names that cannot be bound because the compiler already provides them.
+/// Import names that cannot be bound because the compiler already provides a
+/// builtin with that identity. Prelude enums are ordinary shadowable names.
 fn reserved_import_reason(name: &str) -> Option<&'static str> {
-    if name == "Result" {
-        return Some("`Result` is a reserved compiler-provided prelude enum");
+    if name == "std" {
+        return Some("the `std` namespace is reserved for the standard library");
     }
     is_builtin(name).then_some("the name is a compiler built-in")
 }
@@ -250,20 +255,10 @@ fn is_builtin(name: &str) -> bool {
             | "len"
             | "vec_new"
             | "vec_push"
-    )
+    ) || crate::ast::is_std_intrinsic(name)
 }
 
 pub(super) fn resolve_names(program: &mut Program) -> Result<(), Diagnostic> {
-    if let Some(declaration) = program
-        .enums
-        .iter()
-        .find(|declaration| declaration.name == "Result" && declaration.span.file.is_some())
-    {
-        return Err(Diagnostic::at(
-            declaration.span.into(),
-            "`Result` is a reserved compiler-provided prelude enum",
-        ));
-    }
     let mut symbols = HashMap::<String, Symbol>::new();
     let module_names = program
         .modules
@@ -581,14 +576,40 @@ fn qualify(module: &str, name: &str) -> String {
     }
 }
 
+/// The hidden prelude path for a bare compiler-provided type name, if it is one.
+fn prelude_reference(name: &str) -> Option<&'static str> {
+    match name {
+        "Option" => Some("std::prelude::Option"),
+        "Result" => Some("std::prelude::Result"),
+        _ => None,
+    }
+}
+
+/// Prelude variant constructors usable without `Option::`/`Result::` prefixes.
+fn prelude_variant(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "Some" => Some(("std::prelude::Option", "Some")),
+        "None" => Some(("std::prelude::Option", "None")),
+        "Ok" => Some(("std::prelude::Result", "Ok")),
+        "Err" => Some(("std::prelude::Result", "Err")),
+        _ => None,
+    }
+}
+
+fn is_std_module(module: &str) -> bool {
+    module == "std" || module.starts_with("std::")
+}
+
 fn resolve_reference(
     name: &str,
     module: &str,
     span: crate::ast::Span,
     scope: &Scope<'_>,
 ) -> Result<String, Diagnostic> {
-    if name == "Result" {
-        return Ok("Result".into());
+    if is_std_module(module)
+        && let Some(prelude) = prelude_reference(name)
+    {
+        return Ok(prelude.into());
     }
     if let Some((enum_name, variant)) = scope.variant_import(module, name) {
         return Err(Diagnostic::at(
@@ -619,6 +640,9 @@ fn resolve_reference(
                     ),
                 ));
             }
+        }
+        if let Some(prelude) = prelude_reference(resolved) {
+            return Ok(prelude.into());
         }
         return Ok(if resolved.contains("::") {
             resolved.into()
@@ -1006,6 +1030,20 @@ impl<'a> Resolver<'a> {
                 // not a local even if its target shares a local's name.
                 let name_is_local = self.is_local(name);
                 if !name_is_local {
+                    if is_std_module(self.module)
+                        && let Some((enum_name, variant_name)) = prelude_variant(name)
+                    {
+                        let type_arguments = std::mem::take(type_arguments);
+                        let payload = std::mem::take(args);
+                        *expr = Expr::Variant {
+                            enum_name: enum_name.into(),
+                            type_arguments,
+                            variant_name: variant_name.into(),
+                            payload: Some(payload),
+                            span: *span,
+                        };
+                        return self.resolve_expr(expr);
+                    }
                     if let Some((enum_name, variant_name)) =
                         self.scope.variant_import(self.module, name)
                     {
@@ -1039,6 +1077,22 @@ impl<'a> Resolver<'a> {
                         if let Some(canonical) = &canonical {
                             *name = canonical.clone();
                         }
+                    }
+                    let shadowed = self.scope.name_is_shadowed(self.module, name);
+                    if !shadowed
+                        && canonical.is_none()
+                        && let Some((enum_name, variant_name)) = prelude_variant(name)
+                    {
+                        let type_arguments = std::mem::take(type_arguments);
+                        let payload = std::mem::take(args);
+                        *expr = Expr::Variant {
+                            enum_name: enum_name.into(),
+                            type_arguments,
+                            variant_name: variant_name.into(),
+                            payload: Some(payload),
+                            span: *span,
+                        };
+                        return self.resolve_expr(expr);
                     }
                 }
                 if let Some((trait_name, function_name)) = name.rsplit_once("::") {
@@ -1178,6 +1232,18 @@ impl<'a> Resolver<'a> {
                 if self.is_local(name) {
                     return Ok(());
                 }
+                if is_std_module(self.module)
+                    && let Some((enum_name, variant_name)) = prelude_variant(name)
+                {
+                    *expr = Expr::Variant {
+                        enum_name: enum_name.into(),
+                        type_arguments: Vec::new(),
+                        variant_name: variant_name.into(),
+                        payload: None,
+                        span: *span,
+                    };
+                    return Ok(());
+                }
                 if let Some((enum_name, variant_name)) =
                     self.scope.variant_import(self.module, name)
                 {
@@ -1186,6 +1252,18 @@ impl<'a> Resolver<'a> {
                         enum_name,
                         type_arguments: Vec::new(),
                         variant_name,
+                        payload: None,
+                        span: *span,
+                    };
+                    return Ok(());
+                }
+                if !self.scope.name_is_shadowed(self.module, name)
+                    && let Some((enum_name, variant_name)) = prelude_variant(name)
+                {
+                    *expr = Expr::Variant {
+                        enum_name: enum_name.into(),
+                        type_arguments: Vec::new(),
+                        variant_name: variant_name.into(),
                         payload: None,
                         span: *span,
                     };
@@ -1303,26 +1381,51 @@ fn resolve_pattern(
             }
         }
         MatchPattern::Binding(name) => {
-            if in_match_arm
-                && let Some((enum_name, variant_name)) = scope.variant_import(module, name)
-            {
-                *pattern = MatchPattern::Variant {
-                    enum_name: enum_name.to_owned(),
-                    variant_name: variant_name.to_owned(),
-                    bindings: None,
-                };
+            if in_match_arm {
+                if is_std_module(module)
+                    && let Some((enum_name, variant_name)) = prelude_variant(name)
+                {
+                    *pattern = MatchPattern::Variant {
+                        enum_name: enum_name.into(),
+                        variant_name: variant_name.into(),
+                        bindings: None,
+                    };
+                } else if let Some((enum_name, variant_name)) = scope.variant_import(module, name) {
+                    *pattern = MatchPattern::Variant {
+                        enum_name: enum_name.to_owned(),
+                        variant_name: variant_name.to_owned(),
+                        bindings: None,
+                    };
+                } else if !scope.name_is_shadowed(module, name)
+                    && let Some((enum_name, variant_name)) = prelude_variant(name)
+                {
+                    *pattern = MatchPattern::Variant {
+                        enum_name: enum_name.into(),
+                        variant_name: variant_name.into(),
+                        bindings: None,
+                    };
+                }
             }
         }
         MatchPattern::ImportedVariant { name, bindings } => {
-            let Some((enum_name, variant_name)) = scope.variant_import(module, name) else {
+            let resolved = scope
+                .variant_import(module, name)
+                .map(|(enum_name, variant_name)| (enum_name.to_owned(), variant_name.to_owned()));
+            let Some((enum_name, variant_name)) = resolved.or_else(|| {
+                (is_std_module(module) || !scope.name_is_shadowed(module, name))
+                    .then(|| prelude_variant(name))
+                    .flatten()
+                    .map(|(enum_name, variant_name)| {
+                        (enum_name.to_owned(), variant_name.to_owned())
+                    })
+            }) else {
                 return Err(Diagnostic::at(
                     span.into(),
                     format!(
-                        "`{name}` does not name an imported enum variant, so it cannot take a payload pattern"
+                        "`{name}` does not name an imported or prelude enum variant, so it cannot take a payload pattern"
                     ),
                 ));
             };
-            let (enum_name, variant_name) = (enum_name.to_owned(), variant_name.to_owned());
             for binding in bindings.iter_mut() {
                 resolve_pattern(binding, module, span, scope, in_match_arm)?;
             }

@@ -27,6 +27,43 @@ fn module_project(
 }
 
 #[test]
+fn imports_can_shadow_prelude_enum_names() {
+    let (directory, compile) = module_project(
+        "import-prelude-shadow",
+        "mod math;\nuse math::value as Result;\nuse math::value as Option;\nfn main() -> i64 { Result() + Option() - 2 }\n",
+        &[("math.vca", "pub fn value() -> i64 { 1 }\n")],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn imported_module_named_option_shadows_the_prelude_prefix() {
+    let (directory, compile) = module_project(
+        "import-module-option-shadow",
+        "mod math;\nuse math::Option;\nfn main() -> i64 { Option::value() - 7 }\n",
+        &[
+            ("math.vca", "mod Option;\n"),
+            ("math/Option.vca", "pub fn value() -> i64 { 7 }\n"),
+        ],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
 fn parser_reports_syntax_errors_from_root_and_nested_modules_together() {
     let (directory, compile) = module_project(
         "parser-errors-multiple-modules",
@@ -792,11 +829,6 @@ fn import_collisions_with_local_declarations_and_modules_are_rejected() {
             "import-module-name",
             "mod math;\nuse math::value as math;\nfn main() -> i64 { 0 }\n",
             "import name `math` conflicts with module `math`",
-        ),
-        (
-            "import-reserved",
-            "mod math;\nuse math::value as Result;\nfn main() -> i64 { 0 }\n",
-            "`Result` is a reserved compiler-provided prelude enum",
         ),
     ] {
         let (directory, compile) = module_project(

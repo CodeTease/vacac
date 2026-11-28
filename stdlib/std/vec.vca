@@ -1,0 +1,142 @@
+pub fn vec_get<T>(values: Vec<T>, index: i64) -> Option<T> {
+    if index < 0 || index >= len(values) {
+        None
+    } else {
+        Some(values[index])
+    }
+}
+
+pub fn vec_set<T>(values: Vec<T>, index: i64, value: T) -> bool {
+    if index < 0 || index >= len(values) {
+        false
+    } else {
+        values[index] = value;
+        true
+    }
+}
+
+pub fn vec_pop<T>(values: Vec<T>) -> Option<T> {
+    let length = len(values);
+    if length == 0 {
+        None
+    } else {
+        let value = values[length - 1];
+        __std_vec_truncate(values, length - 1);
+        Some(value)
+    }
+}
+
+pub fn vec_clear<T>(values: Vec<T>) -> unit {
+    __std_vec_truncate(values, 0);
+}
+
+pub fn vec_insert<T>(values: Vec<T>, index: i64, value: T) -> bool {
+    let length = len(values);
+    if index < 0 || index > length {
+        return false;
+    }
+    if length == 0 {
+        vec_push(values, value);
+        return true;
+    }
+    vec_push(values, values[length - 1]);
+    let cursor = length - 1;
+    while cursor > index {
+        values[cursor] = values[cursor - 1];
+        cursor = cursor - 1;
+    }
+    values[index] = value;
+    true
+}
+
+pub fn vec_remove<T>(values: Vec<T>, index: i64) -> Option<T> {
+    let length = len(values);
+    if index < 0 || index >= length {
+        return None;
+    }
+    let removed = values[index];
+    let cursor = index;
+    while cursor < length - 1 {
+        values[cursor] = values[cursor + 1];
+        cursor = cursor + 1;
+    }
+    __std_vec_truncate(values, length - 1);
+    Some(removed)
+}
+
+fn vec_swap<T>(values: Vec<T>, left: i64, right: i64) -> unit {
+    let temporary = values[left];
+    values[left] = values[right];
+    values[right] = temporary;
+}
+
+fn vec_sift_down<T>(
+    values: Vec<T>,
+    start: i64,
+    end: i64,
+    compare: fn(T, T) -> i64,
+) -> unit {
+    let root = start;
+    while root * 2 + 1 <= end {
+        let child = root * 2 + 1;
+        let selected = child;
+        if child + 1 <= end && compare(values[child], values[child + 1]) < 0 {
+            selected = child + 1;
+        }
+        if compare(values[root], values[selected]) < 0 {
+            vec_swap(values, root, selected);
+            root = selected;
+        } else {
+            root = end + 1;
+        }
+    }
+}
+
+use std::cmp::Ord;
+
+fn vec_sift_down_ord<T: Ord>(values: Vec<T>, start: i64, end: i64) -> unit {
+    let root = start;
+    while root * 2 + 1 <= end {
+        let child = root * 2 + 1;
+        let selected = child;
+        if child + 1 <= end && Ord::compare(values[child], values[child + 1]) < 0 {
+            selected = child + 1;
+        }
+        if Ord::compare(values[root], values[selected]) < 0 {
+            vec_swap(values, root, selected);
+            root = selected;
+        } else {
+            root = end + 1;
+        }
+    }
+}
+
+pub fn vec_sort<T: Ord>(values: Vec<T>) -> unit {
+    let length = len(values);
+    let start = (length - 2) / 2;
+    while start >= 0 {
+        vec_sift_down_ord(values, start, length - 1);
+        start = start - 1;
+    }
+    let end = length - 1;
+    while end > 0 {
+        vec_swap(values, 0, end);
+        vec_sift_down_ord(values, 0, end - 1);
+        end = end - 1;
+    }
+}
+
+pub fn vec_sort_by<T>(values: Vec<T>, compare: fn(T, T) -> i64) -> unit {
+    let length = len(values);
+    let start = (length - 2) / 2;
+    while start >= 0 {
+        vec_sift_down(values, start, length - 1, compare);
+        start = start - 1;
+    }
+    let end = length - 1;
+    while end > 0 {
+        vec_swap(values, 0, end);
+        vec_sift_down(values, 0, end - 1, compare);
+        end = end - 1;
+    }
+}

@@ -8,6 +8,7 @@ The repository [README](../README.md) is the short landing page. This index link
 
 - [Using the compiler](usage.md) — requirements, building, compilation modes, linker inputs, and output-path safety.
 - [Diagnostics](diagnostics.md) — parser recovery, source locations, and JSON error fields.
+- [Standard library](stdlib.md) — the prelude, `std::*` modules, strings, vectors, math, I/O, traits, and maps.
 - [C FFI](c-ffi.md) — declaring scalar, string, and raw-pointer C functions, and linking native code.
 - [Examples](examples.md) — complete programs to check, compile, and run.
 - [Testing](testing.md) — Rust tests, the example runner, and the adversarial corpus.
