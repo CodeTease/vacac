@@ -78,7 +78,8 @@ pub(super) fn monomorphize(
                 "the entry point `main` cannot be generic",
             ));
         }
-        if RESERVED_FUNCTIONS.contains(&function.name.as_str()) {
+        if RESERVED_FUNCTIONS.contains(&function.name.as_str()) || is_std_intrinsic(&function.name)
+        {
             return Err(Diagnostic::at(
                 function.span.into(),
                 format!("`{}` is a reserved compiler/runtime name", function.name),

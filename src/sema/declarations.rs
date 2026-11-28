@@ -27,7 +27,8 @@ impl Checker {
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
-            ) {
+            ) || crate::ast::is_std_intrinsic(&global.name)
+            {
                 return Err(at(
                     global.span,
                     format!("`{}` is a reserved compiler/runtime name", global.name),
@@ -163,7 +164,8 @@ impl Checker {
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
-            ) {
+            ) || crate::ast::is_std_intrinsic(&function.name)
+            {
                 return Err(at(
                     function.span,
                     format!("`{}` is a reserved compiler/runtime name", function.name),
@@ -304,7 +306,9 @@ impl Checker {
                     ));
                 }
             }
-            if RESERVED_LINK_SYMBOLS.contains(&function.link_name.as_str()) {
+            if RESERVED_LINK_SYMBOLS.contains(&function.link_name.as_str())
+                || crate::ast::is_std_intrinsic(&function.link_name)
+            {
                 return Err(at(
                     function.span,
                     format!(
@@ -457,6 +461,40 @@ impl Checker {
                 return_parameter_indices: Vec::new(),
             },
         );
+        for (name, params, result) in [
+            ("__std_str_len", vec![ValueType::Str], ValueType::I64),
+            (
+                "__std_str_cmp",
+                vec![ValueType::Str, ValueType::Str],
+                ValueType::I64,
+            ),
+            (
+                "__std_str_byte",
+                vec![ValueType::Str, ValueType::I64],
+                ValueType::I64,
+            ),
+            (
+                "__std_str_slice",
+                vec![ValueType::Str, ValueType::I64, ValueType::I64],
+                ValueType::Str,
+            ),
+            (
+                "__std_str_find",
+                vec![ValueType::Str, ValueType::Str, ValueType::I64],
+                ValueType::I64,
+            ),
+            ("__std_i64_to_str", vec![ValueType::I64], ValueType::Str),
+        ] {
+            self.signatures.insert(
+                name.into(),
+                Signature {
+                    params,
+                    return_type: result,
+                    return_lifetime: None,
+                    return_parameter_indices: Vec::new(),
+                },
+            );
+        }
         Ok(())
     }
 

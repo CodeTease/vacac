@@ -252,7 +252,7 @@ fn is_builtin(name: &str) -> bool {
             | "len"
             | "vec_new"
             | "vec_push"
-    )
+    ) || crate::ast::is_std_intrinsic(name)
 }
 
 pub(super) fn resolve_names(program: &mut Program) -> Result<(), Diagnostic> {

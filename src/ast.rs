@@ -7,6 +7,19 @@ pub fn is_prelude_enum(name: &str, short_name: &str) -> bool {
     name == prefix || name.starts_with(&format!("{prefix}::<"))
 }
 
+/// Compiler-provided primitives behind the Vaca-written standard library.
+pub fn is_std_intrinsic(name: &str) -> bool {
+    matches!(
+        name,
+        "__std_str_len"
+            | "__std_str_cmp"
+            | "__std_str_byte"
+            | "__std_str_slice"
+            | "__std_str_find"
+            | "__std_i64_to_str"
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     I64,
