@@ -196,14 +196,20 @@ impl Parser {
                 ));
             }
             let token = self.previous().clone();
-            let name = self.take_ident("module name")?;
+            let name = self.take_path_segment("module name")?;
+            if name == "std" {
+                return Err(Diagnostic::at(
+                    Span::from(&token).into(),
+                    "the `std` module namespace is reserved for the standard library",
+                ));
+            }
             self.consume(&TokenKind::Semicolon, "`;` after module declaration")?;
             modules.push(ModuleDecl {
                 name,
                 span: Span::from(&token),
             });
         } else if self.at(&TokenKind::Use) {
-            uses.push(self.parse_use(is_public)?);
+            uses.extend(self.parse_use(is_public)?);
         } else if self.at(&TokenKind::Enum) {
             enums.push(self.parse_enum(is_public)?);
         } else if self.at(&TokenKind::Struct) {
@@ -406,34 +412,78 @@ impl Parser {
 /// Names introduced by top-level `use` declarations, scanned like `struct_names`
 /// so an imported struct can be recognized as a struct literal.
 fn collect_import_names(tokens: &[Token]) -> HashSet<String> {
+    fn binding(tokens: &[Token], index: usize) -> Option<&str> {
+        match tokens.get(index).map(|token| &token.kind) {
+            Some(TokenKind::Ident(name)) => Some(name.as_str()),
+            Some(TokenKind::Str) => Some("str"),
+            _ => None,
+        }
+    }
+
     let mut names = HashSet::new();
     let mut index = 0;
     while index < tokens.len() {
-        if matches!(tokens[index].kind, TokenKind::Use) {
+        if !matches!(tokens[index].kind, TokenKind::Use) {
             index += 1;
-            let mut last = None;
-            let mut alias = None;
-            let mut awaiting_alias = false;
-            while index < tokens.len() {
-                match &tokens[index].kind {
-                    TokenKind::Ident(name) => {
-                        if awaiting_alias {
-                            alias = Some(name.clone());
-                            awaiting_alias = false;
-                        }
-                        last = Some(name.clone());
-                    }
-                    TokenKind::As => awaiting_alias = true,
-                    TokenKind::DoubleColon => {}
-                    _ => break,
-                }
-                index += 1;
-            }
-            if let Some(name) = alias.or(last) {
-                names.insert(name);
-            }
+            continue;
         }
         index += 1;
+        let mut group_start = None;
+        let mut last = None;
+        while index < tokens.len() {
+            match &tokens[index].kind {
+                TokenKind::Ident(_) | TokenKind::Str => {
+                    last = binding(tokens, index).map(str::to_owned);
+                    index += 1;
+                }
+                TokenKind::DoubleColon => index += 1,
+                TokenKind::LBrace => {
+                    group_start = Some(index + 1);
+                    break;
+                }
+                TokenKind::As => {
+                    index += 1;
+                    if let Some(alias) = binding(tokens, index) {
+                        names.insert(alias.to_owned());
+                    }
+                    last = None;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if let Some(mut index) = group_start {
+            while index < tokens.len() {
+                let Some(name) = binding(tokens, index) else {
+                    break;
+                };
+                names.insert(name.to_owned());
+                index += 1;
+                if matches!(
+                    tokens.get(index).map(|token| &token.kind),
+                    Some(TokenKind::As)
+                ) {
+                    index += 1;
+                    if let Some(alias) = binding(tokens, index) {
+                        names.insert(alias.to_owned());
+                        index += 1;
+                    }
+                }
+                if matches!(
+                    tokens.get(index).map(|token| &token.kind),
+                    Some(TokenKind::Comma)
+                ) {
+                    index += 1;
+                    continue;
+                }
+                break;
+            }
+        } else if let Some(last) = last {
+            names.insert(last);
+        }
+        while index < tokens.len() && !matches!(tokens[index].kind, TokenKind::Semicolon) {
+            index += 1;
+        }
     }
     names
 }

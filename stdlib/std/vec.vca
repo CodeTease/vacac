@@ -1,0 +1,3 @@
+pub fn vector_is_empty<T>(values: Vec<T>) -> bool {
+    len(values) == 0
+}

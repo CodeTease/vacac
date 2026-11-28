@@ -1,0 +1,11 @@
+pub enum IoError {
+    Open,
+    Read,
+    Write,
+    InvalidText,
+    Closed,
+}
+
+pub fn io_ok() -> bool {
+    true
+}

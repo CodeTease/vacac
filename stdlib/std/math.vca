@@ -1,0 +1,11 @@
+pub fn abs(value: i64) -> i64 {
+    if value < 0 { -value } else { value }
+}
+
+pub fn min(left: i64, right: i64) -> i64 {
+    if left < right { left } else { right }
+}
+
+pub fn max(left: i64, right: i64) -> i64 {
+    if left > right { left } else { right }
+}

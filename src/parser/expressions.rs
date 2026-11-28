@@ -288,10 +288,10 @@ impl Parser {
             TokenKind::Ident(first) => {
                 let mut path = vec![first];
                 while self.at(&TokenKind::DoubleColon)
-                    && matches!(&self.peek_n(1).kind, TokenKind::Ident(_))
+                    && matches!(&self.peek_n(1).kind, TokenKind::Ident(_) | TokenKind::Str)
                 {
                     self.advance();
-                    path.push(self.take_ident("name after `::`")?);
+                    path.push(self.take_path_segment("name after `::`")?);
                 }
                 let mut type_arguments = if self.at(&TokenKind::DoubleColon)
                     && matches!(&self.peek_n(1).kind, TokenKind::Less)
@@ -306,7 +306,7 @@ impl Parser {
                     !type_arguments.is_empty() && self.at(&TokenKind::DoubleColon);
                 if self.at(&TokenKind::DoubleColon) {
                     self.advance();
-                    path.push(self.take_ident("name after `::`")?);
+                    path.push(self.take_path_segment("name after `::`")?);
                 }
                 let name = path.join("::");
                 if (path.len() >= 2 || !type_arguments.is_empty()) && self.take(&TokenKind::LParen)

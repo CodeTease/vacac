@@ -5,6 +5,7 @@ use std::path::Path;
 mod generics;
 mod loader;
 mod resolve;
+mod stdlib;
 mod traits;
 
 pub(crate) fn load(root: &Path) -> Result<Program, DiagnosticSet> {

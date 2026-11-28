@@ -1,0 +1,5 @@
+use std::io::IoError;
+
+pub fn fs_unavailable() -> Result<unit, IoError> {
+    Result::Err(IoError::Open)
+}

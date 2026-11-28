@@ -18,6 +18,7 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
     let mut loader = Loader {
         active: HashSet::new(),
         loaded: HashMap::new(),
+        embedded: super::stdlib::files().into_iter().collect(),
         diagnostics: Vec::new(),
         program: Program {
             enums: vec![
@@ -49,6 +50,15 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
         },
     };
     if let Err(error) = loader.visit(&root, String::new(), None) {
+        loader.diagnostics.push(error);
+    }
+    let std_span = Span {
+        line: 1,
+        column: 1,
+        end_column: 1,
+        file: None,
+    };
+    if let Err(error) = loader.visit(Path::new(super::stdlib::ROOT), "std".into(), Some(std_span)) {
         loader.diagnostics.push(error);
     }
     if !loader.diagnostics.is_empty() {
@@ -98,6 +108,7 @@ fn prelude_enum(
 struct Loader {
     active: HashSet<PathBuf>,
     loaded: HashMap<PathBuf, String>,
+    embedded: HashMap<PathBuf, &'static str>,
     diagnostics: Vec<Diagnostic>,
     program: Program,
 }
@@ -109,10 +120,15 @@ impl Loader {
         module: String,
         declaration_span: Option<Span>,
     ) -> Result<(), Diagnostic> {
-        let path = std::fs::canonicalize(path).map_err(|error| {
-            Diagnostic::new(format!("cannot load module source: {error}"))
-                .with_file(path.display().to_string())
-        })?;
+        let embedded_source = self.embedded.get(path).copied();
+        let path = if embedded_source.is_some() {
+            path.to_path_buf()
+        } else {
+            std::fs::canonicalize(path).map_err(|error| {
+                Diagnostic::new(format!("cannot load module source: {error}"))
+                    .with_file(path.display().to_string())
+            })?
+        };
         if self.active.contains(&path) {
             return Err(Diagnostic::new(format!(
                 "cyclic module declaration involving `{}`",
@@ -137,13 +153,16 @@ impl Loader {
             });
         }
 
-        let source = match std::fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) => {
-                self.active.remove(&path);
-                return Err(Diagnostic::new(format!("cannot read source file: {error}"))
-                    .with_file(path.display().to_string()));
-            }
+        let source = match embedded_source {
+            Some(source) => source.to_owned(),
+            None => match std::fs::read_to_string(&path) {
+                Ok(source) => source,
+                Err(error) => {
+                    self.active.remove(&path);
+                    return Err(Diagnostic::new(format!("cannot read source file: {error}"))
+                        .with_file(path.display().to_string()));
+                }
+            },
         };
         let source_id = self.program.source_files.len();
         let filename = path.display().to_string();

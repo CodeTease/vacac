@@ -42,6 +42,8 @@ mod references;
 mod results;
 #[path = "compiler/runtime.rs"]
 mod runtime;
+#[path = "compiler/stdlib.rs"]
+mod stdlib;
 #[path = "compiler/strings.rs"]
 mod strings;
 #[path = "compiler/structs.rs"]

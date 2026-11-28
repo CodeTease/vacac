@@ -1,7 +1,7 @@
 use super::*;
 
 impl Parser {
-    pub(super) fn parse_use(&mut self, is_public: bool) -> Result<UseDecl, Diagnostic> {
+    pub(super) fn parse_use(&mut self, is_public: bool) -> Result<Vec<UseDecl>, Diagnostic> {
         let start = self.consume(&TokenKind::Use, "`use`")?;
         if is_public {
             return Err(Diagnostic::at(
@@ -9,35 +9,81 @@ impl Parser {
                 "`pub use` is not supported; imports are private to the declaring module",
             ));
         }
-        let mut path = vec![self.take_ident("imported name")?];
+        let mut path = vec![self.take_path_segment("imported name")?];
         let path_start = self.previous().clone();
+        let mut grouped = false;
         while self.take(&TokenKind::DoubleColon) {
-            path.push(self.take_ident("name after `::` in import")?);
-        }
-        let alias = if self.take(&TokenKind::As) {
-            let alias = self.take_ident("import alias after `as`")?;
-            if alias == "Self" {
-                return Err(Diagnostic::at(
-                    Span::from(self.previous()).into(),
-                    "`Self` is reserved and cannot name an import",
-                ));
+            if self.at(&TokenKind::LBrace) {
+                grouped = true;
+                break;
             }
-            Some(alias)
+            path.push(self.take_path_segment("name after `::` in import")?);
+        }
+        let mut imports = Vec::new();
+        if grouped {
+            self.consume(&TokenKind::LBrace, "`{` in grouped import")?;
+            if self.at(&TokenKind::RBrace) {
+                return Err(unexpected(self.peek(), "at least one grouped import"));
+            }
+            loop {
+                let member_start = self.peek().clone();
+                let name = self.take_ident("grouped import name")?;
+                let alias = self.parse_optional_alias()?;
+                let mut member_path = path.clone();
+                member_path.push(name);
+                let mut span = Span::from(&member_start);
+                span.end_column = self.previous().end_column;
+                imports.push(UseDecl {
+                    path: member_path,
+                    alias,
+                    span,
+                    module: self.module.clone(),
+                });
+                if !self.take(&TokenKind::Comma) || self.at(&TokenKind::RBrace) {
+                    break;
+                }
+            }
+            self.consume(&TokenKind::RBrace, "`}` after grouped imports")?;
         } else {
-            None
-        };
-        let mut span = Span::from(&path_start);
-        let path_end = self.previous().clone();
-        if path_end.line == path_start.line {
-            span.end_column = path_end.end_column;
+            let alias = self.parse_optional_alias()?;
+            let mut span = Span::from(&path_start);
+            let path_end = self.previous().clone();
+            if path_end.line == path_start.line {
+                span.end_column = path_end.end_column;
+            }
+            imports.push(UseDecl {
+                path,
+                alias,
+                span,
+                module: self.module.clone(),
+            });
         }
         self.consume(&TokenKind::Semicolon, "`;` after import")?;
-        Ok(UseDecl {
-            path,
-            alias,
-            span,
-            module: self.module.clone(),
-        })
+        Ok(imports)
+    }
+
+    fn parse_optional_alias(&mut self) -> Result<Option<String>, Diagnostic> {
+        if !self.take(&TokenKind::As) {
+            return Ok(None);
+        }
+        let alias = self.take_ident("import alias after `as`")?;
+        if alias == "Self" {
+            return Err(Diagnostic::at(
+                Span::from(self.previous()).into(),
+                "`Self` is reserved and cannot name an import",
+            ));
+        }
+        Ok(Some(alias))
+    }
+
+    /// Module path segments may name the `str` module even though `str` is a
+    /// built-in type keyword in every other position.
+    pub(super) fn take_path_segment(&mut self, expected: &str) -> Result<String, Diagnostic> {
+        if matches!(self.peek().kind, TokenKind::Str) {
+            self.advance();
+            return Ok("str".into());
+        }
+        self.take_ident(expected)
     }
 
     pub(super) fn parse_global(
