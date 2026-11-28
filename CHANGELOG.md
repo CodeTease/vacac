@@ -6,6 +6,71 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-11-29
+
+An embedded standard library and a shadowable prelude complete the corresponding
+TODO roadmap item.
+
+### Added
+
+- An embedded standard library available without a source file on disk. Sources
+  are compiled into the `vacac` binary and exposed as `std::*` modules; the top
+  level `std` namespace is reserved and cannot be declared by user code.
+- Grouped `use path::{name, other as alias,}` imports with aliases and a
+  trailing comma; `std::str` is accepted even though `str` is a type keyword.
+- `Option<T>` in the implicit prelude alongside `Result<T, E>`, with `Some` and
+  `None` constructors and patterns and postfix `?` propagation in functions
+  returning `Option<U>`. Prelude names are ordinary, shadowable names and can
+  still be named explicitly as `std::prelude::Option` and `std::prelude::Result`.
+- `std::str` byte, slice, search, and integer helpers: byte length and access,
+  lexicographic comparison, concatenation, UTF-8-boundary-checked slices,
+  `find`/`contains`/prefix and suffix tests, UTF-8 validation, strict signed
+  decimal parsing, and locale-independent integer formatting.
+- `std::vec` access and mutation helpers: bounds-checked `vec_get`/`vec_set`,
+  `vec_pop`, `vec_clear`, `vec_insert`, `vec_remove`, an unstable in-place
+  `vec_sort_by` heapsort, and a generic `vec_sort` through `Ord`.
+- `std::math` scalar helpers: integer `abs`/`min`/`max` and `f64`/`f32` forms of
+  `sqrt`, `pow`, `floor`, `ceil`, `round`, `trunc`, `abs`, `min`, and `max`,
+  backed by LLVM floating-point intrinsics so they need no user C declarations.
+- `std::io`, `std::fs`, `std::env`, and `std::process`: buffered line reading,
+  complete file read/write returning `Result`, UTF-8-validated program
+  arguments, and process exit. Runtime arguments can be forwarded to the
+  program with `vacac app.vca --run -- <args...>`.
+- `std::cmp::Eq`, `std::cmp::Ord`, and `std::hash::Hash` traits with primitive
+  implementations, plus an open-addressed `std::collections::HashMap<K, V>`
+  with tombstones, doubling rehash, and private fields.
+- `--json` is honored before the `--` separator for command-line argument
+  errors, matching errors reported after the separator.
+- A standard library guide (`docs/stdlib.md`) and a runnable `examples/stdlib.vca`
+  tour.
+
+### Changed
+
+- Std loading is demand-driven: unreachable standard-library functions and impls
+  are pruned before semantic analysis and generic specialization, and native
+  helpers are emitted only for used library modules. Programs that do not use
+  the library keep the same generic-instance budget and IR surface as before.
+- A prelude enum imported with `use std::prelude::Option` no longer shadows its
+  own variants on qualified paths or paths with explicit type arguments, so
+  `Option::<T>::None` resolves correctly.
+- Vector iteration still starts from the length at loop entry, so appended
+  elements are ignored, but a shrinking live length now ends iteration early.
+
+### Fixed
+
+- The `--json` argument prescan now skips option values and stops only at a real
+  `--` separator, so `--json` used as an `-o` value or placed after `--` no
+  longer switches diagnostics to JSON.
+- User-defined functions named `pow`, `powf`, `floor`, `ceil`, `round`, or
+  `trunc` (and their `f32` variants) are rejected as libc/libm symbol
+  collisions, since the backend lowers them to those symbols.
+- `Hash for str` now uses a 32-bit FNV-1a mix with a final avalanche step and
+  folds high bits into the buckets, so inputs differing by a fixed byte pattern
+  no longer collapse to the same hash; the state is masked to 32 bits because
+  signed `i64` multiplication traps on overflow.
+- Library privacy boundaries are enforced during module resolution and
+  collision checks, and standard-library runtime error handling is hardened.
+
 ## [0.7.0] - 2026-11-28
 
 ### Added
@@ -277,6 +342,7 @@ checks source in Rust and emits native Linux ELF executables through LLVM 23.
   Linux x86_64 binaries and `SHA256SUMS`.
 - Apache License 2.0.
 
+[0.8.0]: https://github.com/CodeTease/vacac/releases/tag/v0.8.0
 [0.7.0]: https://github.com/CodeTease/vacac/releases/tag/v0.7.0
 [0.6.0]: https://github.com/CodeTease/vacac/releases/tag/v0.6.0
 [0.5.0]: https://github.com/CodeTease/vacac/releases/tag/v0.5.0
