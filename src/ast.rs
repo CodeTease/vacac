@@ -1,3 +1,12 @@
+/// Hidden module that owns compiler-provided prelude declarations. User
+/// declarations with the same short name shadow these through normal lookup.
+pub const PRELUDE_MODULE: &str = "__vaca_prelude";
+
+pub fn is_prelude_enum(name: &str, short_name: &str) -> bool {
+    let prefix = format!("{PRELUDE_MODULE}::{short_name}");
+    name == prefix || name.starts_with(&format!("{prefix}::<"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     I64,

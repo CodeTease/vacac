@@ -13,10 +13,13 @@ impl<'ctx> Codegen<'ctx> {
                 "postfix `?` requires a `Result<T, E>` value".to_string(),
             ));
         };
-        if !self.enums[result_id].name.starts_with("Result::<") {
+        if is_prelude_enum(&self.enums[result_id].name, "Option") {
+            return self.emit_try_option(result, result_id, span);
+        }
+        if !is_prelude_enum(&self.enums[result_id].name, "Result") {
             return Err(Diagnostic::at(
                 span.into(),
-                "postfix `?` requires the built-in `Result<T, E>` type".to_string(),
+                "postfix `?` requires the built-in `Option<T>` or `Result<T, E>` type".to_string(),
             ));
         }
         let result_value = result
@@ -60,7 +63,7 @@ impl<'ctx> Codegen<'ctx> {
                 "postfix `?` can only be used in a function returning `Result<T, E>`".to_string(),
             ));
         };
-        if !self.enums[return_id].name.starts_with("Result::<") {
+        if !is_prelude_enum(&self.enums[return_id].name, "Result") {
             return Err(Diagnostic::at(
                 span.into(),
                 "postfix `?` can only be used in a function returning `Result<T, E>`".to_string(),
@@ -157,6 +160,116 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
         Ok(TypedValue {
             value: Some(ok_value),
+            ty: value_type,
+        })
+    }
+
+    fn emit_try_option(
+        &mut self,
+        result: TypedValue<'ctx>,
+        result_id: usize,
+        span: Span,
+    ) -> Result<TypedValue<'ctx>, Diagnostic> {
+        let ValueType::Enum(return_id) = self.return_type else {
+            return Err(Diagnostic::at(
+                span.into(),
+                "postfix `?` on `Option<T>` can only be used in a function returning `Option<U>`"
+                    .to_string(),
+            ));
+        };
+        if !is_prelude_enum(&self.enums[return_id].name, "Option") {
+            return Err(Diagnostic::at(
+                span.into(),
+                "postfix `?` on `Option<T>` can only be used in a function returning `Option<U>`"
+                    .to_string(),
+            ));
+        }
+        let some_index = self.enums[result_id]
+            .variants
+            .iter()
+            .position(|variant| variant.name == "Some")
+            .ok_or("invalid built-in Option Some variant")?;
+        if !self.enums[result_id]
+            .variants
+            .iter()
+            .any(|variant| variant.name == "None")
+        {
+            return Err("invalid built-in Option None variant".into());
+        }
+        let result_value = result
+            .value
+            .ok_or("Option value has no LLVM value")?
+            .into_struct_value();
+        let tag = self
+            .builder
+            .build_extract_value(result_value, 0, "option.tag")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let function = self
+            .current_function
+            .ok_or("postfix `?` outside a function")?;
+        let some_block = self.context.append_basic_block(function, "option.some");
+        let none_block = self.context.append_basic_block(function, "option.none");
+        let is_some = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                tag,
+                self.context.i32_type().const_int(some_index as u64, false),
+                "option.is_some",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(is_some, some_block, none_block)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(none_block);
+        let return_none_index = self.enums[return_id]
+            .variants
+            .iter()
+            .position(|variant| variant.name == "None")
+            .ok_or("invalid enclosing Option None variant")?;
+        let return_enum = self.enum_types[return_id];
+        let none_value = self
+            .builder
+            .build_insert_value(
+                return_enum.const_zero(),
+                self.context
+                    .i32_type()
+                    .const_int(return_none_index as u64, false),
+                0,
+                "option.propagated.none.tag",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_return(Some(&none_value))
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(some_block);
+        let some_payload = self.enums[result_id]
+            .variants
+            .get(some_index)
+            .and_then(|variant| variant.payload.first())
+            .cloned()
+            .ok_or("invalid built-in Option Some payload")?;
+        let value_type = self.resolve_type(&some_payload, span)?;
+        if value_type == ValueType::Unit {
+            return Ok(TypedValue {
+                value: None,
+                ty: ValueType::Unit,
+            });
+        }
+        let payload_tuple = self
+            .builder
+            .build_extract_value(result_value, some_index as u32 + 1, "option.some.payload")
+            .map_err(|error| error.to_string())?
+            .into_struct_value();
+        let value = self
+            .builder
+            .build_extract_value(payload_tuple, 0, "option.some.value")
+            .map_err(|error| error.to_string())?;
+        Ok(TypedValue {
+            value: Some(value),
             ty: value_type,
         })
     }

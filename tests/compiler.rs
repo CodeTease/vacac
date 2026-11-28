@@ -34,6 +34,8 @@ mod nested_matching;
 mod optimization;
 #[path = "compiler/pointers.rs"]
 mod pointers;
+#[path = "compiler/prelude.rs"]
+mod prelude;
 #[path = "compiler/references.rs"]
 mod references;
 #[path = "compiler/results.rs"]

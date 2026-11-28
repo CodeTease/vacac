@@ -57,7 +57,9 @@ impl Parser {
                 _ => None,
             })
             .collect();
-        // `Result` is a compiler-provided prelude enum and is available in every source file.
+        // Compiler-provided prelude enums are available in every source file.
+        // User declarations with these names still shadow them during resolution.
+        enum_names.insert("Option".to_owned());
         enum_names.insert("Result".to_owned());
         let import_names = collect_import_names(&tokens);
         Self {

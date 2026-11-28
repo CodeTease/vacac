@@ -100,18 +100,15 @@ impl Parser {
                     self.advance();
                     return Ok(MatchPattern::Binding(name));
                 }
-                if self.import_names.contains(&name) {
-                    let mut bindings = Vec::new();
-                    loop {
-                        bindings.push(self.parse_pattern()?);
-                        if !self.take(&TokenKind::Comma) || self.at(&TokenKind::RParen) {
-                            break;
-                        }
+                let mut bindings = Vec::new();
+                loop {
+                    bindings.push(self.parse_pattern()?);
+                    if !self.take(&TokenKind::Comma) || self.at(&TokenKind::RParen) {
+                        break;
                     }
-                    self.consume(&TokenKind::RParen, "`)` after enum payload pattern")?;
-                    return Ok(MatchPattern::ImportedVariant { name, bindings });
                 }
-                return Err(unexpected(self.peek(), "`)` after grouped pattern"));
+                self.consume(&TokenKind::RParen, "`)` after enum payload pattern")?;
+                return Ok(MatchPattern::ImportedVariant { name, bindings });
             }
             let variant_name = path.pop().expect("non-empty path");
             let enum_name = path.join("::");

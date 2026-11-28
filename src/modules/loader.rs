@@ -1,4 +1,4 @@
-use crate::ast::{EnumDecl, EnumVariant, Program, Span, Type};
+use crate::ast::{EnumDecl, EnumVariant, GenericParam, PRELUDE_MODULE, Program, Span, Type};
 use crate::diagnostic::{Diagnostic, DiagnosticSet};
 use crate::{lexer, parser};
 use std::collections::{HashMap, HashSet};
@@ -20,36 +20,20 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
         loaded: HashMap::new(),
         diagnostics: Vec::new(),
         program: Program {
-            enums: vec![EnumDecl {
-                name: "Result".into(),
-                generic_params: vec![
-                    crate::ast::GenericParam {
-                        name: "T".into(),
-                        bounds: Vec::new(),
-                        span: result_span,
-                    },
-                    crate::ast::GenericParam {
-                        name: "E".into(),
-                        bounds: Vec::new(),
-                        span: result_span,
-                    },
-                ],
-                variants: vec![
-                    EnumVariant {
-                        name: "Ok".into(),
-                        payload: vec![Type::Parameter("T".into())],
-                        span: result_span,
-                    },
-                    EnumVariant {
-                        name: "Err".into(),
-                        payload: vec![Type::Parameter("E".into())],
-                        span: result_span,
-                    },
-                ],
-                span: result_span,
-                is_public: true,
-                module: String::new(),
-            }],
+            enums: vec![
+                prelude_enum(
+                    "Option",
+                    &["T"],
+                    &[("Some", "T"), ("None", "")],
+                    result_span,
+                ),
+                prelude_enum(
+                    "Result",
+                    &["T", "E"],
+                    &[("Ok", "T"), ("Err", "E")],
+                    result_span,
+                ),
+            ],
             structs: Vec::new(),
             globals: Vec::new(),
             functions: Vec::new(),
@@ -71,6 +55,44 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
         return Err(DiagnosticSet::new(loader.diagnostics));
     }
     Ok(loader.program)
+}
+
+/// Build a compiler-provided generic enum. Prelude names live in a hidden
+/// module so a user declaration with the same short name is an ordinary
+/// shadowing declaration, while `?` and constructor fallbacks can identify the
+/// compiler's types unambiguously after specialization.
+fn prelude_enum(
+    name: &str,
+    parameters: &[&str],
+    variants: &[(&str, &str)],
+    span: Span,
+) -> EnumDecl {
+    EnumDecl {
+        name: name.into(),
+        generic_params: parameters
+            .iter()
+            .map(|parameter| GenericParam {
+                name: (*parameter).into(),
+                bounds: Vec::new(),
+                span,
+            })
+            .collect(),
+        variants: variants
+            .iter()
+            .map(|(variant, payload)| EnumVariant {
+                name: (*variant).into(),
+                payload: if payload.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Type::Parameter((*payload).into())]
+                },
+                span,
+            })
+            .collect(),
+        span,
+        is_public: true,
+        module: PRELUDE_MODULE.into(),
+    }
 }
 
 struct Loader {

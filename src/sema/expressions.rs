@@ -908,11 +908,42 @@ impl Checker {
                     return Err(at(*span, "postfix `?` requires a `Result<T, E>` value"));
                 };
                 let operand = self.enums[operand_id].clone();
-                if !operand.name.starts_with("Result::<") {
+                if !is_prelude_enum(&operand.name, "Result")
+                    && !is_prelude_enum(&operand.name, "Option")
+                {
                     return Err(at(
                         *span,
-                        "postfix `?` requires the built-in `Result<T, E>` type",
+                        "postfix `?` requires the built-in `Option<T>` or `Result<T, E>` type",
                     ));
+                }
+                if is_prelude_enum(&operand.name, "Option") {
+                    let ValueType::Enum(return_id) = self.current_return_type else {
+                        return Err(at(
+                            *span,
+                            "postfix `?` on `Option<T>` can only be used in a function returning `Option<U>`",
+                        ));
+                    };
+                    let return_enum = &self.enums[return_id];
+                    if !is_prelude_enum(&return_enum.name, "Option") {
+                        return Err(at(
+                            *span,
+                            "postfix `?` on `Option<T>` can only be used in a function returning `Option<U>`",
+                        ));
+                    }
+                    let Some(some) = operand
+                        .variants
+                        .iter()
+                        .find(|variant| variant.name == "Some")
+                    else {
+                        return Err(at(*span, "built-in `Option<T>` has no `Some` variant"));
+                    };
+                    if some.payload.len() != 1 {
+                        return Err(at(
+                            *span,
+                            "built-in `Option<T>` must have one payload in `Some`",
+                        ));
+                    }
+                    return self.resolve_type(&some.payload[0], *span);
                 }
                 let ok = operand.variants.iter().find(|variant| variant.name == "Ok");
                 let err = operand
@@ -939,7 +970,7 @@ impl Checker {
                     ));
                 };
                 let return_enum = &self.enums[return_id];
-                if !return_enum.name.starts_with("Result::<") {
+                if !is_prelude_enum(&return_enum.name, "Result") {
                     return Err(at(
                         *span,
                         "postfix `?` can only be used in a function returning `Result<T, E>`",
