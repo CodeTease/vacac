@@ -16,7 +16,7 @@ fn main() -> i64 {
 
 ## Creation and mutation
 
-`vec_new()` requires an expected `Vec<T>` type (usually a binding annotation), while `vec_push(vector, value)` appends one type-checked element and returns `unit`.
+`vec_new()` requires an expected `Vec<T>` type (usually a binding annotation), while `vec_push(vector, value)` appends one type-checked element and returns `unit`. `std::vec` adds checked `vec_get`/`vec_set`, `vec_pop`, `vec_clear`, `vec_insert`, `vec_remove`, comparator-based `vec_sort_by`, and `vec_sort<T: Ord>`; see the [standard library](../stdlib.md#stdvec).
 
 Vector handles are copied shallowly: assigning, passing, or returning a vector aliases the same contents, and vector equality/inequality compares handle identity. `const` makes only the handle binding immutable; appending and indexed element mutation through that handle are permitted, but rebinding it is not.
 
@@ -26,6 +26,6 @@ Indexing uses signed `i64` indexes and invalid indexes exit with status 1.
 
 ## Iteration
 
-Vector iteration evaluates the handle once and captures its length at loop entry, so elements appended during the loop are not visited; element bindings remain immutable. Vector allocations persist until process exit.
+Vector iteration evaluates the handle once and captures its starting length, so elements appended during the loop are not visited; element bindings remain immutable. Structural removals are observed, and clearing the vector ends the loop early. Vector allocations persist until process exit.
 
 Raw addresses can target vector elements, including nested subplaces such as `&raw mut rows[i].cells[j]`. The resulting pointer refers to the vector's current backing storage; a later `vec_push` through any alias may relocate that storage, so reacquire the address afterward. See [References and raw pointers](references-and-pointers.md).

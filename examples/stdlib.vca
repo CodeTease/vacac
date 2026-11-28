@@ -1,0 +1,28 @@
+use std::collections::{HashMap, hash_map_get, hash_map_insert, hash_map_new};
+use std::str::{parse_i64, to_string};
+use std::vec::vec_sort;
+
+fn main() -> i64 {
+    let words: Vec<str> = vec_new();
+    vec_push(words, "vaca");
+    vec_push(words, "standard");
+    vec_push(words, "library");
+    vec_sort(words);
+    for word in words {
+        println(word);
+    }
+
+    let numbers: HashMap<i64, i64> = hash_map_new::<i64, i64>();
+    hash_map_insert(numbers, 1, 40);
+    hash_map_insert(numbers, 2, 2);
+    let first = match hash_map_get(numbers, 1) {
+        Some(value) => { value },
+        None => { -1 },
+    };
+    let second = match parse_i64("2") {
+        Some(value) => { value },
+        None => { -1 },
+    };
+    println(to_string(first + second));
+    0
+}

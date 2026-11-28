@@ -101,6 +101,13 @@ Trait dispatch is fully static. The compiler selects the unique implementation w
 
 Trait calls and bounds are checked per concrete instantiation, consistent with the rest of Vaca's generic checking; an unused generic function body is not rejected merely because no implementation exists for a type it is never instantiated with. Expanding trait-bound proofs stop at a fixed proof-depth limit instead of recursing indefinitely.
 
+## Standard traits
+
+The standard library provides `std::cmp::Eq`, `std::cmp::Ord`, and
+`std::hash::Hash` with primitive implementations. `HashMap` uses `Eq` and
+`Hash` through normal static dispatch; user-defined key types implement both.
+See the [standard library](../stdlib.md#traits-and-stdcollections).
+
 ## Current limitations
 
 Traits are not value types. Vaca does not currently support `dyn Trait`, trait objects, dot-method syntax, supertraits, associated types or constants, `where` clauses, lifetime-generic traits or trait functions, operator overloading, or trait functions used as function values. `Self` is permitted in trait and impl function signatures, in trait function bounds, and inside trait default bodies, but not in local type annotations inside ordinary function bodies, including explicit impl functions. Marker traits with no functions are allowed, and functions with default bodies never have to be implemented. Trait arguments cannot contain references or named lifetimes yet.

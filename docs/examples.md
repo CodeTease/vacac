@@ -14,6 +14,7 @@ Some examples to explore:
 - [`enum_match.vca`](../examples/enum_match.vca) — construct enum variants and handle each one with an exhaustive `match`.
 - [`nested_match.vca`](../examples/nested_match.vca) — dispatch on nested enum payloads, struct fields, and array slots in one ordered `match`.
 - [`result_propagation.vca`](../examples/result_propagation.vca) — return recoverable errors with `Result<T, E>` and propagate them with `?`.
+- [`stdlib.vca`](../examples/stdlib.vca) — import grouped standard-library APIs and use strings, vectors, traits, and a hash map.
 - [`loop_control.vca`](../examples/loop_control.vca) — use `continue` and `break` in a range loop.
 - [`read_number.vca`](../examples/read_number.vca) — read and classify an integer from standard input.
 - [`c_ffi.vca`](../examples/c_ffi.vca) — call the C standard library's `labs()` through a scalar `extern "C"` declaration.
