@@ -605,6 +605,32 @@ impl Checker {
                     )?;
                     return Ok(ValueType::Unit);
                 }
+                if name == "__std_vec_truncate" {
+                    if args.len() != 2 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `__std_vec_truncate` expects 2 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let vector_type = self.check_expr(&args[0], false)?;
+                    if !matches!(vector_type, ValueType::Vector(_)) {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "argument 1 to `__std_vec_truncate` must be a vector",
+                        ));
+                    }
+                    let length_type = self.check_expr(&args[1], false)?;
+                    self.expect_type(
+                        length_type,
+                        ValueType::I64,
+                        span_of_expr(&args[1]),
+                        "vector length",
+                    )?;
+                    return Ok(ValueType::Unit);
+                }
                 if name == "len" {
                     if args.len() != 1 {
                         return Err(at(

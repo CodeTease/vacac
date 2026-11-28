@@ -64,6 +64,114 @@ fn string_helpers_validate_ranges_and_convert_integers() {
 }
 
 #[test]
+fn vector_helpers_mutate_grow_shrink_and_sort() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::{vec_clear, vec_get, vec_insert, vec_pop, vec_remove, vec_set, vec_sort_by};
+
+        fn descending(left: i64, right: i64) -> i64 { right - left }
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, 30);
+            vec_push(values, 10);
+            vec_push(values, 20);
+            if !vec_set(values, 1, 15) { return 1; }
+            if vec_set(values, 9, 0) { return 2; }
+            if !vec_insert(values, 3, 99) { return 3; }
+            if vec_insert(values, 9, 1) { return 4; }
+            let removed = match vec_remove(values, 0) { Some(value) => { value }, None => { -1 } };
+            if removed < 0 { return 5; }
+            vec_sort_by(values, descending);
+            let expected = [99, 20, 15];
+            let index = 0;
+            for value in values {
+                if value != expected[index] { return 6; }
+                index = index + 1;
+            }
+            let popped = match vec_pop(values) { Some(value) => { value }, None => { -1 } };
+            if popped < 0 { return 7; }
+            let missing = match vec_get(values, 99) { Some(_) => { 1 }, None => { 0 } };
+            vec_clear(values);
+            if len(values) != 0 { return 8; }
+            if !vec_insert(values, 0, 7) { return 9; }
+            removed - 30 + popped - 15 + missing + values[0] - 7
+        }
+        "#,
+        "stdlib-vector-helpers",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn vector_iteration_observes_shrinks_but_not_appends() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::{vec_clear, vec_pop};
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, 1);
+            vec_push(values, 2);
+            vec_push(values, 3);
+            let visited = 0;
+            for value in values {
+                visited = visited + 1;
+                if value == 2 { vec_pop(values); }
+            }
+            if visited != 2 { return 1; }
+
+            let appended: Vec<i64> = vec_new();
+            vec_push(appended, 10);
+            vec_push(appended, 20);
+            let appended_visits = 0;
+            for value in appended {
+                appended_visits = appended_visits + value;
+                if value == 10 { vec_push(appended, 1000); }
+            }
+            if appended_visits != 30 { return 2; }
+
+            let cleared: Vec<i64> = vec_new();
+            vec_push(cleared, 1);
+            vec_push(cleared, 2);
+            vec_push(cleared, 3);
+            let clear_visits = 0;
+            for _ in cleared {
+                clear_visits = clear_visits + 1;
+                vec_clear(cleared);
+            }
+            if clear_visits != 1 { return 3; }
+            0
+        }
+        "#,
+        "stdlib-vector-iteration-live-length",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn vector_sorting_handles_empty_and_single_element_vectors() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::{vec_sort_by};
+
+        fn ascending(left: i64, right: i64) -> i64 { left - right }
+
+        fn main() -> i64 {
+            let empty: Vec<i64> = vec_new();
+            vec_sort_by(empty, ascending);
+            let single: Vec<i64> = vec_new();
+            vec_push(single, 42);
+            vec_sort_by(single, ascending);
+            single[0] - 42
+        }
+        "#,
+        "stdlib-vector-sort-empty",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn the_std_namespace_is_reserved() {
     assert_compile_error(
         "mod std;\nfn main() -> i64 { 0 }",

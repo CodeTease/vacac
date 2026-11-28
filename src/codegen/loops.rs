@@ -439,7 +439,39 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_conditional_branch(in_bounds, loop_body, end)
             .map_err(|error| error.to_string())?;
+
+        // The starting length bounds how many positions the loop may visit, while
+        // the live length decides whether the next position still exists. This
+        // lets clear/pop/remove end iteration early without letting appends
+        // extend it.
         self.builder.position_at_end(loop_body);
+        let live_length = self
+            .builder
+            .build_load(self.i64_type(), len_ptr, "vec.iter.live.length")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let live_index = self
+            .builder
+            .build_load(self.i64_type(), index_slot, "vec.iter.live.index")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let still_present = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLT,
+                live_index,
+                live_length,
+                "vec.iter.still.present",
+            )
+            .map_err(|error| error.to_string())?;
+        let live_body = self
+            .context
+            .append_basic_block(function, "vec.iter.live.body");
+        self.builder
+            .build_conditional_branch(still_present, live_body, end)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(live_body);
         let header_type = self.context.struct_type(
             &[
                 self.context.ptr_type(AddressSpace::default()).into(),

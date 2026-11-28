@@ -17,6 +17,7 @@ pub fn is_std_intrinsic(name: &str) -> bool {
             | "__std_str_slice"
             | "__std_str_find"
             | "__std_i64_to_str"
+            | "__std_vec_truncate"
     )
 }
 
