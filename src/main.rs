@@ -59,6 +59,7 @@ struct Options {
     link_objects: Vec<PathBuf>,
     link_search: Vec<PathBuf>,
     link_libs: Vec<OsString>,
+    program_args: Vec<OsString>,
 }
 
 enum ParseArgs {
@@ -79,6 +80,8 @@ fn parse_args() -> Result<ParseArgs, String> {
     let mut link_objects = Vec::new();
     let mut link_search = Vec::new();
     let mut link_libs = Vec::new();
+    let mut program_args = Vec::new();
+    let mut saw_separator = false;
     let mut mode: Option<OutputMode> = None;
     let mut quiet = false;
     let mut optimization_level = None;
@@ -89,6 +92,7 @@ fn parse_args() -> Result<ParseArgs, String> {
                 Some("-V") | Some("--version") => return Ok(ParseArgs::Version),
                 Some("--") => {
                     positional_only = true;
+                    saw_separator = true;
                     continue;
                 }
                 Some("-o") => {
@@ -177,6 +181,10 @@ fn parse_args() -> Result<ParseArgs, String> {
             }
         }
         if source.is_some() {
+            if saw_separator && positional_only {
+                program_args.push(arg);
+                continue;
+            }
             return Err(format!(
                 "unexpected argument: {} (try --help)",
                 arg.to_string_lossy()
@@ -187,6 +195,9 @@ fn parse_args() -> Result<ParseArgs, String> {
     let Some(source) = source else {
         return Err("missing source file (try --help)".into());
     };
+    if !program_args.is_empty() && !matches!(mode, Some(OutputMode::Run)) {
+        return Err("program arguments after `--` require --run".into());
+    }
     let mode = match mode {
         Some(OutputMode::Check) => {
             if !link_objects.is_empty() || !link_search.is_empty() || !link_libs.is_empty() {
@@ -226,6 +237,7 @@ fn parse_args() -> Result<ParseArgs, String> {
         link_objects,
         link_search,
         link_libs,
+        program_args,
     }))
 }
 
@@ -373,7 +385,7 @@ fn run() -> Result<i32, DiagnosticSet> {
         link_objects,
         link_search,
         link_libs,
-        ..
+        program_args,
     } = options;
     let mut program = modules::load(&source_path)?;
     reject_output_collisions(&program, &mode, &link_objects)?;
@@ -438,6 +450,7 @@ fn run() -> Result<i32, DiagnosticSet> {
                 return Err(Diagnostic::new(format!("linker exited with status {status}")).into());
             }
             let status = Command::new(&executable)
+                .args(&program_args)
                 .status()
                 .map_err(|e| Diagnostic::new(format!("failed to run program: {e}")))?;
             return Ok(status.code().unwrap_or(1));

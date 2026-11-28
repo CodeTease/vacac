@@ -1,5 +1,37 @@
 use std::io::IoError;
+use std::str::is_valid_utf8;
 
-pub fn fs_unavailable() -> Result<unit, IoError> {
-    Result::Err(IoError::Open)
+pub fn read_to_string(path: str) -> Result<str, IoError> {
+    let contents: str = "";
+    let status = __std_fs_read(path, &raw mut contents);
+    if status == 0 {
+        if is_valid_utf8(contents) {
+            Ok(contents)
+        } else {
+            Err(IoError::InvalidText)
+        }
+    } else {
+        if status == 1 {
+            Err(IoError::Open)
+        } else {
+            if status == 3 {
+                Err(IoError::InvalidText)
+            } else {
+                Err(IoError::Read)
+            }
+        }
+    }
+}
+
+pub fn write_string(path: str, contents: str) -> Result<unit, IoError> {
+    let status = __std_fs_write(path, contents);
+    if status == 0 {
+        Ok(())
+    } else {
+        if status == 1 {
+            Err(IoError::Open)
+        } else {
+            Err(IoError::Write)
+        }
+    }
 }

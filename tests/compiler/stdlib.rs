@@ -202,6 +202,163 @@ fn math_helpers_wrap_llvm_floating_point_intrinsics() {
 }
 
 #[test]
+fn std_io_read_line_handles_crlf_blank_lines_eof_and_nul() {
+    let result = compile_and_run_with_stdin(
+        r#"
+        use std::io::{read_line, IoError};
+
+        fn next(line: Result<Option<str>, IoError>) -> str {
+            match line {
+                Ok(Some(value)) => { value },
+                Ok(None) => { "<eof>" },
+                Err(_) => { "<error>" },
+            }
+        }
+
+        fn main() -> i64 {
+            println(next(read_line()));
+            println(next(read_line()));
+            println(next(read_line()));
+            println(next(read_line()));
+            0
+        }
+        "#,
+        "stdlib-read-line",
+        b"first\r\n\r\nlast",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout),
+        "first\n\nlast\n<eof>\n"
+    );
+
+    let result = compile_and_run_with_stdin(
+        r#"
+        use std::io::{read_line, IoError};
+
+        fn main() -> i64 {
+            match read_line() {
+                Ok(_) => { 1 },
+                Err(IoError::InvalidText) => { 0 },
+                Err(_) => { 2 },
+            }
+        }
+        "#,
+        "stdlib-read-line-nul",
+        b"a\0b\n",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn std_fs_reads_writes_and_reports_text_errors() {
+    let path = format!("/tmp/vacac-stdlib-fs-{}.txt", std::process::id());
+    let invalid_path = format!("/tmp/vacac-stdlib-fs-invalid-{}.txt", std::process::id());
+    std::fs::write(&invalid_path, [0x66u8, 0x80, 0x6f]).unwrap();
+    let source = format!(
+        r#"
+        use std::fs::{{read_to_string, write_string}};
+        use std::io::IoError;
+
+        fn main() -> i64 {{
+            let written = match write_string("{path}", "hello\nworld") {{
+                Ok(_) => {{ true }},
+                Err(_) => {{ false }},
+            }};
+            if !written {{ return 1; }}
+            let contents = match read_to_string("{path}") {{
+                Ok(value) => {{ value }},
+                Err(_) => {{ "" }},
+            }};
+            if contents != "hello\nworld" {{ return 2; }}
+            let opened = match read_to_string("/tmp/vacac-missing-stdlib-file") {{
+                Ok(_) => {{ false }},
+                Err(IoError::Open) => {{ true }},
+                Err(_) => {{ false }},
+            }};
+            let invalid = match read_to_string("{invalid_path}") {{
+                Ok(_) => {{ false }},
+                Err(IoError::InvalidText) => {{ true }},
+                Err(_) => {{ false }},
+            }};
+            if !opened || !invalid {{ return 3; }}
+            0
+        }}
+        "#
+    );
+    let result = compile_and_run(&source, "stdlib-fs");
+    assert_eq!(result.status.code(), Some(0));
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(invalid_path);
+}
+
+#[test]
+fn std_env_args_and_process_exit_are_available() {
+    let (directory, result) = run_compiler_with_args(
+        r#"
+        use std::env::args;
+        use std::process::exit;
+        use std::vec::vec_get;
+
+        fn main() -> i64 {
+            let values = match args() {
+                Ok(value) => { value },
+                Err(_) => { let empty: Vec<str> = vec_new(); empty },
+            };
+            if len(values) != 3 { return 1; }
+            let second = match vec_get(values, 1) { Some(value) => { value }, None => { "" } };
+            let third = match vec_get(values, 2) { Some(value) => { value }, None => { "" } };
+            if second != "alpha" || third != "two words" { return 2; }
+            exit(7);
+            0
+        }
+        "#,
+        "stdlib-env-exit",
+        &["--run", "--", "alpha", "two words"],
+    );
+    assert_eq!(result.status.code(), Some(7), "{result:?}");
+    assert!(
+        result.status.success() || result.status.code() == Some(7),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn program_arguments_require_run_mode() {
+    let (directory, result) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }",
+        "stdlib-args-without-run",
+        &["--", "argument"],
+    );
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("program arguments after `--` require --run")
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn unused_std_functions_and_runtime_are_not_emitted() {
+    let (directory, result) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }",
+        "stdlib-unused-ir",
+        &["--emit-llvm", "minimal.ll", "--quiet"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let ir = std::fs::read_to_string(directory.join("minimal.ll")).unwrap();
+    assert!(!ir.contains("std::"), "{ir}");
+    assert!(!ir.contains("vaca_std_"), "{ir}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn the_std_namespace_is_reserved() {
     assert_compile_error(
         "mod std;\nfn main() -> i64 { 0 }",

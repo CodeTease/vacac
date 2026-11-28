@@ -506,6 +506,33 @@ impl Checker {
             ("__std_trunc_f32", vec![ValueType::F32], ValueType::F32),
             ("__std_abs_f64", vec![ValueType::F64], ValueType::F64),
             ("__std_abs_f32", vec![ValueType::F32], ValueType::F32),
+            ("__std_exit", vec![ValueType::I64], ValueType::Unit),
+            ("__std_arg_count", vec![], ValueType::I64),
+            ("__std_arg_at", vec![ValueType::I64], ValueType::Str),
+        ] {
+            self.signatures.insert(
+                name.into(),
+                Signature {
+                    params,
+                    return_type: result,
+                    return_lifetime: None,
+                    return_parameter_indices: Vec::new(),
+                },
+            );
+        }
+        let str_slot = self.raw_pointer_type(ValueType::Str, true);
+        for (name, params, result) in [
+            ("__std_read_line", vec![str_slot], ValueType::I64),
+            (
+                "__std_fs_read",
+                vec![ValueType::Str, str_slot],
+                ValueType::I64,
+            ),
+            (
+                "__std_fs_write",
+                vec![ValueType::Str, ValueType::Str],
+                ValueType::I64,
+            ),
         ] {
             self.signatures.insert(
                 name.into(),

@@ -111,3 +111,73 @@ pub fn parse_i64(value: str) -> Option<i64> {
 pub fn to_string(value: i64) -> str {
     __std_i64_to_str(value)
 }
+
+pub fn is_valid_utf8(value: str) -> bool {
+    let length = str_len(value);
+    let index = 0;
+    while index < length {
+        let first = __std_str_byte(value, index);
+        if first < 128 {
+            index = index + 1;
+        } else {
+            if first >= 194 && first <= 223 {
+                if !continuation(value, index + 1, length) { return false; }
+                index = index + 2;
+            } else {
+                if first == 224 {
+                    if !in_range(value, index + 1, length, 160, 191) { return false; }
+                    if !continuation(value, index + 2, length) { return false; }
+                    index = index + 3;
+                } else {
+                    if (first >= 225 && first <= 236) || (first >= 238 && first <= 239) {
+                        if !continuation(value, index + 1, length) { return false; }
+                        if !continuation(value, index + 2, length) { return false; }
+                        index = index + 3;
+                    } else {
+                        if first == 237 {
+                            if !in_range(value, index + 1, length, 128, 159) { return false; }
+                            if !continuation(value, index + 2, length) { return false; }
+                            index = index + 3;
+                        } else {
+                            if first == 240 {
+                                if !in_range(value, index + 1, length, 144, 191) { return false; }
+                                if !continuation(value, index + 2, length) { return false; }
+                                if !continuation(value, index + 3, length) { return false; }
+                                index = index + 4;
+                            } else {
+                                if first >= 241 && first <= 243 {
+                                    if !continuation(value, index + 1, length) { return false; }
+                                    if !continuation(value, index + 2, length) { return false; }
+                                    if !continuation(value, index + 3, length) { return false; }
+                                    index = index + 4;
+                                } else {
+                                    if first == 244 {
+                                        if !in_range(value, index + 1, length, 128, 143) { return false; }
+                                        if !continuation(value, index + 2, length) { return false; }
+                                        if !continuation(value, index + 3, length) { return false; }
+                                        index = index + 4;
+                                    } else {
+                                        return false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn continuation(value: str, index: i64, length: i64) -> bool {
+    in_range(value, index, length, 128, 191)
+}
+
+fn in_range(value: str, index: i64, length: i64, lower: i64, upper: i64) -> bool {
+    if index < 0 || index >= length {
+        return false;
+    }
+    let byte = __std_str_byte(value, index);
+    byte >= lower && byte <= upper
+}

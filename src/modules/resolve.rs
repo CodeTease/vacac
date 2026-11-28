@@ -576,8 +576,8 @@ fn qualify(module: &str, name: &str) -> String {
 /// The hidden prelude path for a bare compiler-provided type name, if it is one.
 fn prelude_reference(name: &str) -> Option<&'static str> {
     match name {
-        "Option" => Some("__vaca_prelude::Option"),
-        "Result" => Some("__vaca_prelude::Result"),
+        "Option" => Some("std::prelude::Option"),
+        "Result" => Some("std::prelude::Result"),
         _ => None,
     }
 }
@@ -585,12 +585,16 @@ fn prelude_reference(name: &str) -> Option<&'static str> {
 /// Prelude variant constructors usable without `Option::`/`Result::` prefixes.
 fn prelude_variant(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
-        "Some" => Some(("__vaca_prelude::Option", "Some")),
-        "None" => Some(("__vaca_prelude::Option", "None")),
-        "Ok" => Some(("__vaca_prelude::Result", "Ok")),
-        "Err" => Some(("__vaca_prelude::Result", "Err")),
+        "Some" => Some(("std::prelude::Option", "Some")),
+        "None" => Some(("std::prelude::Option", "None")),
+        "Ok" => Some(("std::prelude::Result", "Ok")),
+        "Err" => Some(("std::prelude::Result", "Err")),
         _ => None,
     }
+}
+
+fn is_std_module(module: &str) -> bool {
+    module == "std" || module.starts_with("std::")
 }
 
 fn resolve_reference(
@@ -599,6 +603,11 @@ fn resolve_reference(
     span: crate::ast::Span,
     scope: &Scope<'_>,
 ) -> Result<String, Diagnostic> {
+    if is_std_module(module)
+        && let Some(prelude) = prelude_reference(name)
+    {
+        return Ok(prelude.into());
+    }
     if let Some((enum_name, variant)) = scope.variant_import(module, name) {
         return Err(Diagnostic::at(
             span.into(),
@@ -1018,6 +1027,23 @@ impl<'a> Resolver<'a> {
                 // not a local even if its target shares a local's name.
                 let name_is_local = self.is_local(name);
                 if !name_is_local {
+                    if is_std_module(self.module)
+                        && let Some((enum_name, variant_name)) = prelude_variant(name)
+                    {
+                        let mut type_arguments = std::mem::take(type_arguments);
+                        for argument in &mut type_arguments {
+                            resolve_type(argument, self.module, *span, self.scope)?;
+                        }
+                        let payload = std::mem::take(args);
+                        *expr = Expr::Variant {
+                            enum_name: enum_name.into(),
+                            type_arguments,
+                            variant_name: variant_name.into(),
+                            payload: Some(payload),
+                            span: *span,
+                        };
+                        return self.resolve_expr(expr);
+                    }
                     if let Some((enum_name, variant_name)) =
                         self.scope.variant_import(self.module, name)
                     {
@@ -1209,6 +1235,18 @@ impl<'a> Resolver<'a> {
                 if self.is_local(name) {
                     return Ok(());
                 }
+                if is_std_module(self.module)
+                    && let Some((enum_name, variant_name)) = prelude_variant(name)
+                {
+                    *expr = Expr::Variant {
+                        enum_name: enum_name.into(),
+                        type_arguments: Vec::new(),
+                        variant_name: variant_name.into(),
+                        payload: None,
+                        span: *span,
+                    };
+                    return Ok(());
+                }
                 if let Some((enum_name, variant_name)) =
                     self.scope.variant_import(self.module, name)
                 {
@@ -1347,7 +1385,15 @@ fn resolve_pattern(
         }
         MatchPattern::Binding(name) => {
             if in_match_arm {
-                if let Some((enum_name, variant_name)) = scope.variant_import(module, name) {
+                if is_std_module(module)
+                    && let Some((enum_name, variant_name)) = prelude_variant(name)
+                {
+                    *pattern = MatchPattern::Variant {
+                        enum_name: enum_name.into(),
+                        variant_name: variant_name.into(),
+                        bindings: None,
+                    };
+                } else if let Some((enum_name, variant_name)) = scope.variant_import(module, name) {
                     *pattern = MatchPattern::Variant {
                         enum_name: enum_name.to_owned(),
                         variant_name: variant_name.to_owned(),
@@ -1369,7 +1415,7 @@ fn resolve_pattern(
                 .variant_import(module, name)
                 .map(|(enum_name, variant_name)| (enum_name.to_owned(), variant_name.to_owned()));
             let Some((enum_name, variant_name)) = resolved.or_else(|| {
-                (!scope.name_is_shadowed(module, name))
+                (is_std_module(module) || !scope.name_is_shadowed(module, name))
                     .then(|| prelude_variant(name))
                     .flatten()
                     .map(|(enum_name, variant_name)| {

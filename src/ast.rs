@@ -1,6 +1,6 @@
 /// Hidden module that owns compiler-provided prelude declarations. User
 /// declarations with the same short name shadow these through normal lookup.
-pub const PRELUDE_MODULE: &str = "__vaca_prelude";
+pub const PRELUDE_MODULE: &str = "std::prelude";
 
 pub fn is_prelude_enum(name: &str, short_name: &str) -> bool {
     let prefix = format!("{PRELUDE_MODULE}::{short_name}");
@@ -32,6 +32,12 @@ pub fn is_std_intrinsic(name: &str) -> bool {
             | "__std_trunc_f32"
             | "__std_abs_f64"
             | "__std_abs_f32"
+            | "__std_exit"
+            | "__std_arg_count"
+            | "__std_arg_at"
+            | "__std_read_line"
+            | "__std_fs_read"
+            | "__std_fs_write"
     )
 }
 

@@ -61,6 +61,10 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
     if let Err(error) = loader.visit(Path::new(super::stdlib::ROOT), "std".into(), Some(std_span)) {
         loader.diagnostics.push(error);
     }
+    loader.program.modules.push(crate::ast::ModuleDecl {
+        name: PRELUDE_MODULE.into(),
+        span: std_span,
+    });
     if !loader.diagnostics.is_empty() {
         return Err(DiagnosticSet::new(loader.diagnostics));
     }
