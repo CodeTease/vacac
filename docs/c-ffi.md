@@ -54,13 +54,37 @@ does not scan native storage or follow arbitrary raw pointers into it. Foreign
 string results outside the heap are still borrowed from C; C owns their lifetime.
 
 Native code that retains a managed address after the call can pin it before
-returning and unpin it when done. These are C-side functions available in a
-precise-GC build; calls to them are balanced and must run on the Vaca thread:
+returning and unpin it when done. The public C-side declarations ship in
+[`runtime/vaca_gc.h`](../runtime/vaca_gc.h), which is C11- and C++-compatible:
 
 ```c
-void vaca_gc_pin(const void *address);
-void vaca_gc_unpin(const void *address);
+#include "vaca_gc.h"
+
+static const char *held;
+
+void retain(const char *text) {
+    held = text;
+    vaca_gc_pin(held);
+}
+
+void release(void) {
+    vaca_gc_unpin(held);
+    held = NULL;
+}
 ```
+
+Compile native code against the header from the same `vacac` release that
+builds the executable, for example:
+
+```sh
+cc -std=c11 -I /path/to/vacac/runtime -c support.c -o support.o
+```
+
+The header declares `void vaca_gc_pin(const void *address);` and
+`void vaca_gc_unpin(const void *address);`. These symbols exist only in
+precise-GC executables; a default build does not link them. Pin and unpin calls
+must be balanced and must run on the single Vaca mutator thread. Do not mix
+headers, object files, or a runtime from different compiler versions.
 
 Pinning keeps the containing managed allocation and its traced contents alive.
 For a vector element it pins the current buffer; later growth can replace the
@@ -69,8 +93,8 @@ Pinning has no effect on stack addresses, literals, or native allocations. Raw
 pointers to Vaca locals are valid only while their lexical storage is live.
 Native code must release its own resources, must not free or directly resize
 Vaca-managed storage, and must finish using pinned addresses before Vaca exits.
-The prototype assumes one mutator; unwinding across Vaca frames (e.g. with
-`longjmp`) and reentry from another thread are unsupported.
+Unwinding across Vaca frames (e.g. with `longjmp`) and reentry from another
+thread are unsupported.
 
 ## Linking native code
 

@@ -1,6 +1,34 @@
 use super::common::run_compiler_with_args;
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
+
+fn build_native_pin_helper() -> (PathBuf, PathBuf) {
+    let directory =
+        std::env::temp_dir().join(format!("vacac-gc-native-pin-helper-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("ffi_pin_helper.c");
+    fs::write(&source, include_str!("gc/ffi_pin_helper.c")).unwrap();
+    let object = directory.join("ffi_pin_helper.o");
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let result = Command::new("cc")
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .arg("-I")
+        .arg(&runtime)
+        .arg("-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "failed to build native GC helper:\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    (directory, object)
+}
 
 #[test]
 fn precise_roots_survive_a_collection_at_every_allocation() {
@@ -53,6 +81,36 @@ fn precise_process_exit_drains_active_frames() {
             .unwrap()
             .contains("objects_at_exit=0")
     );
+}
+
+#[test]
+fn precise_native_pin_retains_a_managed_string_across_collections() {
+    let (helper_directory, object) = build_native_pin_helper();
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/ffi_pin.vca"),
+        "precise-native-pin",
+        &[
+            "--gc=precise",
+            "-O3",
+            "--link-object",
+            object.to_str().unwrap(),
+            "-o",
+            "program",
+        ],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let run = Command::new(dir.join("program"))
+        .env("VACA_GC_STRESS", "1")
+        .env("VACA_GC_STATS", "1")
+        .output()
+        .unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(helper_directory).unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"native:held\n");
+    let stats = String::from_utf8(run.stderr).unwrap();
+    assert!(stats.contains("objects_at_exit=0"), "{stats}");
+    assert!(!stats.contains("collections=0 "), "{stats}");
 }
 
 #[test]

@@ -1,0 +1,28 @@
+extern "C" fn native_pin(text: str) -> unit;
+extern "C" fn native_held() -> str;
+extern "C" fn native_unpin() -> unit;
+
+fn pressure(n: i64) -> str {
+    for i in 0..n {
+        const data: Vec<str> = vec_new();
+        vec_push(data, "temporary:" + "data");
+        if i % 2 == 0 { continue; }
+        if i == n - 1 { break; }
+    }
+    "pressure:" + "done"
+}
+
+fn main() -> i64 {
+    let text = "native:" + "held";
+    native_pin(text);
+    text = "";
+    pressure(64);
+
+    const held = native_held();
+    if held != "native:held" { return 1; }
+    println(held);
+
+    native_unpin();
+    pressure(64);
+    0
+}
