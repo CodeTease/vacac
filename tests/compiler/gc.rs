@@ -114,6 +114,31 @@ fn precise_native_pin_retains_a_managed_string_across_collections() {
 }
 
 #[test]
+fn precise_vector_growth_and_nested_captures_survive_stress() {
+    let source = include_str!("gc/growth.vca");
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-growth-{level}");
+        let (dir, compile) =
+            run_compiler_with_args(source, &name, &["--gc=precise", level, "-o", "program"]);
+        assert!(compile.status.success(), "{compile:?}");
+        let run = Command::new(dir.join("program"))
+            .env("VACA_GC_STRESS", "1")
+            .env("VACA_GC_STATS", "1")
+            .output()
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(
+            run.stdout,
+            b"local:17|group:9:8\nlarge:123\ngroup:11:11\nlarge:299\n"
+        );
+        let stats = String::from_utf8(run.stderr).unwrap();
+        assert!(stats.contains("objects_at_exit=0"), "{stats}");
+        assert!(!stats.contains("growths=0 "), "{stats}");
+    }
+}
+
+#[test]
 fn precise_runtime_symbols_are_reserved() {
     for (name, source) in [
         (
