@@ -6,6 +6,45 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-11-29
+
+Rich diagnostics with hints, notes, and fix-its complete the corresponding TODO
+roadmap item.
+
+### Added
+
+- Related notes on a diagnostic, optionally pointing at a source location that
+  may live in another file, so errors can cite the declaration they conflict
+  with.
+- Suggestion kinds: plain help text, and machine-applicable edits carrying a
+  half-open range, the expected original text, and a replacement.
+- Fix-its for a missing `;` after a complete binding, global initializer, or
+  import; for turning a `let` reference binding into `const`; and for a unique
+  close misspelling of a struct literal field name.
+- Typo matching for field names using a threshold-banded Damerau-Levenshtein
+  distance, which rejects distant candidates without materializing the full
+  edit table.
+- `--json` diagnostics gain `notes` and `suggestions` arrays, present only when
+  nonempty; a fix-it adds `applicability` and an `edit` object.
+- `docs/diagnostics.md` documents the note, suggestion, and fix-it schema in
+  both renderings, and the adversarial corpus covers them.
+
+### Changed
+
+- The human-readable renderer prints notes and help after the primary error,
+  with their own file, line, and caret excerpt when a location is available.
+- A fix-it is emitted only when the target is a project file read from disk, its
+  path survives UTF-8 conversion, and the expected source text still matches the
+  snapshot the diagnostic came from. Otherwise the suggestion degrades to a
+  plain help message. Edits are never applied automatically.
+- `applicability` distinguishes `machine_applicable` edits from `maybe_incorrect`
+  ones, since an empty `expected` cannot detect a stale insertion point.
+
+### Fixed
+
+- Backend errors that carry a span but no file now default to the first loaded
+  source, so their locations are reported instead of dropped.
+
 ## [0.8.0] - 2026-11-29
 
 An embedded standard library and a shadowable prelude complete the corresponding
@@ -342,6 +381,7 @@ checks source in Rust and emits native Linux ELF executables through LLVM 23.
   Linux x86_64 binaries and `SHA256SUMS`.
 - Apache License 2.0.
 
+[0.9.0]: https://github.com/CodeTease/vacac/releases/tag/v0.9.0
 [0.8.0]: https://github.com/CodeTease/vacac/releases/tag/v0.8.0
 [0.7.0]: https://github.com/CodeTease/vacac/releases/tag/v0.7.0
 [0.6.0]: https://github.com/CodeTease/vacac/releases/tag/v0.6.0
