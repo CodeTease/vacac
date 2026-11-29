@@ -57,7 +57,7 @@ Check mode also builds and verifies the LLVM module, but writes no object or exe
 
 ## Precise garbage collection
 
-Use `--gc=precise` to enable the experimental non-moving mark/sweep collector.
+Use `--gc=precise` to enable the opt-in non-moving mark/sweep collector.
 The default, `--gc=off`, keeps the legacy allocation behavior. The mode works
 with executable builds, `--run`, `--check`, and `--emit-llvm`.
 
@@ -77,8 +77,16 @@ The program reads these settings at startup:
 | Environment variable | Effect |
 | --- | --- |
 | `VACA_GC_THRESHOLD` | Positive decimal minimum allocation budget in bytes. Defaults to 262,144. After each collection the budget is the larger of this value and the surviving managed heap size. |
-| `VACA_GC_STATS` | When present, write collection and allocation counters to stderr at exit. |
+| `VACA_GC_STATS` | When present, write collection, allocation, and pause-time counters to stderr at exit. |
 | `VACA_GC_STRESS` | When present, collect before every allocation and growth. Useful for exercising roots in small programs. |
+
+The stats output reports `pause_ms`, the wall-clock time spent inside the
+collector, and `max_pause_ms`, the longest single collection pause. These are
+wall-clock durations, not CPU time or mutator time.
+
+The shipped [`runtime/vaca_gc.h`](../runtime/vaca_gc.h) header declares the
+native `vaca_gc_pin` and `vaca_gc_unpin` entry points for C code that retains
+managed addresses after a call; see [C FFI](c-ffi.md#precise-gc) for the rules.
 
 `vacac` automatically compiles and links the bundled C runtime for executables
 and `--run`. When relinking a retained `.o` yourself, include the matching
@@ -86,6 +94,9 @@ and `--run`. When relinking a retained `.o` yourself, include the matching
 `cc -std=c11 -O2 app.o runtime/gc.c -lm -o app`. Emitted LLVM IR declares the
 same runtime ABI and needs the same support when linked. See [C FFI](c-ffi.md#precise-gc)
 for rules about managed addresses held by native code.
+
+CI runs the full test suite, examples, and adversarial corpus with
+`--gc=precise` and `VACA_GC_STRESS=1`.
 
 ## Emitting LLVM IR
 

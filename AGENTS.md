@@ -31,8 +31,9 @@ comment. Everything else must stay warning free; add a new `allow` only with a
 comment explaining why the lint is wrong for this codebase. GitHub Actions
 (`.github/workflows/ci.yml`) checks `cargo fmt --all -- --check`, runs
 `cargo clippy --all-targets --locked -- -D warnings`, runs tests, builds the
-release compiler, checks and runs all examples, and runs `tests/fuzz/run.py`
-with both the default settings and `-O3`.
+release compiler, checks and runs all examples, runs `tests/fuzz/run.py`
+with both the default settings and `-O3`, and runs a precise-GC stress matrix
+with `VACA_GC_STRESS=1`.
 
 ## Architecture
 
@@ -47,7 +48,7 @@ Pipeline stages, all entered through `src/main.rs`:
 7. **modules/generics/** - specializes functions, structs, and enums; inference, validation, trait bounds, and static trait dispatch (512 instance limit)
 8. **sema.rs** - type checker: scopes, signatures, immutability, place-based borrows, named lifetimes, return paths and unreachable code; split across `sema/` (declarations, expressions, matching, places, statements, types)
 9. **aggregate_validation.rs** - rejects recursive by-value struct/enum/array layouts; called from sema
-10. **codegen.rs** - Inkwell/LLVM 23 backend; builds and verifies the module, applies the selected `default<O1>`/`default<O2>`/`default<O3>` pass pipeline and matching target-machine optimization level, emits an object file, then links with external `cc`; split across `codegen/`
+10. **codegen.rs** - Inkwell/LLVM 23 backend; builds and verifies the module, applies the selected `default<O1>`/`default<O2>`/`default<O3>` pass pipeline and matching target-machine optimization level, emits an object file, then links with external `cc`; split across `codegen/`, with `codegen/gc.rs` emitting typed scanners, root frames, and collector calls for `--gc=precise`
 11. **diagnostic.rs** - structured diagnostics with human-readable and JSON rendering
 
 Trait calls and bounds are fully resolved to ordinary direct calls during module
@@ -56,13 +57,21 @@ vtables. Checkers exist in **both sema.rs and codegen.rs** for immutability,
 place assignment, and overlapping mutable arguments. If you add a rule, update
 both layers.
 
+`runtime/gc.c` implements the opt-in precise collector. It is embedded with
+`include_bytes!` and compiled into `--gc=precise` executables and `--run` builds;
+`--check` and `--emit-llvm` only declare its ABI. The collector is a non-moving
+mark/sweep heap: allocations keep fixed addresses, and only allocation and
+vector growth trigger collection. `src/codegen/gc.rs` generates the typed
+scanners and root metadata that the C runtime walks, and `runtime/vaca_gc.h`
+exposes the native `vaca_gc_pin`/`vaca_gc_unpin` hooks.
+
 ## Compiler usage
 
 ```
-vacac <source.vca> [-o <executable>] [--emit-obj <object.o>] [-O0|-O1|-O2|-O3]
-vacac <source.vca> --run [-O0|-O1|-O2|-O3]
-vacac <source.vca> --check
-vacac <source.vca> --emit-llvm <module.ll> [-O0|-O1|-O2|-O3]
+vacac <source.vca> [-o <executable>] [--emit-obj <object.o>] [--gc=precise|off] [-O0|-O1|-O2|-O3]
+vacac <source.vca> --run [--gc=precise|off] [-O0|-O1|-O2|-O3]
+vacac <source.vca> --check [--gc=precise|off]
+vacac <source.vca> --emit-llvm <module.ll> [--gc=precise|off] [-O0|-O1|-O2|-O3]
 ```
 
 Options may appear before or after the source path; `--` ends option parsing.
@@ -75,6 +84,12 @@ LLVM's default machine-code optimization level; `-O0` also disables machine-code
 optimization. `-O1`/`-O2`/`-O3` run `default<O1>`/`default<O2>`/`default<O3>` and
 use the matching machine level; `--emit-llvm` writes the module after those IR
 passes.
+
+`--gc=precise` selects the opt-in precise tracing collector, a non-moving
+mark/sweep heap. `--gc=off` is the default legacy allocation behavior. Executable
+and `--run` builds compile and link the embedded `runtime/gc.c`; `--check` and
+`--emit-llvm` declare the same runtime ABI without linking it. The mode may be
+specified only once.
 
 The default executable is `a.out`. The object file is derived from the
 executable path unless `--emit-obj` is given (`-o bar` writes `bar.o`).
@@ -110,12 +125,17 @@ Integration tests are rooted at `tests/compiler.rs` and grouped by feature in
 `tests/compiler/` (`cli`, `runtime`, `language` with `control_flow`,
 `diagnostics`, and `semantics`/`values` submodules, `strings`, `arrays`,
 `vectors`, `structs`, `enums`, `tuples`, `generics`, `traits`, `function_values`,
-`globals`, `pointers`, `references`, `results`, `ffi`, `floats`, `bitwise`,
+`gc`, `globals`, `pointers`, `references`, `results`, `ffi`, `floats`, `bitwise`,
 `equality`, `matching_loops`, `optimization`, and `modules`). Shared helpers are in
 `tests/compiler/common/mod.rs`. Each test invokes the already-built binary via
 `env!("CARGO_BIN_EXE_vacac")`, writes a temporary `.vca` under
 `std::env::temp_dir()`, compiles, runs, asserts stdout/status, and removes the
 directory. Unit tests also live beside sema and CLI code.
+
+`tests/compiler/gc.rs` covers precise-mode roots under `VACA_GC_STRESS=1` at
+`-O0` and `-O3`, shutdown through `std::process::exit`, native pin/unpin through
+`runtime/vaca_gc.h`, and reservation of the whole `vaca_gc_*` runtime-symbol
+prefix.
 
 `scripts/test-examples.sh` checks and runs every top-level `examples/*.vca` and
 nested `main.vca` entry point (module implementation files are not independent
@@ -138,7 +158,7 @@ and exit statuses and fails on a compiler panic or unexpected success. Its
 - `print_i64`, `print`, `println`, `vec_push` return unit; their results cannot be bound or used as values. `unit` is not a parameter, struct field, vector element, or enum payload type.
 - Empty array literals need an explicit array type. Array and vector indexes are `i64`; negative or out-of-range indexes exit with status 1.
 - Structs and enums support by-value fields containing arrays, tuples, enums, and other structs. Recursive by-value layouts are rejected; vectors and pointers break the cycle because they are indirect.
-- Reserved names: `print_i64`, `print_f32`, `print_f64`, `print`, `println`, `read_i64`, `len`, `vec_new`, `vec_push`, `printf`, `strcmp`, `vaca_main`, `getchar`, `exit`, `strlen`, `malloc`, `realloc`, `memcpy`, `vaca_alloc`, `vaca_str_concat`, `vaca_vec_new`, `vaca_vec_push`, and the compiler-owned `__std_*` intrinsics. `Self` cannot name a user type, the top-level `std` namespace is reserved for the embedded library, and extern C symbols may not collide with these or `main`.
+- Reserved names: `print_i64`, `print_f32`, `print_f64`, `print`, `println`, `read_i64`, `len`, `vec_new`, `vec_push`, `printf`, `strcmp`, `vaca_main`, `getchar`, `exit`, `strlen`, `malloc`, `realloc`, `memcpy`, `vaca_alloc`, `vaca_str_concat`, `vaca_vec_new`, `vaca_vec_push`, every name with the `vaca_gc_` prefix, and the compiler-owned `__std_*` intrinsics. The whole `vaca_gc_` prefix is reserved by sema and generic specialization even in `--gc=off` builds. `Self` cannot name a user type, the top-level `std` namespace is reserved for the embedded library, and extern C symbols may not collide with these or `main`.
 - The prelude defines `Option<T>` and `Result<T, E>` in `std::prelude`; ordinary user declarations can shadow their short names. `std` sources live under `stdlib/std/` and are embedded with `include_str!`; unreachable std functions and impls are pruned before sema, and only used std runtime helpers are emitted.
 - Shift and bitwise operators require `i64` operands; arithmetic and comparisons are type-matched with no float/int mixing. `&&` and `||` short-circuit. Float `match` patterns use IEEE equality, treat signed zeros as equal for duplicate checks, never match NaN, and require a wildcard arm.
 - `match` arms are ordered and only the first matching arm runs. Scalar, tuple, array, struct, and enum patterns nest to any supported depth, and an aggregate scrutinee may use several arms. Exhaustiveness and unreachability are computed from the whole pattern matrix, so covering each field independently is not enough; booleans and enums need every constructor, while integer and float positions still need a catch-all. `let`/`const` patterns remain irrefutable and reject variants and literals.

@@ -6,6 +6,26 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- An opt-in precise tracing collector selected with `--gc=precise` (the default
+  remains `--gc=off`), implemented as a non-moving mark/sweep heap for managed
+  vectors, strings, closure environments, and values nested in aggregates.
+- Backend-generated typed scanners and per-function root frames cover locals,
+  temporaries, globals, structs, tuples, fixed arrays, active enum payloads,
+  vector elements, and closure captures; allocation and vector growth can
+  reclaim unreachable cycles.
+- `VACA_GC_THRESHOLD` sets the positive minimum allocation budget in bytes
+  (default 262,144), `VACA_GC_STRESS` collects before every allocation and
+  growth, and `VACA_GC_STATS` reports collection, allocation, and pause-time
+  counters to stderr at exit.
+- Native C code can retain managed addresses across calls with
+  `vaca_gc_pin`/`vaca_gc_unpin` through the shipped `runtime/vaca_gc.h`.
+- GC regression tests cover precise roots under stress at `-O0` and `-O3`,
+  process-exit heap draining, and reserved runtime symbols.
+
 ## [0.9.0] - 2026-11-29
 
 Rich diagnostics with hints, notes, and fix-its complete the corresponding TODO

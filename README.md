@@ -53,6 +53,14 @@ Select emitted-code optimization with `-O0`, `-O1`, `-O2`, or `-O3`:
 target/release/vacac examples/factorial.vca -O2 -o factorial
 ```
 
+Opt into the non-moving mark/sweep garbage collector with `--gc=precise` (the default is `--gc=off`):
+
+```sh
+target/release/vacac examples/factorial.vca --gc=precise -O3 -o factorial
+```
+
+See [Precise garbage collection](docs/usage.md#precise-garbage-collection) for thresholds, stress testing, stats, and native pinning.
+
 ## Documentation
 
 Start at the [documentation index](docs/README.md).
