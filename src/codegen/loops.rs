@@ -12,13 +12,14 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(body_bb)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(body_bb);
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: body_bb,
             break_target: end_bb,
             value_loop: true,
             result_type: None,
             incoming: Vec::new(),
-            root_depth: self.root_depth(),
+            root_depth: loop_roots,
         });
         let body_result = self.emit_block(body, false);
         let target = self.loop_targets.pop().expect("loop target exists");
@@ -30,6 +31,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|block| block.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(body_bb)
                 .map_err(|error| error.to_string())?;
@@ -79,13 +81,14 @@ impl<'ctx> Codegen<'ctx> {
             .build_conditional_branch(cond_value, body_bb, end_bb)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(body_bb);
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: cond_bb,
             break_target: end_bb,
             value_loop: false,
             result_type: None,
             incoming: Vec::new(),
-            root_depth: self.root_depth(),
+            root_depth: loop_roots,
         });
         let body_result = self.emit_block(body, false);
         self.loop_targets.pop();
@@ -97,6 +100,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|b| b.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(cond_bb)
                 .map_err(|e| e.to_string())?;
@@ -177,13 +181,14 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(body_bb);
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step_bb,
             break_target: end_bb,
             value_loop: false,
             result_type: None,
             incoming: Vec::new(),
-            root_depth: self.root_depth(),
+            root_depth: loop_roots,
         });
         let body_result = self.emit_block(body, false);
         self.loop_targets.pop();
@@ -195,6 +200,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|block| block.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(step_bb)
                 .map_err(|e| e.to_string())?;
@@ -338,13 +344,14 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_store(value_slot, element_value)
             .map_err(|e| e.to_string())?;
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step_bb,
             break_target: end_bb,
             value_loop: false,
             result_type: None,
             incoming: Vec::new(),
-            root_depth: self.root_depth(),
+            root_depth: loop_roots,
         });
         let body_result = self.emit_block(body, false);
         self.loop_targets.pop();
@@ -356,6 +363,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|block| block.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(step_bb)
                 .map_err(|e| e.to_string())?;
@@ -531,13 +539,14 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_store(value_slot, value)
             .map_err(|error| error.to_string())?;
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step,
             break_target: end,
             value_loop: false,
             result_type: None,
             incoming: Vec::new(),
-            root_depth: self.root_depth(),
+            root_depth: loop_roots,
         });
         let result = self.emit_block(body, false);
         self.loop_targets.pop();
@@ -549,6 +558,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|block| block.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(step)
                 .map_err(|error| error.to_string())?;

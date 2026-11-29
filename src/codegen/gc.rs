@@ -94,16 +94,35 @@ impl<'ctx> Codegen<'ctx> {
             .get_insert_block()
             .is_some_and(|bb| bb.get_terminator().is_none())
         {
-            self.clear_roots(depth)?;
+            for &(slot, ty, _) in &self.gc_frame.locals[depth.locals..] {
+                self.builder
+                    .build_store(slot, ty.const_zero())
+                    .map_err(|e| e.to_string())?;
+            }
         }
+        // Temporaries are deliberately not released here. A block's tail value
+        // may still be in a temporary root slot until the enclosing expression
+        // re-roots it; clearing at block exit would leave a window where a
+        // managed value is only in an SSA register. Statement boundaries clear
+        // temporaries explicitly, and loops clear at their back-edge.
         self.gc_frame.locals.truncate(depth.locals);
-        self.gc_frame.temps.truncate(depth.temps);
         Ok(())
     }
 
-    pub(super) fn end_temporaries(&mut self, mut depth: RootDepth) -> Result<(), Diagnostic> {
-        depth.locals = self.gc_frame.locals.len();
-        self.end_root_scope(depth)
+    pub(super) fn end_temporaries(&mut self, depth: RootDepth) -> Result<(), Diagnostic> {
+        if self
+            .builder
+            .get_insert_block()
+            .is_some_and(|bb| bb.get_terminator().is_none())
+        {
+            for &(slot, ty, _) in &self.gc_frame.temps[depth.temps..] {
+                self.builder
+                    .build_store(slot, ty.const_zero())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        self.gc_frame.temps.truncate(depth.temps);
+        Ok(())
     }
 
     pub(super) fn root_slot(
