@@ -225,10 +225,12 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    fn new_scanner(&self, label: &str) -> FunctionValue<'ctx> {
+    fn new_scanner(&mut self, kind: &str) -> FunctionValue<'ctx> {
+        let label = format!("vaca.gc.{kind}.{}", self.next_gc_scanner_id);
+        self.next_gc_scanner_id += 1;
         let ptr = self.context.ptr_type(AddressSpace::default());
         self.module.add_function(
-            label,
+            &label,
             self.context.void_type().fn_type(&[ptr.into()], false),
             Some(Linkage::Internal),
         )
@@ -277,7 +279,6 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     fn build_scanner(&mut self, ty: ValueType) -> Result<Option<FunctionValue<'ctx>>, Diagnostic> {
-        let label = format!("vaca.gc.scan.{}", self.gc_scanners.len());
         let ptr = self.context.ptr_type(AddressSpace::default());
         let builder = self.context.create_builder();
         let scan = match ty {
@@ -285,7 +286,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Str
             | ValueType::RawPointer(_)
             | ValueType::Function(_) => {
-                let scan = self.new_scanner(&label);
+                let scan = self.new_scanner("scan");
                 builder.position_at_end(self.context.append_basic_block(scan, "entry"));
                 let mut slot = scan.get_nth_param(0).unwrap().into_pointer_value();
                 if matches!(ty, ValueType::Function(_)) {
@@ -326,7 +327,7 @@ impl<'ctx> Codegen<'ctx> {
                 if fields.is_empty() {
                     return Ok(None);
                 }
-                let scan = self.new_scanner(&label);
+                let scan = self.new_scanner("scan");
                 builder.position_at_end(self.context.append_basic_block(scan, "entry"));
                 Self::scan_fields(
                     &builder,
@@ -344,7 +345,7 @@ impl<'ctx> Codegen<'ctx> {
                 let Some(element) = self.gc_scanner(shape.element.into())? else {
                     return Ok(None);
                 };
-                let scan = self.new_scanner(&label);
+                let scan = self.new_scanner("scan");
                 let entry = self.context.append_basic_block(scan, "entry");
                 let body = self.context.append_basic_block(scan, "element");
                 let end = self.context.append_basic_block(scan, "end");
@@ -403,7 +404,7 @@ impl<'ctx> Codegen<'ctx> {
                 if variants.is_empty() {
                     return Ok(None);
                 }
-                let scan = self.new_scanner(&label);
+                let scan = self.new_scanner("scan");
                 let slot = scan.get_nth_param(0).unwrap().into_pointer_value();
                 let entry = self.context.append_basic_block(scan, "entry");
                 let end = self.context.append_basic_block(scan, "end");
@@ -458,7 +459,7 @@ impl<'ctx> Codegen<'ctx> {
         if fields.is_empty() {
             return Ok(None);
         }
-        let scan = self.new_scanner("vaca.gc.captures");
+        let scan = self.new_scanner("captures");
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(scan, "entry"));
         Self::scan_fields(
@@ -484,7 +485,7 @@ impl<'ctx> Codegen<'ctx> {
         if slots.is_empty() {
             return Ok(None);
         }
-        let scan = self.new_scanner("vaca.gc.globals");
+        let scan = self.new_scanner("globals");
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(scan, "entry"));
         for (slot, scanner) in slots {
