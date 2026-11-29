@@ -2,6 +2,7 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_use(&mut self, is_public: bool) -> Result<Vec<UseDecl>, Diagnostic> {
+        let diagnostics_before = self.diagnostics.len();
         let start = self.consume(&TokenKind::Use, "`use`")?;
         if is_public {
             return Err(Diagnostic::at(
@@ -58,7 +59,14 @@ impl Parser {
                 module: self.module.clone(),
             });
         }
-        self.consume(&TokenKind::Semicolon, "`;` after import")?;
+        if !self.take(&TokenKind::Semicolon) {
+            let error = unexpected(self.peek(), "`;` after import");
+            return Err(if self.diagnostics.len() == diagnostics_before {
+                missing_semicolon(error, self.previous(), "import")
+            } else {
+                error
+            });
+        }
         Ok(imports)
     }
 
@@ -91,6 +99,7 @@ impl Parser {
         is_public: bool,
         mutable: bool,
     ) -> Result<GlobalDecl, Diagnostic> {
+        let diagnostics_before = self.diagnostics.len();
         let start = self.advance().clone();
         let name = self.take_ident("global name")?;
         let ty = if self.take(&TokenKind::Colon) {
@@ -100,7 +109,14 @@ impl Parser {
         };
         self.consume(&TokenKind::Equal, "`=` in global initializer")?;
         let value = self.parse_expression(0)?;
-        self.consume(&TokenKind::Semicolon, "`;` after global initializer")?;
+        if !self.take(&TokenKind::Semicolon) {
+            let error = unexpected(self.peek(), "`;` after global initializer");
+            return Err(if self.diagnostics.len() == diagnostics_before {
+                missing_semicolon(error, self.previous(), "global initializer")
+            } else {
+                error
+            });
+        }
         Ok(GlobalDecl {
             name,
             ty,

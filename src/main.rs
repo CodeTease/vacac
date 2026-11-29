@@ -6,6 +6,7 @@ mod lexer;
 mod modules;
 mod parser;
 mod sema;
+mod suggest;
 
 use diagnostic::{Diagnostic, DiagnosticSet};
 use std::ffi::OsString;
@@ -383,11 +384,12 @@ fn reject_output_collisions(
         OutputMode::Run | OutputMode::Check => {}
     }
     for (kind, output) in &outputs {
-        for source in &program.source_files {
-            if same_file(output, Path::new(source)) {
+        for source in &program.sources {
+            if same_file(output, Path::new(&source.path)) {
                 return Err(Diagnostic::new(format!(
-                    "{kind} output path `{}` would overwrite the source file `{source}`",
-                    output.display()
+                    "{kind} output path `{}` would overwrite the source file `{}`",
+                    output.display(),
+                    source.path
                 )));
             }
         }
@@ -443,12 +445,8 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
     reject_output_collisions(&program, &mode, &link_objects)?;
     let file = source_path.display().to_string();
     sema::check(&mut program).map_err(|e| {
-        if let Some(source_id) = e.source_id {
-            e.with_source_id(
-                source_id,
-                program.source_files[source_id].clone(),
-                &program.source_texts[source_id],
-            )
+        if e.source_id.is_some() || e.span.and_then(|span| span.file).is_some() {
+            e.with_sources(&program.sources)
         } else {
             e.with_file(file.clone())
         }
@@ -577,18 +575,20 @@ fn backend_diagnostic(
     context: &str,
     mut error: Diagnostic,
 ) -> Diagnostic {
-    if let Some(source_id) = error
-        .span
-        .and_then(|span| span.file)
-        .filter(|source_id| *source_id < program.source_files.len())
-    {
-        error = error.with_source_id(
-            source_id,
-            program.source_files[source_id].clone(),
-            &program.source_texts[source_id],
-        );
-    } else if error.span.is_some() && !program.source_files.is_empty() {
-        error = error.with_source_id(0, program.source_files[0].clone(), &program.source_texts[0]);
+    let known_source = error
+        .source_id
+        .or_else(|| error.span.and_then(|span| span.file))
+        .is_some_and(|source_id| source_id < program.sources.len());
+    if known_source {
+        error = error.with_sources(&program.sources);
+    } else if error.span.is_some() && !program.sources.is_empty() {
+        error.source_id = Some(0);
+        if let Some(span) = error.span.as_mut()
+            && span.file.is_none()
+        {
+            span.file = Some(0);
+        }
+        error = error.with_sources(&program.sources);
     } else if error.span.is_none() {
         error.file = Some(root_path.display().to_string());
         error.message = format!("{context}: {}", error.message);
@@ -643,10 +643,15 @@ mod tests {
             impls: Vec::new(),
             modules: Vec::new(),
             uses: Vec::new(),
-            source_files: vec!["root.vca".into(), "nested/child.vca".into()],
-            source_texts: vec![
-                "fn main() -> i64 { 0 }\n".into(),
-                "pub fn value() { missing }\n".into(),
+            sources: vec![
+                crate::diagnostic::SourceFile::disk(
+                    Path::new("root.vca"),
+                    "fn main() -> i64 { 0 }\n",
+                ),
+                crate::diagnostic::SourceFile::disk(
+                    Path::new("nested/child.vca"),
+                    "pub fn value() { missing }\n",
+                ),
             ],
             functions_are_qualified: true,
             lambda_captures: std::collections::HashMap::new(),

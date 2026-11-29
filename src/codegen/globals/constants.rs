@@ -45,7 +45,7 @@ impl<'ctx> Codegen<'ctx> {
                 if error.span.is_some() {
                     Err(error)
                 } else {
-                    Err(Diagnostic::at(declaration.span.into(), error.message))
+                    Err(error.with_span(declaration.span.into()))
                 }
             }
         }

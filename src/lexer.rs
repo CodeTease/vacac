@@ -515,7 +515,11 @@ pub fn lex_named(input: &str, source_id: Option<usize>) -> Result<Vec<Token>, Di
                                         "unknown escape sequence `\\{}`",
                                         escape.escape_debug()
                                     ),
-                                ));
+                                )
+                                .with_note(
+                                    "supported string escapes are `\\n`, `\\t`, `\\r`, `\\\\`, and `\\\"`",
+                                )
+                                .with_help("write a literal backslash as `\\\\`"));
                             }
                         };
                         value.push(escaped);

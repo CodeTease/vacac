@@ -399,7 +399,7 @@ impl Checker {
                 .find(|function| function.module.is_empty())
                 .map(|function| at(function.span, message))
                 .or_else(|| {
-                    (!program.source_files.is_empty()).then(|| {
+                    (!program.sources.is_empty()).then(|| {
                         Diagnostic::at(
                             crate::diagnostic::SourceSpan {
                                 line: 1,

@@ -57,6 +57,35 @@ fn main() -> i64 {
 }
 
 #[test]
+fn conflicting_impl_diagnostics_name_the_earlier_implementation() {
+    let (directory, compile) = compile_source(
+        concat!(
+            "trait Show { fn show(value: Self) -> str; }\n",
+            "struct Wrapper<T> { value: T }\n",
+            "impl Show for Wrapper<i64> { fn show(value: Self) -> str { \"one\" } }\n",
+            "impl<T> Show for Wrapper<T> { fn show(value: Self) -> str { \"any\" } }\n",
+            "fn main() -> i64 { 0 }\n",
+        ),
+        "conflicting-impl-note",
+    );
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success());
+    assert!(
+        stderr.contains("conflicting implementations of trait `Show`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("note: conflicting implementation declared here"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(" 3 | impl Show for Wrapper<i64>"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
 fn generic_functions_dispatch_on_declared_bounds() {
     let result = compile_and_run(
         r#"

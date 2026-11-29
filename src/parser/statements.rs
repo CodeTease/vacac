@@ -19,6 +19,7 @@ impl Parser {
             let statement_start = self.current;
             let parsed = (|| {
                 let statement = if self.at(&TokenKind::Let) || self.at(&TokenKind::Const) {
+                    let diagnostics_before = self.diagnostics.len();
                     let immutable = self.at(&TokenKind::Const);
                     let start = self.advance().clone();
                     let pattern = self.parse_pattern()?;
@@ -29,7 +30,14 @@ impl Parser {
                     };
                     self.consume(&TokenKind::Equal, "`=`")?;
                     let value = self.parse_expression(0)?;
-                    self.consume(&TokenKind::Semicolon, "`;`")?;
+                    if !self.take(&TokenKind::Semicolon) {
+                        let error = unexpected(self.peek(), "`;`");
+                        return Err(if self.diagnostics.len() == diagnostics_before {
+                            missing_semicolon(error, self.previous(), "binding")
+                        } else {
+                            error
+                        });
+                    }
                     Stmt::Let {
                         pattern,
                         ty,

@@ -258,10 +258,34 @@ impl Checker {
                         .iter()
                         .find(|field| field.name == *field_name)
                         .ok_or_else(|| {
-                            at(
+                            let mut error = at(
                                 *field_span,
                                 format!("struct `{name}` has no field `{field_name}`"),
-                            )
+                            );
+                            let candidates = declaration
+                                .fields
+                                .iter()
+                                .filter(|candidate| {
+                                    candidate.name != *field_name
+                                        && !fields
+                                            .iter()
+                                            .any(|(supplied, _, _)| supplied == &candidate.name)
+                                })
+                                .map(|candidate| candidate.name.as_str());
+                            if let Some(suggested) =
+                                crate::suggest::closest_match(field_name, candidates)
+                            {
+                                error = error.with_fix(
+                                    format!("replace `{field_name}` with `{suggested}`"),
+                                    crate::diagnostic::Applicability::MaybeIncorrect,
+                                    crate::diagnostic::TextEdit::new(
+                                        (*field_span).into(),
+                                        field_name.clone(),
+                                        suggested,
+                                    ),
+                                );
+                            }
+                            error
                         })?;
                     let expected = self.resolve_type(&field.ty, field.span)?;
                     let actual = self.check_expr_expected(value, expected)?;

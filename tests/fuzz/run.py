@@ -116,6 +116,74 @@ def malformed_match_json_case(compiler):
     return False
 
 
+def apply_edit(source, edit):
+    lines = source.splitlines(keepends=True)
+    characters = list(lines[edit["line"] - 1])
+    start = edit["column"] - 1
+    end = edit["end_column"] - 1
+    assert "".join(characters[start:end]) == edit["expected"], edit
+    characters[start:end] = list(edit["replacement"])
+    lines[edit["line"] - 1] = "".join(characters)
+    return "".join(lines)
+
+
+def fixit_case(compiler, label, source, expected_applicability):
+    with tempfile.TemporaryDirectory(prefix="vacac-fuzz-fixit-") as temporary:
+        path = Path(temporary) / "main.vca"
+        path.write_text(source, encoding="utf-8")
+        result = run([compiler, path, "--check", "--json"])
+        try:
+            diagnostics = [json.loads(line) for line in result.stderr.splitlines()]
+        except json.JSONDecodeError:
+            diagnostics = []
+        edits = [
+            (suggestion["applicability"], suggestion["edit"])
+            for diagnostic in diagnostics
+            for suggestion in diagnostic.get("suggestions", [])
+            if "edit" in suggestion
+        ]
+        ok = (
+            result.returncode == 1
+            and len(diagnostics) == 1
+            and len(edits) == 1
+            and edits[0][0] == expected_applicability
+            and path.read_text(encoding="utf-8") == source
+        )
+        if ok:
+            fixed = apply_edit(source, edits[0][1])
+            assert fixed != source
+            fixed_path = Path(temporary) / "fixed.vca"
+            fixed_path.write_text(fixed, encoding="utf-8")
+            repaired = run([compiler, fixed_path, "--check", "--quiet"])
+            ok = repaired.returncode == 0
+        if ok:
+            print(f"[PASS] {label}")
+            return True
+        print(f"[FAIL] {label}: exit {result.returncode}, {len(diagnostics)} diagnostic(s)")
+        if result.stdout:
+            print(f"  stdout: {result.stdout!r}")
+        if result.stderr:
+            print(f"  stderr: {result.stderr}")
+        return False
+
+
+def rich_diagnostic_fixit_cases(compiler):
+    return [
+        fixit_case(
+            compiler,
+            "machine-applicable semicolon insertion round-trips",
+            "fn main() -> i64 {\n    let value = 1\n    return value;\n}\n",
+            "machine_applicable",
+        ),
+        fixit_case(
+            compiler,
+            "maybe-incorrect reference binding replacement round-trips",
+            "fn main() -> i64 {\n    let value = 1;\n    let reference = &value;\n    0\n}\n",
+            "maybe_incorrect",
+        ),
+    ]
+
+
 def make_deep_modules(temporary_directory):
     depth = 48
     project = Path(temporary_directory) / "deep_modules"
@@ -292,6 +360,8 @@ def main():
     ))
     record(parser_json_case(compiler))
     record(malformed_match_json_case(compiler))
+    for ok in rich_diagnostic_fixit_cases(compiler):
+        record(ok)
     record(check_result(
         "deeply nested enum payload patterns dispatch and terminate",
         run([compiler, CORPUS / "nested_match_deep.vca", "--run"]),

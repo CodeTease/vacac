@@ -15,7 +15,7 @@ impl<'ctx> Codegen<'ctx> {
             if error.span.is_some() {
                 error
             } else if let Some(declaration) = program.globals.first() {
-                Diagnostic::at(declaration.span.into(), error.message)
+                error.with_span(declaration.span.into())
             } else {
                 error
             }
@@ -56,7 +56,7 @@ impl<'ctx> Codegen<'ctx> {
                 if error.span.is_some() {
                     error
                 } else {
-                    Diagnostic::at(function.span.into(), error.message)
+                    error.with_span(function.span.into())
                 }
             })?;
         }
@@ -1063,8 +1063,8 @@ impl<'ctx> Codegen<'ctx> {
                         function.link_name,
                         previous
                             .file
-                            .and_then(|source_id| program.source_files.get(source_id))
-                            .map(String::as_str)
+                            .and_then(|source_id| program.sources.get(source_id))
+                            .map(|source| source.path.as_str())
                             .unwrap_or("unknown source"),
                         previous.line,
                         previous.column
@@ -1131,7 +1131,7 @@ impl<'ctx> Codegen<'ctx> {
                 .find(|function| function.module.is_empty())
                 .map(|function| Diagnostic::at(function.span.into(), message))
                 .unwrap_or_else(|| {
-                    if program.source_files.is_empty() {
+                    if program.sources.is_empty() {
                         Diagnostic::new(message)
                     } else {
                         Diagnostic::at(

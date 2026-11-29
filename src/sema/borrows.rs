@@ -156,7 +156,7 @@ impl Checker {
             let mut place = place.clone();
             place.projections.extend_from_slice(projections);
             if let Some(error) = self.reference_access_conflict(&place, source.loans(), mode) {
-                return Err(at(span, error.message));
+                return Err(error.with_span(span.into()));
             }
         }
         Ok(())
