@@ -35,7 +35,25 @@
 * [x] Recoverable error handling with the built-in generic `Result<T, E>` prelude enum and postfix `?` propagation; runtime faults still terminate the process.
 * [ ] Async/await and concurrency (threads / multithreading).
 
-## Compiler
+# Standard Library
+
+* [ ] Numeric conversion and float formatting intrinsics: `to_f64`/`to_f32` from `i64`, truncating `to_i64`, `to_i64_lossy`, and `str` formatting for `f64`, `f32`, `bool`, and an `i64` radix. There is currently no way to convert between integer and floating types or print a computed float, because `as` casts do not exist.
+* [ ] `Option`/`Result` helpers: `option_is_some`, `option_unwrap_or`, `option_map`, `option_ok_or`, `result_is_ok`, `result_unwrap_or`. Every call site currently hand-writes a `match`.
+* [ ] `std::str` text helpers: `trim`, `trim_start`, `trim_end`, `strip_prefix`, `strip_suffix`, `split`, `split_whitespace`, `join`, `replace`, `rfind`, `find_all`, `repeat`, `to_ascii_upper`, `to_ascii_lower`, `reverse`, `char_count`, `parse_bool`, `is_empty`, `to_string_bool`.
+* [ ] `std::vec` helpers: `vec_contains<T: Eq>`, `vec_index_of<T: Eq>`, `vec_reverse`, `vec_extend`, `vec_clone`, `vec_first`, `vec_last`, `vec_is_empty`, `vec_fill`, `vec_binary_search<T: Ord>`, and a public `vec_swap` (currently a private helper).
+* [ ] `std::math` integer helpers and constants: `gcd`, `lcm`, `clamp`, `sign`, `is_even`, `div_euclid`, `rem_euclid`, `pow_i64`, plus `I64_MIN`, `I64_MAX`, `PI`, and `E`.
+* [ ] `std::math` float intrinsics: `exp`, `ln`, `log2`, `log10`, `sin`, `cos`, `tan`, `atan2`, `hypot`, `copysign`. Each is a four-place intrinsic table addition (`ast.rs`, `sema/declarations.rs`, `codegen/declarations.rs`, `codegen/runtime/stdlib.rs`); confirm `libm` symbols link through the current `cc` invocation.
+* [ ] `HashMap` traversal and maintenance: `hash_map_keys`, `hash_map_values`, `hash_map_entries`, `hash_map_clear`, `hash_map_is_empty`. The map is currently write-only for users because `slots` is private and nothing exposes iteration.
+* [ ] `HashSet` and a stack/queue type. `HashSet` must not alias `HashMap<K, unit>`, since `unit` is illegal as an enum payload and vector element; back it with `HashMap<K, bool>` or a dedicated bucket type.
+* [ ] `std::fs` beyond read/write: `exists`, `remove_file`, `rename`, `append_string`, `read_dir`, `create_dir`, `remove_dir`, all needing new intrinsics.
+* [ ] `std::env` and `std::io` gaps: `env::var(name) -> Option<str>`, `env::current_dir`, `io::write_err`, `io::flush`, `io::read_to_string`.
+* [ ] `std::time` and `std::random`: monotonic millisecond clock, `sleep_millis`, `next_i64`, `range`.
+* [ ] Test and debugging helpers: `assert`, `assert_eq`, `panic(message)` implemented as print plus `process::exit(1)` until stderr is available.
+* [ ] Trait coverage consistency: add `Ord for bool` and `Hash` impls for `Option<T>` and `Vec<T>` so composite keys work; document or implement float ordering separately, since `Eq`/`Ord` for `f64`/`f32` conflict with NaN and `vec_sort_by` remains the supported path.
+* [ ] Remaining consistency warts: `Bucket` is `pub` in `collections.vca` but is an internal detail; `IoError::Closed` is never produced by any API; `ArgsError` has a single variant; `hash_map_new` still requires turbofish; `math::min`/`max` look generic but are `i64`-only, so a `cmp::min_of<T: Ord>` would fill that role.
+* [ ] Document every addition in `docs/stdlib.md` and cover it in `tests/compiler/stdlib.rs`; pruning keeps unused additions free at runtime, so breadth costs only parse time and embedded source size.
+
+# Compiler
 
 * [ ] Cross-platform support (macOS, Windows).
 * [x] User-selectable emitted-code optimization levels, with an LLVM module-pass pipeline and matching target-machine settings for executable, `--run`, and `--emit-llvm` modes.
