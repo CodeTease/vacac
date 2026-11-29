@@ -878,12 +878,12 @@ fn instantiate_markers(ty: &Type, inferred: &Substitution) -> Option<Type> {
     })
 }
 
-fn map_self_marker(mut error: Diagnostic) -> Diagnostic {
-    error.message = error
+fn map_self_marker(error: Diagnostic) -> Diagnostic {
+    let message = error
         .message
         .replace("generic type parameter `#Self`", "trait `Self`")
         .replace("#Self", "Self");
-    error
+    error.with_message(message)
 }
 
 fn contains_unresolved_type(ty: &Type) -> bool {

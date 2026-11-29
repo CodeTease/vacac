@@ -1,4 +1,4 @@
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Applicability, Diagnostic, SourceSpan, TextEdit};
 use crate::lexer::{Token, TokenKind, unexpected};
 use std::collections::{HashMap, HashSet};
 
@@ -166,8 +166,7 @@ impl Parser {
                 impls,
                 modules,
                 uses,
-                source_files: Vec::new(),
-                source_texts: Vec::new(),
+                sources: Vec::new(),
                 functions_are_qualified: false,
                 lambda_captures: HashMap::new(),
             },
@@ -486,6 +485,24 @@ fn collect_import_names(tokens: &[Token]) -> HashSet<String> {
         }
     }
     names
+}
+
+/// Attach a semicolon insertion at the end of the last complete token.
+///
+/// The fix is only offered when parsing this declaration produced no earlier
+/// recovery diagnostics, so an insertion never papers over a malformed value.
+fn missing_semicolon(error: Diagnostic, after: &Token, context: &str) -> Diagnostic {
+    let span = SourceSpan {
+        line: after.line,
+        column: after.end_column,
+        end_column: after.end_column,
+        file: after.file,
+    };
+    error.with_fix(
+        format!("insert `;` after this {context}"),
+        Applicability::MachineApplicable,
+        TextEdit::insertion(span, ";"),
+    )
 }
 
 fn is_statement_boundary(kind: &TokenKind) -> bool {

@@ -116,8 +116,7 @@ pub struct Program {
     pub impls: Vec<ImplDecl>,
     pub modules: Vec<ModuleDecl>,
     pub uses: Vec<UseDecl>,
-    pub source_files: Vec<String>,
-    pub source_texts: Vec<String>,
+    pub sources: Vec<crate::diagnostic::SourceFile>,
     pub functions_are_qualified: bool,
     /// Local bindings copied into each lambda's heap-backed closure environment.
     pub lambda_captures: std::collections::HashMap<LambdaKey, Vec<LambdaCapture>>,

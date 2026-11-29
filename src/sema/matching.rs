@@ -69,7 +69,7 @@ impl Checker {
                     &[value_type],
                     &mut budget,
                 )
-                .map_err(|error| at(span, error.message))?;
+                .map_err(|error| error.with_span(span.into()))?;
             if !useful {
                 return Err(self.unreachable_arm(arms, index, value_type, &row, &rows));
             }
@@ -89,11 +89,11 @@ impl Checker {
                 std::slice::from_ref(&value_type),
                 &mut budget,
             )
-            .map_err(|error| at(span, error.message))?;
+            .map_err(|error| error.with_span(span.into()))?;
         if !exhaustive {
             return Err(self
                 .non_exhaustive_match(value_type, &rows, arms, span, &mut budget)
-                .map_err(|error| at(span, error.message))?);
+                .map_err(|error| error.with_span(span.into()))?);
         }
         let result_type =
             result_type.ok_or_else(|| at(span, "match expression must have at least one arm"))?;

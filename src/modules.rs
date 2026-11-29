@@ -21,18 +21,7 @@ pub(crate) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
 }
 
 /// Attach the originating file and source excerpt to diagnostics that were
-/// created with a span but never mapped back through `program.source_files`.
+/// created with a span but never mapped back through `program.sources`.
 fn with_source(program: &Program, error: Diagnostic) -> Diagnostic {
-    let source_id = error
-        .source_id
-        .or_else(|| error.span.and_then(|span| span.file));
-    match source_id.and_then(|source_id| {
-        program
-            .source_files
-            .get(source_id)
-            .map(|file| (source_id, file, &program.source_texts[source_id]))
-    }) {
-        Some((source_id, file, text)) => error.with_source_id(source_id, file.clone(), text),
-        None => error,
-    }
+    error.with_sources(&program.sources)
 }

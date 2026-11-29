@@ -1,5 +1,5 @@
 use crate::ast::{EnumDecl, EnumVariant, GenericParam, PRELUDE_MODULE, Program, Span, Type};
-use crate::diagnostic::{Diagnostic, DiagnosticSet};
+use crate::diagnostic::{Diagnostic, DiagnosticSet, SourceFile};
 use crate::{lexer, parser};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -43,8 +43,7 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
             impls: Vec::new(),
             modules: Vec::new(),
             uses: Vec::new(),
-            source_files: Vec::new(),
-            source_texts: Vec::new(),
+            sources: Vec::new(),
             functions_are_qualified: false,
             lambda_captures: HashMap::new(),
         },
@@ -168,13 +167,22 @@ impl Loader {
                 }
             },
         };
-        let source_id = self.program.source_files.len();
-        let filename = path.display().to_string();
+        let source_id = self.program.sources.len();
+        // Register the source before lexing so a file that fails lexing still
+        // has its own identity for any diagnostic that references it later.
+        if embedded_source.is_some() {
+            self.program
+                .sources
+                .push(SourceFile::embedded(path.display().to_string(), source));
+        } else {
+            self.program.sources.push(SourceFile::disk(&path, source));
+        }
+        let source = self.program.sources[source_id].text.clone();
         let tokens = match lexer::lex_named(&source, Some(source_id)) {
             Ok(tokens) => tokens,
             Err(error) => {
                 self.active.remove(&path);
-                return Err(error.with_source_id(source_id, filename, &source));
+                return Err(error.with_sources(&self.program.sources));
             }
         };
         let (mut parsed, diagnostics) =
@@ -182,10 +190,8 @@ impl Loader {
         self.diagnostics.extend(
             diagnostics
                 .into_iter()
-                .map(|error| error.with_source_id(source_id, filename.clone(), &source)),
+                .map(|error| error.with_sources(&self.program.sources)),
         );
-        self.program.source_files.push(filename);
-        self.program.source_texts.push(source);
 
         let declarations = std::mem::take(&mut parsed.modules);
         self.program.enums.append(&mut parsed.enums);
