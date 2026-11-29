@@ -22,6 +22,14 @@ corpus:
 python3 tests/fuzz/run.py target/release/vacac -O3
 ```
 
+Set `VACAC_TEST_GC=precise` to append `--gc=precise` to compiler invocations,
+including `--check` cases. The runner does not alter the child environment, so
+compiled programs inherit `VACA_GC_STRESS=1` when it is set:
+
+```sh
+VACA_GC_STRESS=1 VACAC_TEST_GC=precise python3 tests/fuzz/run.py target/release/vacac
+```
+
 The runner creates a reproducible 48-module-deep project in a temporary
 directory and removes it, as well as temporary native build artifacts, after
 the run. `--check` also constructs and verifies LLVM IR; the closure case is

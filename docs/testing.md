@@ -33,4 +33,24 @@ python3 tests/fuzz/run.py target/release/vacac -O3
 
 Expected compile errors and runtime traps are part of the corpus; its runner checks their diagnostics and exit statuses and fails on unexpected results. See [`tests/fuzz/README.md`](../tests/fuzz/README.md) for coverage details and language limitations.
 
+## Precise GC test matrix
+
+The precise tracing collector is covered by its dedicated integration tests, and the rest of the suite can run against it as well. The test helpers recognize these environment variables:
+
+| Variable | Scope | Effect |
+| --- | --- | --- |
+| `VACAC_TEST_GC=precise` | `cargo test`, `tests/fuzz/run.py` | Add `--gc=precise` to compiler invocations that do not already select a GC mode. The flag is inserted before a `--` program-argument separator. |
+| `VACAC_GC=precise` | `scripts/test-examples.sh` | Add `--gc=precise` to every `--check` and `--run` invocation. |
+| `VACA_GC_STRESS=1` | Compiled programs | Collect before every allocation and growth. CI sets it for the whole test process, so spawned programs inherit it. |
+
+The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. The equivalent local commands are:
+
+```sh
+VACAC_TEST_GC=precise VACA_GC_STRESS=1 cargo test --locked
+VACAC_GC=precise VACA_GC_STRESS=1 scripts/test-examples.sh
+VACA_GC_STRESS=1 VACAC_TEST_GC=precise python3 tests/fuzz/run.py target/release/vacac
+```
+
+`VACAC_GC` also accepts `off` (the default), and a case that already passes `--gc` keeps its own selection. If a corpus case is incompatible with precise-GC compilation, fix or report it rather than dropping precise-GC coverage for that case.
+
 Parser recovery reports multiple diagnostics when possible; their order reflects recovery and is not guaranteed to match source order. See [Diagnostics](diagnostics.md#parser-recovery).

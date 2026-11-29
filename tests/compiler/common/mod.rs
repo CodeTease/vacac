@@ -2,6 +2,36 @@ use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+/// The precise-GC CI matrix sets `VACAC_TEST_GC=precise` for the whole test
+/// process. Append the matching compiler flag to every invocation unless the
+/// test already selects a GC mode for itself.
+fn test_gc_args(args: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    if std::env::var("VACAC_TEST_GC").as_deref() != Ok("precise") {
+        return args;
+    }
+    // Program arguments after a real `--` separator must not receive compiler
+    // flags, and a `--` consumed as an option value is not a separator.
+    let mut insert_at = args.len();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--" => {
+                insert_at = index;
+                break;
+            }
+            "--gc" => return args,
+            arg if arg.starts_with("--gc=") => return args,
+            "-o" | "--emit-obj" | "--link-object" | "--link-search" | "--link-lib"
+            | "--emit-llvm" => index += 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    args.insert(insert_at, "--gc=precise".to_owned());
+    args
+}
+
 pub(crate) fn compile_source(
     source: &str,
     test_name: &str,
@@ -15,6 +45,7 @@ pub(crate) fn compile_source(
         .arg(&source_path)
         .arg("-o")
         .arg(&executable)
+        .args(test_gc_args(&[]))
         .output()
         .unwrap();
     (dir, compile)
@@ -31,7 +62,7 @@ pub(crate) fn run_compiler_with_args(
     fs::write(&source_path, source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_vacac"))
         .arg(&source_path)
-        .args(args)
+        .args(test_gc_args(args))
         .current_dir(&dir)
         .output()
         .unwrap();

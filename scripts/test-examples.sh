@@ -6,6 +6,17 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 VACAC="${VACAC:-$ROOT_DIR/target/release/vacac}"
 EXAMPLES_DIR="$ROOT_DIR/examples"
 
+# VACAC_GC=precise selects the precise tracing collector for every example.
+case "${VACAC_GC:-off}" in
+    off) ;;
+    precise) ;;
+    *)
+        printf 'error: unsupported VACAC_GC value: %s (supported: precise, off)\n' "$VACAC_GC" >&2
+        exit 2
+        ;;
+esac
+VACAC_GC="${VACAC_GC:-off}"
+
 # Use colors only for interactive output, and honor the NO_COLOR convention.
 if [[ -t 1 && "${TERM:-}" != "dumb" && -z "${NO_COLOR:-}" ]]; then
     RESET=$'\033[0m'
@@ -45,20 +56,24 @@ printf '%s\0' "${examples[@]}" > "$tmp_dir/list.txt"
 run_single_test() {
     local example="$1"
     local name="${example#"$EXAMPLES_DIR"/}"
+    local -a gc_args=()
+    if [[ "$VACAC_GC" == "precise" ]]; then
+        gc_args+=("--gc=precise")
+    fi
 
     printf '%s[CHECK]%s %s\n' "$BLUE" "$RESET" "$name"
-    if ! "$VACAC" "$example" --check; then
+    if ! "$VACAC" "$example" --check "${gc_args[@]}"; then
         printf '%s[FAIL]%s  check: %s\n' "$RED" "$RESET" "$name"
         return 1
     fi
 
     printf '%s[RUN]%s   %s\n' "$YELLOW" "$RESET" "$name"
     if [[ "${name##*/}" == "read_number.vca" ]]; then
-        if ! printf '42\n' | "$VACAC" "$example" --run; then
+        if ! printf '42\n' | "$VACAC" "$example" --run "${gc_args[@]}"; then
             printf '%s[FAIL]%s  run: %s\n' "$RED" "$RESET" "$name"
             return 1
         fi
-    elif ! "$VACAC" "$example" --run; then
+    elif ! "$VACAC" "$example" --run "${gc_args[@]}"; then
         printf '%s[FAIL]%s  run: %s\n' "$RED" "$RESET" "$name"
         return 1
     fi
@@ -67,7 +82,7 @@ run_single_test() {
     return 0
 }
 export -f run_single_test
-export VACAC EXAMPLES_DIR BLUE YELLOW GREEN RED RESET
+export VACAC EXAMPLES_DIR VACAC_GC BLUE YELLOW GREEN RED RESET
 
 jobs_count=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
