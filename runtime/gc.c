@@ -37,11 +37,16 @@ typedef struct {
     Scanner scan_element;
 } Vector;
 
+/* Base-address hash table: most string and raw-pointer marks point at the
+ * start of an allocation, so exact lookups avoid the sorted interior index. */
+#define BASE_TOMBSTONE ((Object *)(uintptr_t)1)
+
 static Frame *frames;
 static Scanner scan_globals;
 static Object *objects, *work;
-static Object **address_index;
-static size_t index_capacity, pinned_objects;
+static Object **address_index, **base_index;
+static size_t index_capacity, base_capacity, base_count, base_tombstones;
+static size_t pinned_objects;
 static int index_ready, stress, stats;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
 static size_t object_count;
@@ -49,6 +54,109 @@ static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
 
 static Object *header(const void *data) {
     return (Object *)((const unsigned char *)data - offsetof(Object, data));
+}
+
+_Noreturn void vaca_gc_exit(int status);
+
+static size_t base_hash(uintptr_t address) {
+    uint64_t value = (uint64_t)address;
+    value ^= value >> 33;
+    value *= 0xff51afd7ed558ccdULL;
+    value ^= value >> 33;
+    value *= 0xc4ceb9fe1a85ec53ULL;
+    value ^= value >> 33;
+    return (size_t)value;
+}
+
+static void base_place(Object *object) {
+    size_t mask = base_capacity - 1;
+    size_t slot = base_hash((uintptr_t)object->data) & mask;
+    while (base_index[slot] && base_index[slot] != BASE_TOMBSTONE) {
+        slot = (slot + 1) & mask;
+    }
+    base_index[slot] = object;
+    ++base_count;
+}
+
+static void base_rehash(size_t capacity) {
+    if (capacity < 64) {
+        capacity = 64;
+    }
+    if (capacity > SIZE_MAX / sizeof(*base_index)) {
+        vaca_gc_exit(1);
+    }
+    Object **table = calloc(capacity, sizeof(*table));
+    if (!table) {
+        vaca_gc_exit(1);
+    }
+    free(base_index);
+    base_index = table;
+    base_capacity = capacity;
+    base_count = 0;
+    base_tombstones = 0;
+    for (Object *object = objects; object; object = object->next) {
+        base_place(object);
+    }
+}
+
+static Object *base_find(const void *pointer) {
+    if (!base_capacity) {
+        return NULL;
+    }
+    size_t mask = base_capacity - 1;
+    size_t slot = base_hash((uintptr_t)pointer) & mask;
+    for (size_t probe = 0; probe < base_capacity; ++probe) {
+        Object *candidate = base_index[slot];
+        if (!candidate) {
+            return NULL;
+        }
+        if (candidate != BASE_TOMBSTONE && candidate->data == pointer) {
+            return candidate;
+        }
+        slot = (slot + 1) & mask;
+    }
+    return NULL;
+}
+
+static void base_remove(Object *object) {
+    if (!base_capacity || !base_count) {
+        return;
+    }
+    size_t mask = base_capacity - 1;
+    size_t slot = base_hash((uintptr_t)object->data) & mask;
+    for (size_t probe = 0; probe < base_capacity; ++probe) {
+        Object *candidate = base_index[slot];
+        if (!candidate) {
+            return;
+        }
+        if (candidate == object) {
+            base_index[slot] = BASE_TOMBSTONE;
+            --base_count;
+            ++base_tombstones;
+            return;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+static void base_insert(Object *object) {
+    if (!base_capacity) {
+        base_rehash(64);
+        return;
+    }
+    if (base_tombstones > base_capacity / 4
+        || (base_count + base_tombstones + 1) * 4 >= base_capacity * 3) {
+        size_t capacity = base_capacity;
+        if ((base_count + base_tombstones + 1) * 4 >= base_capacity * 3) {
+            if (base_capacity > SIZE_MAX / 2) {
+                vaca_gc_exit(1);
+            }
+            capacity = base_capacity * 2;
+        }
+        base_rehash(capacity);
+        return;
+    }
+    base_place(object);
 }
 
 void vaca_gc_enter(Frame *frame, const Root *roots, uint64_t count) {
@@ -65,6 +173,7 @@ static void destroy(Object *object) {
     live_bytes -= offsetof(Object, data) + object->size;
     --object_count;
     ++reclaimed;
+    base_remove(object);
     free(object);
 }
 
@@ -77,6 +186,11 @@ void vaca_gc_finish(void) {
         destroy(object);
     }
     free(address_index);
+    free(base_index);
+    address_index = NULL;
+    base_index = NULL;
+    index_capacity = 0;
+    base_capacity = 0;
     assert(!object_count && !live_bytes);
     if (stats) {
         fprintf(stderr, "vaca_gc allocations=%" PRIu64 " growths=%" PRIu64
@@ -162,9 +276,15 @@ static int contains(const Object *object, uintptr_t address) {
 
 /* Only typed string and raw-pointer slots take this path. A literal, argv,
  * native pointer or stack address is ignored unless it is in the managed heap. */
-void vaca_gc_mark_address(const void *pointer) {
+/* Only typed string and raw-pointer slots take this path. A literal, argv,
+ * native pointer or stack address is ignored unless it is in the managed heap. */
+static Object *find_indexed(const void *pointer) {
     if (!pointer || !object_count) {
-        return;
+        return NULL;
+    }
+    Object *exact = base_find(pointer);
+    if (exact) {
+        return exact;
     }
     if (!index_ready) {
         build_address_index();
@@ -180,19 +300,20 @@ void vaca_gc_mark_address(const void *pointer) {
         }
     }
     if (lo && contains(address_index[lo - 1], address)) {
-        mark(address_index[lo - 1]);
+        return address_index[lo - 1];
+    }
+    return NULL;
+}
+
+void vaca_gc_mark_address(const void *pointer) {
+    Object *object = find_indexed(pointer);
+    if (object) {
+        mark(object);
     }
 }
 
 static Object *find_owner(const void *pointer) {
-    if (pointer) {
-        for (Object *object = objects; object; object = object->next) {
-            if (contains(object, (uintptr_t)pointer)) {
-                return object;
-            }
-        }
-    }
-    return NULL;
+    return find_indexed(pointer);
 }
 
 /* Native code may pin an address it retains beyond a synchronous call. */
@@ -257,6 +378,8 @@ static void collect(Object *protected) {
             destroy(object);
         }
     }
+    /* The index contains addresses of objects that may just have been swept. */
+    index_ready = 0;
 }
 
 static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
@@ -288,6 +411,7 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
     if (live_bytes > peak_bytes) {
         peak_bytes = live_bytes;
     }
+    base_insert(object);
     return object;
 }
 
