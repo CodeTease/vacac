@@ -43,12 +43,14 @@ The precise tracing collector is covered by its dedicated integration tests, and
 | `VACAC_GC=precise` | `scripts/test-examples.sh` | Add `--gc=precise` to every `--check` and `--run` invocation. |
 | `VACA_GC_STRESS=1` | Compiled programs | Collect before every allocation and growth. CI sets it for the whole test process, so spawned programs inherit it. |
 
-The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. The equivalent local commands are:
+The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. It also runs the vector-growth regression fixture under Valgrind with `VACA_GC_STRESS=1`. The equivalent local commands are:
 
 ```sh
 VACAC_TEST_GC=precise VACA_GC_STRESS=1 cargo test --locked
 VACAC_GC=precise VACA_GC_STRESS=1 scripts/test-examples.sh
 VACA_GC_STRESS=1 VACAC_TEST_GC=precise python3 tests/fuzz/run.py target/release/vacac
+target/release/vacac tests/compiler/gc/growth.vca --gc=precise -O1 -o /tmp/vacac-gc-growth
+VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-growth
 ```
 
 `VACAC_GC` also accepts `off` (the default), and a case that already passes `--gc` keeps its own selection. If a corpus case is incompatible with precise-GC compilation, fix or report it rather than dropping precise-GC coverage for that case.

@@ -153,6 +153,12 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      - name: Run a precise-GC stress fixture under Valgrind
+        run: |
+          sudo apt-get install -y valgrind
+          target/release/vacac tests/compiler/gc/growth.vca --gc=precise -O1 -o /tmp/vacac-gc-growth
+          VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-growth > /dev/null
+
       - name: Check and run examples with precise GC
         run: VACAC_GC=precise VACA_GC_STRESS=1 scripts/test-examples.sh
 
