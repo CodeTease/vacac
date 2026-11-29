@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef void (*Scanner)(const void *);
 
@@ -51,6 +52,15 @@ static int index_ready, stress, stats;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
 static size_t object_count;
 static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
+static uint64_t pause_nanoseconds, max_pause_nanoseconds;
+
+static uint64_t now_nanoseconds(void) {
+    struct timespec timestamp;
+    if (timespec_get(&timestamp, TIME_UTC) != TIME_UTC) {
+        return 0;
+    }
+    return (uint64_t)timestamp.tv_sec * 1000000000u + (uint64_t)timestamp.tv_nsec;
+}
 
 static Object *header(const void *data) {
     return (Object *)((const unsigned char *)data - offsetof(Object, data));
@@ -196,9 +206,11 @@ void vaca_gc_finish(void) {
         fprintf(stderr, "vaca_gc allocations=%" PRIu64 " growths=%" PRIu64
                         " collections=%" PRIu64 " reclaimed=%" PRIu64
                         " pre_exit_reclaimed=%" PRIu64 " roots_scanned=%" PRIu64
+                        " pause_ms=%.3f max_pause_ms=%.3f"
                         " managed_peak_bytes=%zu objects_at_exit=%zu\n",
                 allocations, growths, collections, reclaimed, pre_exit_reclaimed,
-                roots_scanned, peak_bytes, object_count);
+                roots_scanned, (double)pause_nanoseconds / 1000000.0,
+                (double)max_pause_nanoseconds / 1000000.0, peak_bytes, object_count);
     }
 }
 
@@ -340,6 +352,7 @@ void vaca_gc_unpin(const void *pointer) {
 }
 
 static void collect(Object *protected) {
+    uint64_t started = now_nanoseconds();
     ++collections;
     index_ready = 0;
     mark(protected);
@@ -380,6 +393,11 @@ static void collect(Object *protected) {
     }
     /* The index contains addresses of objects that may just have been swept. */
     index_ready = 0;
+    uint64_t elapsed = now_nanoseconds() - started;
+    pause_nanoseconds += elapsed;
+    if (elapsed > max_pause_nanoseconds) {
+        max_pause_nanoseconds = elapsed;
+    }
 }
 
 static Object *allocate(uint64_t size, Scanner scan, Object *protected) {

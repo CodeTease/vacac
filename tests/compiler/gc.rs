@@ -24,6 +24,8 @@ fn precise_roots_survive_a_collection_at_every_allocation() {
         let stats = String::from_utf8(run.stderr).unwrap();
         assert!(stats.contains("objects_at_exit=0"), "{stats}");
         assert!(!stats.contains("pre_exit_reclaimed=0 "), "{stats}");
+        assert!(stats.contains("pause_ms="), "{stats}");
+        assert!(stats.contains("max_pause_ms="), "{stats}");
     }
 }
 
