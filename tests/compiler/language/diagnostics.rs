@@ -222,6 +222,142 @@ fn control_characters_are_escaped_in_unexpected_character_diagnostics() {
 }
 
 #[test]
+fn missing_semicolon_offers_a_machine_applicable_insertion() {
+    let source = "fn main() -> i64 {\n    let value = 1\n    return value;\n}\n";
+    let (dir, result) = run_compiler_with_args(source, "missing-semicolon-json", &["--json"]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(
+        stderr.contains(
+            "\"suggestions\":[{\"message\":\"insert `;` after this binding\",\"applicability\":\"machine_applicable\",\"edit\":{"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "\"line\":2,\"column\":18,\"end_column\":18,\"expected\":\"\",\"replacement\":\";\""
+        ),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+
+    let (dir, compile) = compile_source(source, "missing-semicolon-human");
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success());
+    assert!(
+        stderr.contains("help: insert `;` after this binding"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(" 2 |     let value = 1"), "{stderr}");
+    assert!(stderr.contains("   |                  ^"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reference_binding_errors_suggest_const_with_a_replacement() {
+    let source = "fn main() -> i64 {\n    let value = 1;\n    let reference = &value;\n    0\n}\n";
+    let (dir, result) = run_compiler_with_args(source, "reference-const-json", &["--json"]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(
+        stderr
+            .contains("\"message\":\"reference bindings use `const`; `let` bindings are mutable\""),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "\"message\":\"change `let` to `const`\",\"applicability\":\"maybe_incorrect\",\"edit\":{"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "\"line\":3,\"column\":5,\"end_column\":8,\"expected\":\"let\",\"replacement\":\"const\""
+        ),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+
+    let (dir, compile) = compile_source(source, "reference-const-human");
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success());
+    assert!(
+        stderr.contains("help: reference bindings use `const`; `let` bindings are mutable"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("help: change `let` to `const`"), "{stderr}");
+    assert!(
+        stderr.contains(" 3 |     let reference = &value;"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn struct_literal_typos_offer_a_verified_field_replacement() {
+    let source = "struct Pair { left: i64, right: i64 }\nfn main() -> i64 { let pair = Pair { lef: 1, right: 2 }; 0 }\n";
+    let (dir, compile) = compile_source(source, "struct-field-typo");
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success());
+    assert!(
+        stderr.contains("struct `Pair` has no field `lef`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("help: replace `lef` with `left`"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+
+    let (dir, result) = run_compiler_with_args(source, "struct-field-typo-json", &["--json"]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(
+        stderr.contains("\"applicability\":\"maybe_incorrect\",\"edit\":{\"file\":"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("\"expected\":\"lef\",\"replacement\":\"left\""),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ambiguous_struct_field_typos_do_not_offer_an_edit() {
+    let source = "struct Pair { left: i64, leff: i64 }\nfn main() -> i64 { let pair = Pair { lef: 1 }; 0 }\n";
+    let (dir, result) = run_compiler_with_args(source, "struct-field-typo-tie", &["--json"]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(
+        stderr.contains("struct `Pair` has no field `lef`"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("\"suggestions\""), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unknown_escapes_list_supported_escapes_and_the_literal_backslash_form() {
+    let (dir, compile) = compile_source(
+        "fn main() -> i64 {\n    println(\"bad \\q\");\n    0\n}\n",
+        "unknown-escape-hints",
+    );
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success());
+    assert!(
+        stderr
+            .contains("note: supported string escapes are `\\n`, `\\t`, `\\r`, `\\\\`, and `\\\"`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("help: write a literal backslash as `\\\\`"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn multibyte_escape_characters_get_a_two_column_span() {
     let (dir, result) = run_compiler_with_args(
         "fn main() -> i64 {\n    println(\"a\\€a\");\n    0\n}\n",

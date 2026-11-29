@@ -94,8 +94,9 @@ fn json_diagnostics_include_lexer_spans() {
     assert!(stderr.contains("\"column\":18"), "{stderr}");
     assert!(stderr.contains("\"end_column\":20"), "{stderr}");
     assert!(stderr.contains("unknown escape sequence"), "{stderr}");
-    assert!(
-        !stderr.contains("\\n"),
+    assert_eq!(
+        stderr.lines().count(),
+        1,
         "unexpected multiline JSON: {stderr}"
     );
     let _ = fs::remove_dir_all(dir);

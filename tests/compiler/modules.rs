@@ -902,6 +902,47 @@ fn import_syntax_errors_recover_across_root_and_modules() {
 }
 
 #[test]
+fn private_declaration_errors_point_at_the_definition_in_another_file() {
+    let (directory, compile) = module_project(
+        "private-declaration-note",
+        "mod math;\nfn main() -> i64 { math::hidden() }\n",
+        &[("math.vca", "fn hidden() -> i64 { 1 }\n")],
+    );
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success());
+    assert!(
+        stderr.contains("function `math::hidden` is private"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("note: declared here without `pub`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("math.vca:1:1"), "{stderr}");
+    assert!(stderr.contains(" 1 | fn hidden() -> i64 { 1 }"), "{stderr}");
+
+    let json = Command::new(env!("CARGO_BIN_EXE_vacac"))
+        .arg(directory.join("main.vca"))
+        .arg("--check")
+        .arg("--json")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&json.stderr);
+    assert!(!json.status.success());
+    assert!(
+        stderr.contains(
+            "\"notes\":[{\"message\":\"declared here without `pub`\",\"location\":{\"file\":\""
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("math.vca\",\"line\":1,\"column\":1,\"end_column\":3"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
 fn imported_module_alias_errors_name_the_missing_member() {
     let (directory, compile) = module_project(
         "import-missing-member",
