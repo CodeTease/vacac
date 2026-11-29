@@ -139,6 +139,52 @@ fn precise_vector_growth_and_nested_captures_survive_stress() {
 }
 
 #[test]
+fn precise_gc_cli_mode_is_validated() {
+    for (name, args, diagnostic) in [
+        (
+            "precise-gc-duplicate",
+            &["--gc=precise", "--gc=off"][..],
+            "may be specified only once",
+        ),
+        (
+            "precise-gc-unsupported",
+            &["--gc=bogus"][..],
+            "unsupported GC mode",
+        ),
+        (
+            "precise-gc-missing-mode",
+            &["--gc"][..],
+            "unsupported GC mode",
+        ),
+    ] {
+        let (dir, result) = run_compiler_with_args("fn main() -> i64 { 0 }\n", name, args);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(!result.status.success(), "{name}: {result:?}");
+        assert!(stderr.contains(diagnostic), "{name}: {stderr}");
+    }
+
+    let (dir, check) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }\n",
+        "precise-gc-check",
+        &["--gc=precise", "--check"],
+    );
+    assert!(check.status.success(), "{check:?}");
+    fs::remove_dir_all(dir).unwrap();
+
+    let (dir, llvm) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }\n",
+        "precise-gc-ir",
+        &["--gc=precise", "--emit-llvm", "module.ll"],
+    );
+    assert!(llvm.status.success(), "{llvm:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(ir.contains("@vaca_gc_alloc"), "{ir}");
+    assert!(ir.contains("@vaca_gc_enter"), "{ir}");
+}
+
+#[test]
 fn precise_runtime_symbols_are_reserved() {
     for (name, source) in [
         (
