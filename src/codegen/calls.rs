@@ -14,6 +14,9 @@ impl<'ctx> Codegen<'ctx> {
             ));
         };
         let shape = self.function_shapes[function_id].clone();
+        // The local-call shortcut can load a closure without emitting an
+        // expression. Its environment must survive argument evaluation too.
+        self.root_value(&callee)?;
         if args.len() != shape.params.len() {
             return Err(Diagnostic::at(
                 span.into(),
@@ -148,10 +151,7 @@ impl<'ctx> Codegen<'ctx> {
                 .map_err(|error| error.to_string())?;
             let size = self.vector_element_byte_size(element_type)?;
             let stride = self.vector_element_size(element_type)?;
-            let runtime = self
-                .module
-                .get_function("vaca_vec_push")
-                .ok_or("missing vector runtime append")?;
+            let runtime = self.vector_runtime("push")?;
             self.builder
                 .build_call(
                     runtime,
@@ -188,10 +188,7 @@ impl<'ctx> Codegen<'ctx> {
                     "argument 2 to `__std_vec_truncate` must be i64".to_string(),
                 ));
             }
-            let runtime = self
-                .module
-                .get_function("vaca_vec_truncate")
-                .ok_or("missing vector runtime truncate")?;
+            let runtime = self.vector_runtime("truncate")?;
             self.builder
                 .build_call(
                     runtime,

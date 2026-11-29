@@ -204,6 +204,12 @@ impl<'ctx> Codegen<'ctx> {
                         )
                         .map_err(|error| error.to_string())?
                         .into_pointer_value();
+                    // A later selector or the RHS can allocate and detach
+                    // this handle before the place plan is applied again.
+                    self.root_value(&TypedValue {
+                        value: Some(handle.into()),
+                        ty: array_type,
+                    })?;
                     let header_type = self.context.struct_type(
                         &[
                             self.context.ptr_type(AddressSpace::default()).into(),

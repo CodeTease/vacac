@@ -36,6 +36,7 @@ Options:
   --check              Type-check and verify without writing build artifacts
   --emit-llvm <path>   Write verified LLVM IR to a file
   -O0, -O1, -O2, -O3  Set the emitted-code optimization level (not with --check)
+  --gc=precise|off     Select precise tracing or legacy allocation (default: off)
   --json               Output diagnostics as JSON on errors
   -q, --quiet          Suppress successful compiler status messages
   -h, --help           Show this help
@@ -58,6 +59,7 @@ struct Options {
     quiet: bool,
     json: bool,
     optimization_level: Option<codegen::OptLevel>,
+    precise_gc: bool,
     link_objects: Vec<PathBuf>,
     link_search: Vec<PathBuf>,
     link_libs: Vec<OsString>,
@@ -122,6 +124,7 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
     let mut mode: Option<OutputMode> = None;
     let mut quiet = false;
     let mut optimization_level = None;
+    let mut precise_gc = None;
     macro_rules! fail {
         ($($arg:tt)*) => {
             return Err(ParseError::new(json, format!($($arg)*)))
@@ -214,6 +217,15 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
                     continue;
                 }
                 Some("--json") => continue,
+                Some("--gc=precise" | "--gc=off") => {
+                    if precise_gc.replace(arg == "--gc=precise").is_some() {
+                        fail!("--gc may be specified only once");
+                    }
+                    continue;
+                }
+                Some(flag) if flag == "--gc" || flag.starts_with("--gc=") => {
+                    fail!("unsupported GC mode: {flag} (supported: --gc=precise, --gc=off)");
+                }
                 Some(flag) if flag.starts_with("-O") => {
                     fail!("unsupported optimization level: {flag} (supported: -O0, -O1, -O2, -O3)");
                 }
@@ -278,6 +290,7 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
         quiet,
         json,
         optimization_level,
+        precise_gc: precise_gc.unwrap_or(false),
         link_objects,
         link_search,
         link_libs,
@@ -436,6 +449,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
         quiet,
         json: _,
         optimization_level,
+        precise_gc,
         link_objects,
         link_search,
         link_libs,
@@ -454,7 +468,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
 
     match mode {
         OutputMode::Check => {
-            codegen::check(&program).map_err(|e| {
+            codegen::check(&program, precise_gc).map_err(|e| {
                 backend_diagnostic(&program, &source_path, "code generation failed", e)
             })?;
             if !quiet {
@@ -462,7 +476,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
             }
         }
         OutputMode::EmitLlvm(path) => {
-            codegen::emit_llvm(&program, &path, optimization_level).map_err(|e| {
+            codegen::emit_llvm(&program, &path, optimization_level, precise_gc).map_err(|e| {
                 backend_diagnostic(&program, &source_path, "LLVM IR emission failed", e)
             })?;
             if !quiet {
@@ -471,10 +485,17 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
         }
         OutputMode::Executable { output, object } => {
             let object = object.unwrap_or_else(|| object_path(&output));
-            codegen::emit_object(&program, &object, optimization_level).map_err(|e| {
-                backend_diagnostic(&program, &source_path, "code generation failed", e)
-            })?;
-            let status = link_object(&object, &output, &link_objects, &link_search, &link_libs)?;
+            codegen::emit_object(&program, &object, optimization_level, precise_gc).map_err(
+                |e| backend_diagnostic(&program, &source_path, "code generation failed", e),
+            )?;
+            let status = link_object(
+                &object,
+                &output,
+                &link_objects,
+                &link_search,
+                &link_libs,
+                precise_gc,
+            )?;
             if !status.success() {
                 return Err(Diagnostic::new(format!("linker exited with status {status}")).into());
             }
@@ -486,15 +507,16 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
             let temp = TempBuildDir::new()?;
             let executable = temp.path().join("program");
             let object = temp.path().join("program.o");
-            codegen::emit_object(&program, &object, optimization_level).map_err(|e| {
-                backend_diagnostic(&program, &source_path, "code generation failed", e)
-            })?;
+            codegen::emit_object(&program, &object, optimization_level, precise_gc).map_err(
+                |e| backend_diagnostic(&program, &source_path, "code generation failed", e),
+            )?;
             let status = link_object(
                 &object,
                 &executable,
                 &link_objects,
                 &link_search,
                 &link_libs,
+                precise_gc,
             )?;
             if !status.success() {
                 return Err(Diagnostic::new(format!("linker exited with status {status}")).into());
@@ -515,6 +537,7 @@ fn link_object(
     link_objects: &[PathBuf],
     link_search: &[PathBuf],
     link_libs: &[OsString],
+    precise_gc: bool,
 ) -> Result<std::process::ExitStatus, Diagnostic> {
     let mut command = Command::new("cc");
     command
@@ -522,6 +545,13 @@ fn link_object(
         .args(link_objects.iter().map(|path| linker_argument(path)))
         .arg("-o")
         .arg(linker_argument(output));
+    let runtime = precise_gc.then(TempBuildDir::new).transpose()?;
+    if let Some(runtime) = &runtime {
+        let source = runtime.path().join("gc.c");
+        std::fs::write(&source, include_bytes!("../runtime/gc.c"))
+            .map_err(|e| Diagnostic::new(format!("could not write GC runtime source: {e}")))?;
+        command.args(["-std=c11", "-O2"]).arg(source);
+    }
     for path in link_search {
         command.arg("-L").arg(linker_argument(path));
     }

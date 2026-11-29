@@ -8,8 +8,10 @@ impl<'ctx> Codegen<'ctx> {
         else_block: &Block,
     ) -> Result<TypedValue<'ctx>, Diagnostic> {
         let span = codegen_span_of_expr(condition);
+        let roots = self.root_depth();
         let condition = self.emit_expression(condition)?;
         let condition = self.expect_bool(condition, "if condition", span)?;
+        self.end_temporaries(roots)?;
         let function = self
             .current_function
             .ok_or("if expression outside function")?;

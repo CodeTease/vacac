@@ -4,8 +4,25 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn build_module(
         context: &'ctx Context,
         program: &Program,
+        precise_gc: bool,
     ) -> Result<Module<'ctx>, Diagnostic> {
         let mut codegen = Self::new(context, "vaca");
+        codegen.precise_gc = precise_gc;
+        if precise_gc {
+            codegen.reject_runtime_libc_collisions(
+                program,
+                &[
+                    "free",
+                    "getenv",
+                    "qsort",
+                    "fprintf",
+                    "stderr",
+                    "__assert_fail",
+                ],
+                "the precise GC runtime",
+            )?;
+            codegen.declare_gc_runtime();
+        }
         codegen.lambda_captures = program.lambda_captures.clone();
         codegen.declare_enums(program)?;
         codegen.declare_structs(program)?;
@@ -28,7 +45,9 @@ impl<'ctx> Codegen<'ctx> {
         };
         codegen.emit_print_builtins()?;
         codegen.emit_read_i64_builtin()?;
-        codegen.emit_allocator_builtin()?;
+        if !precise_gc {
+            codegen.emit_allocator_builtin()?;
+        }
         codegen.emit_string_concat_builtin()?;
         if uses_std_module("std::str") {
             codegen.emit_std_string_builtins(program)?;
@@ -45,7 +64,9 @@ impl<'ctx> Codegen<'ctx> {
         if uses_std_module("std::fs") {
             codegen.emit_std_fs_builtins(program)?;
         }
-        codegen.emit_vector_runtime()?;
+        if !precise_gc {
+            codegen.emit_vector_runtime()?;
+        }
         codegen.emit_c_string_result_wrappers(program)?;
         codegen.emit_function_adapters()?;
         codegen.define_globals(program)?;
@@ -60,7 +81,7 @@ impl<'ctx> Codegen<'ctx> {
                 }
             })?;
         }
-        codegen.emit_c_main_wrapper()?;
+        codegen.emit_c_main_wrapper(program)?;
         codegen
             .module
             .verify()
@@ -116,6 +137,9 @@ impl<'ctx> Codegen<'ctx> {
             lambda_capture_types: HashMap::new(),
             lambda_owner: String::new(),
             function_adapters: HashMap::new(),
+            precise_gc: false,
+            gc_frame: gc::GcFrame::default(),
+            gc_scanners: HashMap::new(),
         }
     }
 

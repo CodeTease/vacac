@@ -147,6 +147,7 @@ struct LoopTarget<'ctx> {
     value_loop: bool,
     result_type: Option<ValueType>,
     incoming: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)>,
+    root_depth: gc::RootDepth,
 }
 
 struct Codegen<'ctx> {
@@ -196,6 +197,9 @@ struct Codegen<'ctx> {
     lambda_capture_types: HashMap<String, Vec<CaptureLayout>>,
     lambda_owner: String,
     function_adapters: HashMap<String, FunctionValue<'ctx>>,
+    precise_gc: bool,
+    gc_frame: gc::GcFrame<'ctx>,
+    gc_scanners: HashMap<ValueType, Option<FunctionValue<'ctx>>>,
 }
 
 /// An emitted-code optimization level selected on the command line.
@@ -211,21 +215,23 @@ pub fn emit_object(
     program: &Program,
     path: &Path,
     level: Option<OptLevel>,
+    precise_gc: bool,
 ) -> Result<(), Diagnostic> {
-    output::emit_object(program, path, level)
+    output::emit_object(program, path, level, precise_gc)
 }
 
-pub fn check(program: &Program) -> Result<(), Diagnostic> {
+pub fn check(program: &Program, precise_gc: bool) -> Result<(), Diagnostic> {
     let context = Context::create();
-    Codegen::build_module(&context, program).map(|_| ())
+    Codegen::build_module(&context, program, precise_gc).map(|_| ())
 }
 
 pub fn emit_llvm(
     program: &Program,
     path: &Path,
     level: Option<OptLevel>,
+    precise_gc: bool,
 ) -> Result<(), Diagnostic> {
-    output::emit_llvm(program, path, level)
+    output::emit_llvm(program, path, level, precise_gc)
 }
 
 mod aggregates;
@@ -235,6 +241,7 @@ mod declarations;
 mod equality;
 mod expression_helpers;
 mod expressions;
+mod gc;
 mod globals;
 mod loops;
 mod matching;

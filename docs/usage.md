@@ -55,6 +55,38 @@ target/release/vacac examples/factorial.vca --check
 
 Check mode also builds and verifies the LLVM module, but writes no object or executable.
 
+## Precise garbage collection
+
+Use `--gc=precise` to enable the experimental non-moving mark/sweep collector.
+The default, `--gc=off`, keeps the legacy allocation behavior. The mode works
+with executable builds, `--run`, `--check`, and `--emit-llvm`.
+
+```sh
+target/release/vacac app.vca --gc=precise -O3 -o app
+VACA_GC_STATS=1 ./app
+```
+
+The collector traces reachable vectors and their initialized elements, owned
+strings, and closure environments. It follows managed values inside aggregates,
+including the active payload of an enum. Allocations and buffer growth can trigger
+collection, including reclamation of unreachable cycles. The heap is drained on
+return from `main`, `std::process::exit`, and compiler-generated traps.
+
+The program reads these settings at startup:
+
+| Environment variable | Effect |
+| --- | --- |
+| `VACA_GC_THRESHOLD` | Positive decimal minimum allocation budget in bytes. Defaults to 262,144. After each collection the budget is the larger of this value and the surviving managed heap size. |
+| `VACA_GC_STATS` | When present, write collection and allocation counters to stderr at exit. |
+| `VACA_GC_STRESS` | When present, collect before every allocation and growth. Useful for exercising roots in small programs. |
+
+`vacac` automatically compiles and links the bundled C runtime for executables
+and `--run`. When relinking a retained `.o` yourself, include the matching
+[`runtime/gc.c`](../runtime/gc.c), for example
+`cc -std=c11 -O2 app.o runtime/gc.c -lm -o app`. Emitted LLVM IR declares the
+same runtime ABI and needs the same support when linked. See [C FFI](c-ffi.md#precise-gc)
+for rules about managed addresses held by native code.
+
 ## Emitting LLVM IR
 
 Write the verified LLVM IR module to a text file without linking an executable:

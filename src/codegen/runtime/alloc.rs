@@ -1,6 +1,25 @@
 use super::super::*;
 
 impl<'ctx> Codegen<'ctx> {
+    pub(in crate::codegen) fn byte_allocator(&self) -> Result<FunctionValue<'ctx>, Diagnostic> {
+        let name = if self.precise_gc {
+            "vaca_gc_bytes"
+        } else {
+            "vaca_alloc"
+        };
+        self.module
+            .get_function(name)
+            .ok_or_else(|| "missing allocator runtime function".into())
+    }
+
+    pub(in crate::codegen) fn runtime_exit_name(&self) -> &'static str {
+        if self.precise_gc {
+            "vaca_gc_exit"
+        } else {
+            "exit"
+        }
+    }
+
     pub(in crate::codegen) fn emit_allocator_builtin(&mut self) -> Result<(), Diagnostic> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let size_type = self.i64_type();

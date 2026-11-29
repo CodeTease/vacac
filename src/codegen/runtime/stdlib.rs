@@ -3,10 +3,11 @@ use super::super::*;
 impl<'ctx> Codegen<'ctx> {
     /// Runtime C helpers must not reuse a user-defined Vaca function that
     /// happens to have the same LLVM symbol name.
-    fn reject_runtime_libc_collisions(
+    pub(in crate::codegen) fn reject_runtime_libc_collisions(
         &self,
         program: &Program,
         names: &[&str],
+        used_by: &str,
     ) -> Result<(), Diagnostic> {
         for name in names {
             if let Some(function) = program
@@ -17,7 +18,7 @@ impl<'ctx> Codegen<'ctx> {
                 return Err(Diagnostic::at(
                     function.span.into(),
                     format!(
-                        "function `{name}` conflicts with a C library function used by the standard library"
+                        "function `{name}` conflicts with a C library function used by {used_by}"
                     ),
                 ));
             }
@@ -32,7 +33,11 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         program: &Program,
     ) -> Result<(), Diagnostic> {
-        self.reject_runtime_libc_collisions(program, &["strstr", "snprintf"])?;
+        self.reject_runtime_libc_collisions(
+            program,
+            &["strstr", "snprintf"],
+            "the standard library",
+        )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i8_type = self.context.i8_type();
         let i64_type = self.i64_type();
@@ -149,10 +154,7 @@ impl<'ctx> Codegen<'ctx> {
                 .builder
                 .build_int_add(length, i64_type.const_int(1, false), "str.slice.size")
                 .map_err(|error| error.to_string())?;
-            let allocate = self
-                .module
-                .get_function("vaca_alloc")
-                .ok_or("missing allocator runtime function")?;
+            let allocate = self.byte_allocator()?;
             let result = self
                 .builder
                 .build_call(
@@ -292,10 +294,7 @@ impl<'ctx> Codegen<'ctx> {
         {
             let entry = self.context.append_basic_block(to_string, "entry");
             self.builder.position_at_end(entry);
-            let allocate = self
-                .module
-                .get_function("vaca_alloc")
-                .ok_or("missing allocator runtime function")?;
+            let allocate = self.byte_allocator()?;
             let buffer = self
                 .builder
                 .build_call(
@@ -367,6 +366,7 @@ impl<'ctx> Codegen<'ctx> {
                 "pow", "powf", "floor", "floorf", "ceil", "ceilf", "round", "roundf", "trunc",
                 "truncf",
             ],
+            "the standard library",
         )?;
         let f64_type = self.context.f64_type();
         let f32_type = self.context.f32_type();
@@ -412,7 +412,7 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         program: &Program,
     ) -> Result<(), Diagnostic> {
-        self.reject_runtime_libc_collisions(program, &["free"])?;
+        self.reject_runtime_libc_collisions(program, &["free"], "the standard library")?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
@@ -421,16 +421,15 @@ impl<'ctx> Codegen<'ctx> {
             .module
             .get_function("getchar")
             .ok_or("missing getchar runtime declaration")?;
-        let allocate = self
-            .module
-            .get_function("vaca_alloc")
-            .ok_or("missing allocator runtime function")?;
-        let free = self.module.get_function("free").unwrap_or_else(|| {
-            self.module.add_function(
-                "free",
-                self.context.void_type().fn_type(&[pointer.into()], false),
-                None,
-            )
+        let allocate = self.byte_allocator()?;
+        let free = (!self.precise_gc).then(|| {
+            self.module.get_function("free").unwrap_or_else(|| {
+                self.module.add_function(
+                    "free",
+                    self.context.void_type().fn_type(&[pointer.into()], false),
+                    None,
+                )
+            })
         });
         let ferror = self.module.get_function("ferror").unwrap_or_else(|| {
             self.module
@@ -830,14 +829,15 @@ impl<'ctx> Codegen<'ctx> {
             ),
         ] {
             self.builder.position_at_end(block);
-            let buffer = self
-                .builder
-                .build_load(pointer, buffer_slot, label)
-                .map_err(|error| error.to_string())?
-                .into_pointer_value();
-            self.builder
-                .build_call(free, &[buffer.into()], label)
-                .map_err(|error| error.to_string())?;
+            if let Some(free) = free {
+                let buffer = self
+                    .builder
+                    .build_load(pointer, buffer_slot, label)
+                    .map_err(|error| error.to_string())?;
+                self.builder
+                    .build_call(free, &[buffer.into()], label)
+                    .map_err(|error| error.to_string())?;
+            }
             self.builder
                 .build_return(Some(&status))
                 .map_err(|error| error.to_string())?;
@@ -907,15 +907,13 @@ impl<'ctx> Codegen<'ctx> {
         self.reject_runtime_libc_collisions(
             program,
             &["fopen", "fclose", "ferror", "fread", "fwrite"],
+            "the standard library",
         )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i8_type = self.context.i8_type();
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
-        let allocate = self
-            .module
-            .get_function("vaca_alloc")
-            .ok_or("missing allocator runtime function")?;
+        let allocate = self.byte_allocator()?;
         let strlen = self
             .module
             .get_function("strlen")
@@ -1564,7 +1562,7 @@ impl<'ctx> Codegen<'ctx> {
 
         let exit = self
             .module
-            .get_function("exit")
+            .get_function(self.runtime_exit_name())
             .ok_or("missing runtime exit declaration")?;
         let process_exit = self.module.add_function(
             "vaca_std_exit",

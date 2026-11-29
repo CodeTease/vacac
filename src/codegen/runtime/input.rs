@@ -9,7 +9,7 @@ impl<'ctx> Codegen<'ctx> {
             .module
             .add_function("getchar", i32_type.fn_type(&[], false), None);
         let exit = self.module.add_function(
-            "exit",
+            self.runtime_exit_name(),
             self.context.void_type().fn_type(&[i32_type.into()], false),
             None,
         );

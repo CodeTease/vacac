@@ -23,6 +23,7 @@ impl<'ctx> Codegen<'ctx> {
                     ));
                 }
                 let alloca = self.create_entry_alloca(ty, name)?;
+                self.root_slot(alloca, ty, true)?;
                 if ty != ValueType::Unit {
                     self.builder
                         .build_store(alloca, value)

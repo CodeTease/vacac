@@ -76,9 +76,10 @@ pub(super) fn emit_object(
     program: &Program,
     path: &Path,
     level: Option<OptLevel>,
+    precise_gc: bool,
 ) -> Result<(), Diagnostic> {
     let context = Context::create();
-    let module = Codegen::build_module(&context, program)?;
+    let module = Codegen::build_module(&context, program, precise_gc)?;
     let settings = BackendSettings::for_level(level);
     let machine = target_machine(settings)?;
     prepare_module(&module, &machine, settings)?;
@@ -91,9 +92,10 @@ pub(super) fn emit_llvm(
     program: &Program,
     path: &Path,
     level: Option<OptLevel>,
+    precise_gc: bool,
 ) -> Result<(), Diagnostic> {
     let context = Context::create();
-    let module = Codegen::build_module(&context, program)?;
+    let module = Codegen::build_module(&context, program, precise_gc)?;
     let settings = BackendSettings::for_level(level);
     let machine = target_machine(settings)?;
     prepare_module(&module, &machine, settings)?;

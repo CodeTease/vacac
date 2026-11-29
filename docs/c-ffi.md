@@ -23,7 +23,7 @@ Raw pointers may target nested pointers and other legal raw-pointer pointees. Sa
 
 ## Strings
 
-A `str` argument is passed as a pointer to its existing bytes. Vaca does not copy the string or transfer ownership; C must not modify or free it. String literals and concatenation results live until process exit.
+A `str` argument is passed as a pointer to its existing bytes. Vaca does not copy the string or transfer ownership; C must not modify or free it. String literals live until process exit. In the default allocation mode, concatenation results also live until process exit.
 
 A `str` result is treated as a borrowed, NUL-terminated C string. The returned buffer must remain readable and unchanged for as long as Vaca uses the string; static immutable storage is the simplest choice. Vaca copies no bytes and cannot validate a foreign pointer beyond a `NULL` check. A `NULL` direct `str` result is a fatal runtime error (process status 1) so a null pointer is never observed as a Vaca `str`. Raw-pointer results may be null and should be compared with typed null.
 
@@ -43,6 +43,34 @@ if missing == null::<*const Item>() {
 Form pointers to local or global storage with `&raw const place` or `&raw mut place`, including struct fields, fixed-array elements, and vector elements. Vector element pointers point into the vector's current backing storage. A later `vec_push` through any alias may relocate that storage, so reacquire the pointer afterward and never let C retain it beyond the storage's lifetime.
 
 Dereferencing a raw pointer, including one returned by C, has **no runtime validity, lifetime, or alignment check**. Vaca's struct, enum, vector, and closure layouts are not a promised C ABI. Pass scalar subplaces when C needs typed access, and use pointers to other Vaca values only as opaque handles.
+
+## Precise GC
+
+With `--gc=precise`, managed allocations stay at fixed addresses. The compiler
+keeps typed string and pointer arguments live for a synchronous C call, even if
+the call synchronously reenters Vaca on the same thread. A typed string or raw
+pointer into the managed heap keeps its containing allocation alive. The collector
+does not scan native storage or follow arbitrary raw pointers into it. Foreign
+string results outside the heap are still borrowed from C; C owns their lifetime.
+
+Native code that retains a managed address after the call can pin it before
+returning and unpin it when done. These are C-side functions available in a
+precise-GC build; calls to them are balanced and must run on the Vaca thread:
+
+```c
+void vaca_gc_pin(const void *address);
+void vaca_gc_unpin(const void *address);
+```
+
+Pinning keeps the containing managed allocation and its traced contents alive.
+For a vector element it pins the current buffer; later growth can replace the
+vector's buffer, so a saved pointer does not become a pointer into the new buffer.
+Pinning has no effect on stack addresses, literals, or native allocations. Raw
+pointers to Vaca locals are valid only while their lexical storage is live.
+Native code must release its own resources, must not free or directly resize
+Vaca-managed storage, and must finish using pinned addresses before Vaca exits.
+The prototype assumes one mutator; unwinding across Vaca frames (e.g. with
+`longjmp`) and reentry from another thread are unsupported.
 
 ## Linking native code
 

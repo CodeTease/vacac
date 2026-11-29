@@ -28,6 +28,7 @@ impl Checker {
                     | "vaca_vec_new"
                     | "vaca_vec_push"
             ) || crate::ast::is_std_intrinsic(&global.name)
+                || global.name.starts_with("vaca_gc_")
             {
                 return Err(at(
                     global.span,
@@ -165,6 +166,7 @@ impl Checker {
                     | "vaca_vec_new"
                     | "vaca_vec_push"
             ) || crate::ast::is_std_intrinsic(&function.name)
+                || function.name.starts_with("vaca_gc_")
             {
                 return Err(at(
                     function.span,
@@ -308,6 +310,7 @@ impl Checker {
             }
             if RESERVED_LINK_SYMBOLS.contains(&function.link_name.as_str())
                 || crate::ast::is_std_intrinsic(&function.link_name)
+                || function.link_name.starts_with("vaca_gc_")
             {
                 return Err(at(
                     function.span,
