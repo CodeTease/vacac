@@ -203,10 +203,7 @@ impl<'ctx> Codegen<'ctx> {
                     ValueType::Reference(_) | ValueType::MutableReference(_)
                 ) && !*immutable
                 {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        "reference bindings must be immutable".to_string(),
-                    ));
+                    return Err(crate::diagnostic::immutable_reference_binding(*span));
                 }
                 let ty = match ty {
                     Some(ty) => self.resolve_type(ty, *span)?,

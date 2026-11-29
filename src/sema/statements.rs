@@ -84,7 +84,7 @@ impl Checker {
                     Some(Type::Reference(_, _) | Type::MutableReference(_, _))
                 ) && !*immutable
                 {
-                    return Err(at(*span, "reference bindings must be immutable"));
+                    return Err(crate::diagnostic::immutable_reference_binding(*span));
                 }
                 let previous_mutable_borrow_permission = self.allow_mutable_borrow_initializer;
                 let previous_shared_borrow_permission = self.allow_shared_borrow;
@@ -169,7 +169,7 @@ impl Checker {
                     ValueType::Reference(_) | ValueType::MutableReference(_)
                 ) && !*immutable
                 {
-                    return Err(at(*span, "reference bindings must be immutable"));
+                    return Err(crate::diagnostic::immutable_reference_binding(*span));
                 }
                 if matches!(value, Expr::Array(elements, _) if elements.is_empty()) && ty.is_none()
                 {

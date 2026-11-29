@@ -8,6 +8,7 @@ struct Symbol {
     module: String,
     public: bool,
     kind: &'static str,
+    span: crate::ast::Span,
 }
 
 /// One `use` declaration, keyed in `Scope::imports` by declaring module and
@@ -231,7 +232,8 @@ fn check_import_visibility(
     Err(Diagnostic::at(
         span.into(),
         format!("{} `{imported}` is private", symbol.kind),
-    ))
+    )
+    .with_note_at(symbol.span.into(), "declared here without `pub`"))
 }
 
 /// Import names that cannot be bound because the compiler already provides a
@@ -563,6 +565,7 @@ fn add_symbol(
             module: module.into(),
             public,
             kind,
+            span,
         },
     );
     Ok(())
@@ -654,7 +657,8 @@ fn resolve_reference(
         return Err(Diagnostic::at(
             span.into(),
             format!("{} `{}` is private", symbol.kind, name),
-        ));
+        )
+        .with_note_at(symbol.span.into(), "declared here without `pub`"));
     }
     Ok(symbol.qualified.clone())
 }
@@ -700,7 +704,8 @@ fn resolve_canonical_reference(
         return Err(Diagnostic::at(
             span.into(),
             format!("{} `{original}` is private", symbol.kind),
-        ));
+        )
+        .with_note_at(symbol.span.into(), "declared here without `pub`"));
     }
     Ok(root_value_identity(
         &symbol.qualified,

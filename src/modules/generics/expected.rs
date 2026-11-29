@@ -91,19 +91,45 @@ impl Specializer {
                     })?;
                 *name = concrete_name;
                 type_arguments.clear();
-                for (field_name, value, field_span) in fields {
+                let supplied_fields = fields
+                    .iter()
+                    .map(|(name, _, _)| name.clone())
+                    .collect::<Vec<_>>();
+                for (field_name, value, field_span) in fields.iter_mut() {
                     let field = declaration
                         .fields
                         .iter()
                         .find(|field| field.name == *field_name)
                         .ok_or_else(|| {
-                            Diagnostic::at(
+                            let mut error = Diagnostic::at(
                                 (*field_span).into(),
                                 format!(
                                     "struct `{}` has no field `{field_name}`",
                                     declaration.name
                                 ),
-                            )
+                            );
+                            let candidates = declaration
+                                .fields
+                                .iter()
+                                .filter(|candidate| {
+                                    candidate.name != field_name.as_str()
+                                        && !supplied_fields.contains(&candidate.name)
+                                })
+                                .map(|candidate| candidate.name.as_str());
+                            if let Some(suggested) =
+                                crate::suggest::closest_match(field_name, candidates)
+                            {
+                                error = error.with_fix(
+                                    format!("replace `{field_name}` with `{suggested}`"),
+                                    crate::diagnostic::Applicability::MaybeIncorrect,
+                                    crate::diagnostic::TextEdit::new(
+                                        (*field_span).into(),
+                                        field_name.clone(),
+                                        suggested,
+                                    ),
+                                );
+                            }
+                            error
                         })?;
                     self.process_expr_with_expected(
                         value,

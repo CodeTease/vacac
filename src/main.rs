@@ -6,6 +6,7 @@ mod lexer;
 mod modules;
 mod parser;
 mod sema;
+mod suggest;
 
 use diagnostic::{Diagnostic, DiagnosticSet};
 use std::ffi::OsString;

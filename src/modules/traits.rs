@@ -1272,7 +1272,8 @@ fn reject_overlapping_impls(registry: &TraitRegistry) -> Result<(), Diagnostic> 
                             type_name(&left.target),
                             type_name(&right.target)
                         ),
-                    ));
+                    )
+                    .with_note_at(left.span.into(), "conflicting implementation declared here"));
                 }
             }
         }
