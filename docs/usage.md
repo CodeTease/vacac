@@ -88,7 +88,7 @@ Omitting the flag preserves the historical behavior: no IR optimization passes a
 
 `--check` and `--emit-llvm` are exclusive output modes and cannot be combined with `-o` or `--emit-obj`. `--run` is also exclusive with other output modes and output paths.
 
-Use `--quiet` (or `-q`) to suppress success messages, and `--json` to emit errors as JSON for tools. `--help` lists all options and `--version` prints the compiler version.
+Use `--quiet` (or `-q`) to suppress success messages, and `--json` to emit errors as JSON for tools. JSON diagnostics may include related notes and suggested edits; see [Diagnostics](diagnostics.md) for the schema. `--help` lists all options and `--version` prints the compiler version.
 
 ## Linking native code
 
