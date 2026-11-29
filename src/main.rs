@@ -583,6 +583,11 @@ fn backend_diagnostic(
         error = error.with_sources(&program.sources);
     } else if error.span.is_some() && !program.sources.is_empty() {
         error.source_id = Some(0);
+        if let Some(span) = error.span.as_mut()
+            && span.file.is_none()
+        {
+            span.file = Some(0);
+        }
         error = error.with_sources(&program.sources);
     } else if error.span.is_none() {
         error.file = Some(root_path.display().to_string());
