@@ -68,6 +68,11 @@ static Object *header(const void *data) {
 
 _Noreturn void vaca_gc_exit(int status);
 
+static _Noreturn void gc_fatal(const char *message) {
+    fprintf(stderr, "vaca: %s\n", message);
+    vaca_gc_exit(1);
+}
+
 static size_t base_hash(uintptr_t address) {
     uint64_t value = (uint64_t)address;
     value ^= value >> 33;
@@ -93,11 +98,11 @@ static void base_rehash(size_t capacity) {
         capacity = 64;
     }
     if (capacity > SIZE_MAX / sizeof(*base_index)) {
-        vaca_gc_exit(1);
+        gc_fatal("GC metadata table is too large");
     }
     Object **table = calloc(capacity, sizeof(*table));
     if (!table) {
-        vaca_gc_exit(1);
+        gc_fatal("cannot allocate the GC metadata table");
     }
     free(base_index);
     base_index = table;
@@ -159,7 +164,7 @@ static void base_insert(Object *object) {
         size_t capacity = base_capacity;
         if ((base_count + base_tombstones + 1) * 4 >= base_capacity * 3) {
             if (base_capacity > SIZE_MAX / 2) {
-                vaca_gc_exit(1);
+                gc_fatal("GC metadata table is too large");
             }
             capacity = base_capacity * 2;
         }
@@ -265,11 +270,11 @@ static int compare_addresses(const void *left, const void *right) {
 static void build_address_index(void) {
     if (index_capacity < object_count) {
         if (object_count > SIZE_MAX / sizeof(*address_index)) {
-            vaca_gc_exit(1);
+            gc_fatal("GC address index is too large");
         }
         Object **index = realloc(address_index, object_count * sizeof(*index));
         if (!index) {
-            vaca_gc_exit(1);
+            gc_fatal("cannot allocate the GC address index");
         }
         address_index = index;
         index_capacity = object_count;
@@ -333,7 +338,7 @@ void vaca_gc_pin(const void *pointer) {
     Object *object = find_owner(pointer);
     if (object) {
         if (object->pins == SIZE_MAX) {
-            vaca_gc_exit(1);
+            gc_fatal("managed allocation pin count overflow");
         }
         if (!object->pins++) {
             ++pinned_objects;
@@ -405,7 +410,7 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         size = 1;
     }
     if (size > SIZE_MAX - offsetof(Object, data)) {
-        vaca_gc_exit(1);
+        gc_fatal("managed allocation size overflow");
     }
     size_t bytes = offsetof(Object, data) + (size_t)size;
     if (stress || debt >= budget || bytes >= budget - debt) {
@@ -414,11 +419,11 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         debt = 0;
     }
     if (bytes > SIZE_MAX - live_bytes || bytes > SIZE_MAX - debt) {
-        vaca_gc_exit(1);
+        gc_fatal("managed heap accounting overflow");
     }
     Object *object = malloc(bytes);
     if (!object) {
-        vaca_gc_exit(1);
+        gc_fatal("managed heap allocation failed");
     }
     *object = (Object){.next = objects, .scan = scan, .size = (size_t)size, .count = 1};
     objects = object;
@@ -463,7 +468,7 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
         uint64_t capacity = vector->capacity ? vector->capacity * 2 : 4;
         uint64_t width = stride ? stride : 1;
         if (capacity < vector->capacity || capacity > SIZE_MAX / width) {
-            vaca_gc_exit(1);
+            gc_fatal("vector capacity overflow");
         }
         Object *buffer = allocate(capacity * width, vector->scan_element, header(vector));
         buffer->count = (size_t)vector->length;
@@ -483,7 +488,7 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
 
 void vaca_gc_vec_truncate(Vector *vector, uint64_t length) {
     if (length > vector->length) {
-        vaca_gc_exit(1);
+        gc_fatal("vector truncation length is invalid");
     }
     vector->length = length;
     if (vector->data) {
