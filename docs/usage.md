@@ -103,6 +103,32 @@ native reference is no longer needed. Vectors are non-moving until growth
 replaces their buffer, so a saved element pointer remains valid only while that
 buffer is current.
 
+### Current scanner limits
+
+Managed aggregates and closure environments already have typed scanners. A
+struct, tuple, fixed array, active enum payload, vector element, or closure
+capture is scanned according to its declared type, so a managed string, vector,
+closure, aggregate, or raw pointer stored there remains reachable.
+
+Safe references (`&T` and `&mut T`) do not appear in those scanners because
+Vaca does not currently allow a reference to be captured, stored in an
+aggregate or global, or returned through a function value. References are
+lexical loans over stack or global places and are not themselves managed
+objects. Adding reference-bearing managed aggregates requires the corresponding
+safe-reference storage rules (and benefits from NLL); until then such a program
+is rejected by the type checker rather than leaving an untraced pointer behind.
+**Requires safe references in managed aggregates.**
+
+Weak references do not exist yet. A weak reference needs separate weak-marking
+and clearing semantics so that it does not keep its target alive but becomes
+invalid when the target is reclaimed; it is not approximated by a raw pointer.
+**Requires a weak-reference language feature.**
+
+References inside closures and globals are likewise prohibited today, so there
+is no closure or global scanner path for them. Expanding those scanners should
+land together with the reference-storage feature rather than accepting a
+reference the collector cannot trace.
+
 With `--gc=off`, allocations are retained until process exit. The
 `std::gc::is_precise` query distinguishes the two modes, and `std::gc::collect`
 is a no-op when precise collection is disabled.

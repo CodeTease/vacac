@@ -82,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/test-gc-sanitizers.sh`. Native helpers are built in plain and
   instrumented forms, and `gc/mixed_workload.vca` combines strings, vectors,
   closures, enums, aggregates, a closure cycle, and pinned C FFI.
+- The GC scanner boundary is documented: managed aggregates and closures have
+  typed scanners, while safe references cannot yet be stored in managed
+  storage and weak references do not exist. Reference-bearing aggregates and
+  weak-reference scanning are marked as requiring those language features.
 
 ### Changed
 
