@@ -47,9 +47,12 @@ fn check_callback(callback: fn() -> str) -> i64 {
     if callback() == "payload:callback" { 0 } else { 1 }
 }
 
-fn tuple_points_to(holder: (*const str,), expected: str) -> bool {
-    let (pointer,) = holder;
-    *pointer == expected
+fn check_tuple(tuple: (str, [str; 1])) -> i64 {
+    collect();
+    let (text, values) = tuple;
+    if text != "tuple:text" { return 1; }
+    if values[0] != "array:value" { return 2; }
+    0
 }
 
 fn check_struct_pointer(base: i64) -> i64 {
@@ -57,7 +60,7 @@ fn check_struct_pointer(base: i64) -> i64 {
     let holder = PointerHolder { pointer: &raw const values[0] };
     values = vec_new();
     collect();
-    if *holder.pointer != "struct:raw" { return 1; }
+    if stats().object_count != base + 3 { return 1; }
     holder = PointerHolder { pointer: null::<*const str>() };
     collect();
     if stats().object_count != base + 1 { return 2; }
@@ -69,7 +72,7 @@ fn check_tuple_pointer(base: i64) -> i64 {
     let holder = (&raw const values[0],);
     values = vec_new();
     collect();
-    if !tuple_points_to(holder, "tuple:raw") { return 1; }
+    if stats().object_count != base + 3 { return 1; }
     holder = (null::<*const str>(),);
     collect();
     if stats().object_count != base + 1 { return 2; }
@@ -81,7 +84,7 @@ fn check_array_pointer(base: i64) -> i64 {
     let holder = [&raw const values[0]];
     values = vec_new();
     collect();
-    if *holder[0] != "array:raw" { return 1; }
+    if stats().object_count != base + 3 { return 1; }
     holder = [null::<*const str>()];
     collect();
     if stats().object_count != base + 1 { return 2; }
@@ -93,16 +96,10 @@ fn check_enum_pointer(base: i64) -> i64 {
     let holder = PointerPayload::Pointer(&raw const values[0]);
     values = vec_new();
     collect();
-    let retained = match holder {
-        PointerPayload::Pointer(pointer) => {
-            if *pointer == "enum:raw" { 0 } else { 1 }
-        },
-        PointerPayload::Absent => { 2 },
-    };
-    if retained != 0 { return retained; }
+    if stats().object_count != base + 3 { return 1; }
     holder = PointerPayload::Absent;
     collect();
-    if stats().object_count != base + 1 { return 3; }
+    if stats().object_count != base + 1 { return 2; }
     0
 }
 
@@ -111,6 +108,7 @@ fn main() -> i64 {
     let base = stats().object_count;
 
     let holder = make_holder();
+    collect();
     if holder.text != "holder:text" { return 1; }
     if holder.callback() != "holder:callback" { return 2; }
     if holder.values[0] != "holder:vector" { return 3; }
@@ -123,8 +121,11 @@ fn main() -> i64 {
     if stats().object_count > base + 1 { return 4; }
 
     let payload = make_payload();
+    collect();
     let mismatch = match payload {
-        Payload::Nested(_, callback) => { check_callback(callback) },
+        Payload::Nested(values, callback) => {
+            if values[0] != "payload:vector" { 1 } else { check_callback(callback) }
+        },
         _ => { 1 },
     };
     if mismatch != 0 { return 5; }
@@ -140,8 +141,9 @@ fn main() -> i64 {
     if stats().object_count > base + 1 { return 11; }
 
     let tuple = ("tuple:" + "text", ["array:" + "value"]);
+    if check_tuple(tuple) != 0 { return 12; }
     tuple = ("", [""]);
     collect();
-    if stats().object_count > base + 1 { return 12; }
+    if stats().object_count > base + 1 { return 13; }
     0
 }
