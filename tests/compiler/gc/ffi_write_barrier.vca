@@ -20,11 +20,13 @@ fn main() -> i64 {
         vec_push(values, "barrier:native:" + "value");
     }
     const slot = &raw mut values[0];
+    const minors_before = stats().minor_collections;
     native_store(slot, "barrier:native:" + "young");
-    if churn(3000) != 0 {
+    if churn(10000) != 0 {
         return 2;
     }
-    if stats().minor_collections == 0 {
+    const after = stats();
+    if after.minor_collections <= minors_before {
         return 3;
     }
     if values[0] != "barrier:native:young" {
