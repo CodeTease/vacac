@@ -86,6 +86,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   typed scanners, while safe references cannot yet be stored in managed
   storage and weak references do not exist. Reference-bearing aggregates and
   weak-reference scanning are marked as requiring those language features.
+- The collector's single-mutator restriction is documented: root frames, object
+  lists, pins, registered roots, and statistics are process-global, and there is
+  no collector lock or stop-the-world protocol. Native callbacks must reenter on
+  the Vaca thread; cross-thread root frames and collection are marked as
+  requiring async/await and concurrency.
 
 ### Changed
 

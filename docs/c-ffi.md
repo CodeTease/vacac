@@ -164,7 +164,9 @@ addresses, literals, or native allocations. Raw pointers to Vaca locals are vali
 only while their lexical storage is live. Native code must release its own
 resources, must not free or directly resize Vaca-managed storage, and must finish
 using pinned addresses before Vaca exits. Unwinding across Vaca frames (e.g. with
-`longjmp`) and reentry from another thread are unsupported.
+`longjmp`) and reentry from another thread are unsupported. The collector and
+all native hooks are single-threaded; see
+[Threading and root frames](usage.md#threading-and-root-frames).
 
 `VACA_GC_STAT_LIVE_BYTES` reports live object footprints after size-class
 rounding, including object headers; it does not include free slots retained by

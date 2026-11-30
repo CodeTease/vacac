@@ -129,6 +129,23 @@ is no closure or global scanner path for them. Expanding those scanners should
 land together with the reference-storage feature rather than accepting a
 reference the collector cannot trace.
 
+### Threading and root frames
+
+Vaca programs and the precise collector are single-threaded. Active root
+frames, the young and old object lists, pin and registered-root state, and
+collection statistics are process-global statics rather than thread-local
+state. The runtime has no mutex, collector lock, or stop-the-world handshake,
+and Vaca has no thread or async/await APIs today.
+
+A C callback may reenter Vaca only synchronously on the Vaca mutator thread.
+Starting a native thread that accesses managed storage, allocates, grows a
+vector, pins or unpins, registers or unregisters a root, calls
+`vaca_gc_collect`, or enters Vaca is unsupported and can corrupt the heap or
+root state. Finish native callbacks and release pins and roots before the
+process exits. Full support requires thread-local root frames plus per-thread
+locking or a stop-the-world protocol across multiple mutators, and should land
+with the broader concurrency model. **Requires async/await and concurrency.**
+
 With `--gc=off`, allocations are retained until process exit. The
 `std::gc::is_precise` query distinguishes the two modes, and `std::gc::collect`
 is a no-op when precise collection is disabled.
