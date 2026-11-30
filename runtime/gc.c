@@ -50,13 +50,17 @@ _Static_assert(offsetof(Object, data) % _Alignof(max_align_t) == 0,
 #define OBJECT_OLD ((size_t)1 << 1)
 #define OBJECT_GRAY ((size_t)1 << 2)
 #define OBJECT_ELEMENT_SCAN ((size_t)1 << 3)
-#define OBJECT_PIN_UNIT ((size_t)1 << 4)
+#define OBJECT_DIRTY ((size_t)1 << 4)
+#define OBJECT_RESCAN ((size_t)1 << 5)
+#define OBJECT_PIN_UNIT ((size_t)1 << 6)
+#define OBJECT_PIN_SHIFT 6
 #define OBJECT_PIN_MAX (SIZE_MAX / OBJECT_PIN_UNIT)
 #define OBJECT_FLAG_MASK \
-    (OBJECT_MARKED | OBJECT_OLD | OBJECT_GRAY | OBJECT_ELEMENT_SCAN)
+    (OBJECT_MARKED | OBJECT_OLD | OBJECT_GRAY | OBJECT_ELEMENT_SCAN \
+     | OBJECT_DIRTY | OBJECT_RESCAN)
 
 static size_t object_pin_count(const Object *object) {
-    return object->pins_and_flags >> 4;
+    return object->pins_and_flags >> OBJECT_PIN_SHIFT;
 }
 
 /* The first three fields are also read directly by generated LLVM code. */
@@ -920,10 +924,11 @@ static void remark(Object *object) {
     }
     if (!(object->pins_and_flags & OBJECT_MARKED)) {
         mark(object);
-    } else {
+    } else if (!(object->pins_and_flags & OBJECT_RESCAN)) {
         /* A partially scanned gray object may have passed the written slot.
-         * Rescan from the start so the new value cannot be missed. */
-        object->pins_and_flags |= OBJECT_GRAY;
+         * Coalesce repeated requests for a restart until the offset-zero entry
+         * has actually been consumed. */
+        object->pins_and_flags |= OBJECT_GRAY | OBJECT_RESCAN;
         mark_push(object, 0);
     }
 }
@@ -1169,6 +1174,9 @@ static void remembered_clear(void) {
 }
 
 static void dirty_add(Object *object) {
+    if (object->pins_and_flags & OBJECT_DIRTY) {
+        return;
+    }
     if (dirty_count == dirty_capacity) {
         size_t capacity = dirty_capacity ? dirty_capacity * 2 : 64;
         if (capacity < dirty_capacity) {
@@ -1183,10 +1191,14 @@ static void dirty_add(Object *object) {
         dirty_objects = objects;
         dirty_capacity = capacity;
     }
+    object->pins_and_flags |= OBJECT_DIRTY;
     dirty_objects[dirty_count++] = object;
 }
 
 static void dirty_clear(void) {
+    for (size_t i = 0; i < dirty_count; ++i) {
+        dirty_objects[i]->pins_and_flags &= ~OBJECT_DIRTY;
+    }
     dirty_count = 0;
 }
 
@@ -1513,11 +1525,14 @@ static void major_mark_slice(size_t budget, int complete) {
         if (!complete && work >= budget) {
             break;
         }
-        if (deadline && now_nanoseconds() >= deadline) {
+        if (deadline && work && now_nanoseconds() >= deadline) {
             break;
         }
         MarkEntry entry = mark_stack[--mark_count];
         Object *object = entry.object;
+        if (entry.offset == 0) {
+            object->pins_and_flags &= ~OBJECT_RESCAN;
+        }
         if ((object->pins_and_flags & OBJECT_ELEMENT_SCAN) && object->scan) {
             if (entry.offset >= object->count) {
                 object->pins_and_flags &= ~OBJECT_GRAY;
