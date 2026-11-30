@@ -84,6 +84,74 @@ fn build_native_pin_helper() -> (PathBuf, PathBuf) {
     build_native_helper("pin", include_str!("gc/ffi_pin_helper.c"))
 }
 
+fn build_gc_failure_probe() -> (PathBuf, PathBuf) {
+    let unique = NATIVE_GC_HELPERS.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "vacac-gc-failure-probe-{}-{unique}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let probe_source = directory.join("failure_probe.c");
+    fs::write(&probe_source, include_str!("gc/failure_probe.c")).unwrap();
+    let runtime_object = directory.join("gc.o");
+    let probe_object = directory.join("failure_probe.o");
+    let probe = directory.join("failure_probe");
+
+    let compile_runtime = Command::new("cc")
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .arg("-I")
+        .arg(&runtime)
+        .args([
+            "-Dmalloc=test_malloc",
+            "-Dcalloc=test_calloc",
+            "-Drealloc=test_realloc",
+            "-Dfree=test_free",
+        ])
+        .arg("-c")
+        .arg(runtime.join("gc.c"))
+        .arg("-o")
+        .arg(&runtime_object)
+        .output()
+        .unwrap();
+    assert!(
+        compile_runtime.status.success(),
+        "failed to build GC runtime probe object:\n{}",
+        String::from_utf8_lossy(&compile_runtime.stderr)
+    );
+
+    let compile_probe = Command::new("cc")
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .arg("-I")
+        .arg(&runtime)
+        .arg("-c")
+        .arg(&probe_source)
+        .arg("-o")
+        .arg(&probe_object)
+        .output()
+        .unwrap();
+    assert!(
+        compile_probe.status.success(),
+        "failed to build GC failure probe:\n{}",
+        String::from_utf8_lossy(&compile_probe.stderr)
+    );
+
+    let link = Command::new("cc")
+        .arg(&probe_object)
+        .arg(&runtime_object)
+        .arg("-o")
+        .arg(&probe)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "failed to link GC failure probe:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    (directory, probe)
+}
+
 #[test]
 fn precise_roots_survive_a_collection_at_every_allocation() {
     let source = include_str!("gc/roots.vca");
@@ -351,6 +419,10 @@ fn precise_gc_settings_validate_and_shape_pacing() {
     let stderr = String::from_utf8_lossy(&limited.stderr);
     assert!(stderr.contains("managed heap limit exceeded"), "{stderr}");
     assert!(stderr.contains("VACA_GC_MAX_HEAP=1024"), "{stderr}");
+    assert!(stderr.contains("site=allocate"), "{stderr}");
+    assert!(stderr.contains("requested_bytes="), "{stderr}");
+    assert!(stderr.contains("live_bytes="), "{stderr}");
+    assert!(stderr.contains("objects="), "{stderr}");
 
     for (name, value) in [
         ("VACA_GC_THRESHOLD", ""),
@@ -383,6 +455,64 @@ fn precise_gc_settings_validate_and_shape_pacing() {
     }
 
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn precise_gc_failure_diagnostics_identify_the_failed_operation_and_heap_state() {
+    let (directory, probe) = build_gc_failure_probe();
+    for (mode, site, message, objects) in [
+        (
+            "allocation",
+            "allocate",
+            "managed heap allocation failed",
+            "0",
+        ),
+        (
+            "metadata",
+            "base_rehash",
+            "cannot allocate the GC metadata table",
+            "1",
+        ),
+        (
+            "address-index",
+            "build_address_index",
+            "cannot allocate the GC address index",
+            "1",
+        ),
+        (
+            "root",
+            "root_register",
+            "cannot allocate a native GC root",
+            "0",
+        ),
+    ] {
+        let mut command = Command::new(&probe);
+        clear_gc_environment(&mut command);
+        let run = command
+            .arg(mode)
+            .env("VACA_GC_STATS", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{mode}: {run:?}");
+        assert!(stderr.contains(message), "{mode}: {stderr}");
+        assert!(stderr.contains(&format!("site={site}")), "{mode}: {stderr}");
+        assert!(stderr.contains("requested_bytes="), "{mode}: {stderr}");
+        assert!(stderr.contains("live_bytes="), "{mode}: {stderr}");
+        assert!(
+            stderr.contains(&format!("objects={objects}")),
+            "{mode}: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("objects_at_exit={objects}")),
+            "failure must still drain the heap: {mode}: {stderr}"
+        );
+        assert!(
+            stderr.contains("vaca_gc allocations="),
+            "failure must keep the exit summary: {mode}: {stderr}"
+        );
+    }
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
