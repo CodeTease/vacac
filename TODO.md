@@ -45,7 +45,7 @@
 * [x] Add root-liveness tests for statement, branch, match-arm, loop back-edge, and `break`/`continue` boundaries; assert dead objects are reclaimed while the program is still running, not only during the final drain.
 * [x] Add a cycle test (for example a `Vec<fn() -> str>` whose closure captures that vector) and assert the cycle is reclaimed.
 * [x] Cover mixed aggregate roots and inactive enum payloads: strings, vectors, closures, and raw pointers inside structs, tuples, arrays, and enums; verify dead payloads do not retain objects.
-* [ ] Add a same-thread native callback test that re-enters Vaca and allocates while native code holds a pinned pointer.
+* [x] Add a same-thread native callback test that re-enters Vaca and allocates while native code holds a pinned pointer. `gc/ffi_pin_callback.vca` pins a managed string, drives a Vaca allocation function by symbol, forces collections from the reentered code and from native `vaca_gc_collect`, and asserts the pin survives at `-O0`/`-O3` with and without `VACA_GC_STRESS=1`; the heap is empty before exit.
 * [x] Record `object_count` before the final drain so `objects_at_exit` reports the actual live set.
 
 ## Runtime API and diagnostics
