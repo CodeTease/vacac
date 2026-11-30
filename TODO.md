@@ -74,7 +74,7 @@
 * [ ] Extend scanners when safe references or heap-allocated aggregates become legal: references into managed storage, weak references if added, and tests for references inside closures/globals (references are currently prohibited there).
 * [ ] Prepare for concurrency: thread-local root frames and a mutex or stop-the-world protocol for multiple mutators, or enforce and document the single-thread restriction at runtime. `frames`, `objects`, and pin counts are global statics today.
 * [x] Document the object model in `docs/usage.md` and `docs/c-ffi.md`: exactly which types are traced, that native memory and arbitrary pointers are not, how interior pointers and pins interact, and why `--gc=off` retains until exit.
-* [ ] Expand the precise-GC CI matrix with Valgrind/ASan for every fixture and a mixed workload (strings, vectors, closures, enums, aggregates, FFI) at `-O0` and `-O3`.
+* [x] Expand the precise-GC CI matrix with Valgrind/ASan for every fixture and a mixed workload (strings, vectors, closures, enums, aggregates, FFI) at `-O0` and `-O3`. `scripts/test-gc-sanitizers.sh` builds every `tests/compiler/gc/*.vca` fixture at both levels, runs it under Valgrind memcheck, relinks the same object with AddressSanitizer/UndefinedBehaviorSanitizer and the bundled runtime, and runs it again. Native helpers are built in plain and instrumented forms; `gc/mixed_workload.vca` adds a combined strings/vectors/closures/enums/aggregates/cycles/FFI workload.
 
 # Standard Library
 

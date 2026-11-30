@@ -420,6 +420,33 @@ fn precise_native_write_barrier_retains_a_young_vector_element() {
 }
 
 #[test]
+fn precise_mixed_workload_covers_managed_values_and_ffi() {
+    let (helper_directory, object) =
+        build_native_helper("mixed-workload", include_str!("gc/mixed_workload_helper.c"));
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-mixed-workload-{level}");
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/mixed_workload.vca"),
+            &name,
+            &[
+                "--gc=precise",
+                level,
+                "--link-object",
+                object.to_str().unwrap(),
+                "-o",
+                "program",
+            ],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        let run = run_with_gc_settings(&dir.join("program"), &[("VACA_GC_STRESS", "1")]);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(run.status.success(), "{level}: {run:?}");
+        assert_eq!(run.stdout, b"3598\nmixed:\n", "{level}: {run:?}");
+    }
+    fs::remove_dir_all(helper_directory).unwrap();
+}
+
+#[test]
 fn precise_runtime_helper_growth_survives_long_inputs() {
     let input_directory =
         std::env::temp_dir().join(format!("vacac-gc-helpers-{}", std::process::id()));

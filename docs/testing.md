@@ -48,18 +48,21 @@ The precise tracing collector is covered by its dedicated integration tests, and
 | `VACA_GC_INCREMENTAL=0/1` | Compiled programs | Select sliced major cycles (default on) or stop-the-world majors. Use a small `VACA_GC_NURSERY`, `VACA_GC_THRESHOLD`, and `VACA_GC_SLICE_OBJECTS` for stress runs. |
 | `VACA_GC_VERIFY=1` | Compiled programs | Verify that no old object points at an unmarked young object before a minor sweep. |
 
-The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. It also runs the vector-growth and long-input runtime-helper fixtures under Valgrind with `VACA_GC_STRESS=1`, and repeats the GC integration fixtures with the generational and incremental stress modes. The helper fixture reads a 20,000-byte line and a 50,000-byte file so that `read_line`, `read_to_string`, `slice`, and `to_string` all grow managed buffers, then verifies that the grown buffers are reclaimed under both full-major and tiny-slice incremental cycles. The equivalent local commands are:
+The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. A separate sanitizer matrix compiles every `tests/compiler/gc/*.vca` fixture at `-O0` and `-O3`, runs it under Valgrind memcheck, then relinks the same object with `cc -fsanitize=address,undefined` plus the bundled runtime and runs it again. Native helpers are built in both plain and sanitizer-instrumented forms. The suite includes the mixed workload, which covers strings, vectors, closures, enums, aggregates, cycles, and C FFI, and the long-input helper fixture, which reads a 20,000-byte line and a 50,000-byte file so that `read_line`, `read_to_string`, `slice`, and `to_string` all grow managed buffers.
+
+Run the matrix locally with:
+
+```sh
+cargo build --release
+scripts/test-gc-sanitizers.sh
+```
+
+The script needs Valgrind, Python 3, and the C compiler. Fixtures that exercise the generational, incremental, or native write-barrier paths run with their targeted stress settings rather than the generic `VACA_GC_STRESS=1` mode. The equivalent full-suite commands remain:
 
 ```sh
 VACAC_TEST_GC=precise VACA_GC_STRESS=1 cargo test --locked
 VACAC_GC=precise VACA_GC_STRESS=1 scripts/test-examples.sh
 VACA_GC_STRESS=1 VACAC_TEST_GC=precise python3 tests/fuzz/run.py target/release/vacac
-target/release/vacac tests/compiler/gc/growth.vca --gc=precise -O1 -o /tmp/vacac-gc-growth
-VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-growth
-python3 -c "from pathlib import Path; Path('/tmp/vacac-gc-helpers.txt').write_bytes(b'x' * 50000); Path('/tmp/vacac-gc-helpers.stdin').write_bytes(b'line:' + b'a' * 19990 + b'end!!\r\n')"
-target/release/vacac tests/compiler/gc/helpers.vca --gc=precise -O1 -o /tmp/vacac-gc-helpers
-VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-helpers /tmp/vacac-gc-helpers.txt < /tmp/vacac-gc-helpers.stdin
-VACA_GC_GENERATIONAL=1 VACA_GC_INCREMENTAL=1 VACA_GC_NURSERY=256 VACA_GC_THRESHOLD=256 VACA_GC_GROWTH=0 VACA_GC_SLICE_OBJECTS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-helpers /tmp/vacac-gc-helpers.txt < /tmp/vacac-gc-helpers.stdin
 ```
 
 The dedicated GC tests also run the generational fixtures with

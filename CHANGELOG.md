@@ -77,6 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   destructors, or automatic close hooks. `std::fs` helpers close their files
   before returning, and native resources retained through C FFI require explicit
   cleanup; cleanup at process exit is left to the operating system.
+- The precise-GC CI matrix runs every GC fixture at `-O0` and `-O3` under both
+  Valgrind memcheck and AddressSanitizer/UndefinedBehaviorSanitizer through
+  `scripts/test-gc-sanitizers.sh`. Native helpers are built in plain and
+  instrumented forms, and `gc/mixed_workload.vca` combines strings, vectors,
+  closures, enums, aggregates, a closure cycle, and pinned C FFI.
 
 ### Fixed
 
