@@ -1350,7 +1350,7 @@ fn precise_gc_is_the_default_mode() {
         let (dir, compile) =
             run_compiler_without_gc_override(source, &name, &[level, "-o", "program"]);
         assert!(compile.status.success(), "{level}: {compile:?}");
-        let run = Command::new(dir.join("program")).output().unwrap();
+        let run = run_with_gc_settings(&dir.join("program"), &[]);
         fs::remove_dir_all(dir).unwrap();
         assert!(run.status.success(), "{level}: {run:?}");
     }
