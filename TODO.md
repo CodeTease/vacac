@@ -39,7 +39,7 @@
 
 ## Correctness and root coverage
 
-* [x] Fix the stale sorted address index. `address_index` is built lazily and `index_ready` is not invalidated by `allocate`/`destroy`, so `vaca_gc_pin`/`vaca_gc_unpin` on an interior pointer into a newer allocation can silently miss it (normal marking rebuilds the index at collection start). The index is now invalidated by allocation and sweep, with a native interior-pin regression test that runs both with and without `VACA_GC_STRESS=1`.
+* [x] Fix the stale interior-address index. A lazily built sorted index could miss allocations made after it was built, so `vaca_gc_pin`/`vaca_gc_unpin` on an interior pointer into newer storage could silently fail. The index is now updated on allocation and sweep, with a native interior-pin regression test that runs both with and without `VACA_GC_STRESS=1`.
 * [x] Audit generated runtime helpers that keep managed buffers only in native stack slots across possible allocation (`vaca_std_read_line`, `vaca_std_fs_read`, `vaca_std_str_slice`, `vaca_std_i64_to_str`). The allocator contract now documents that growth passes and protects the previous allocation, and long lines/files are covered under stress at `-O0`/`-O3` and under Valgrind.
 * [x] Lambda callees now root their environment parameter, so capture storage stays reachable independently of the caller's temporary roots and self-referential closures are safe.
 * [x] Add root-liveness tests for statement, branch, match-arm, loop back-edge, and `break`/`continue` boundaries; assert dead objects are reclaimed while the program is still running, not only during the final drain.
@@ -60,8 +60,8 @@
 ## Performance and scalability
 
 * [ ] Add a GC benchmark/regression harness for allocation throughput, live heap, peak RSS, and pause distribution at `-O0` and `-O3`; current coverage is correctness-only.
-* [ ] Shrink per-object overhead and add size-class/free-list allocation. The `Object` header plus base table and sorted address index are expensive for short strings.
-* [ ] Avoid rebuilding the sorted interior-address index with `qsort` whenever it is needed; maintain it incrementally or use a structure with cheaper updates.
+* [ ] Shrink per-object overhead and add size-class/free-list allocation. The `Object` header plus the base table and interior-address treap are expensive for short strings.
+* [x] Avoid rebuilding the sorted interior-address index with `qsort` whenever it is needed; maintain it incrementally or use a structure with cheaper updates. Interior lookups now use a lazily built treap keyed by allocation base: allocation inserts, sweep erases, and nodes are recycled through a free list, so a collection never sorts or rebuilds the index. `gc/ffi_pin_churn.vca` covers interior pins across insertions, collections, and sweeps at `-O0`/`-O3` with and without `VACA_GC_STRESS=1`; the C failure probe covers index-node allocation failure.
 * [ ] Improve pacing. After a collection `budget = max(live, minimum)` with no growth factor, so the heap can approach 2x live and collect frequently; add an adaptive factor and soft/hard limits.
 * [ ] Evaluate a generational or incremental collector for short-lived strings and vectors, with the non-moving heap retained for pinned/raw-pointer allocations. Bound worst-case pause as a function of live-heap size.
 * [x] Reduce root-frame bookkeeping: every GC-capable temporary creates a permanent entry alloca and root descriptor for the whole function. Released temporary slots now return to a per-type/per-scanner spare pool at statement and loop boundaries, and the store that reuses a slot happens before any later allocation can collect. `gc/root_reuse.vca` covers 32 sequential temporaries and a loop while asserting the live set, and the IR test pins the resulting frame shape at two temporary slots.
