@@ -117,6 +117,8 @@ static size_t growth_percent = 100, growth_scale_percent = 100;
 static size_t maximum_heap = SIZE_MAX, soft_limit = SIZE_MAX;
 static size_t object_count;
 static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
+static uint64_t minor_collections, major_collections, promoted_objects;
+static uint64_t incremental_slices;
 static uint64_t pause_nanoseconds, max_pause_nanoseconds;
 
 static uint64_t now_nanoseconds(void) {
@@ -609,10 +611,16 @@ void vaca_gc_finish(void) {
                         " collections=%" PRIu64 " reclaimed=%" PRIu64
                         " pre_exit_reclaimed=%" PRIu64 " roots_scanned=%" PRIu64
                         " pause_ms=%.3f max_pause_ms=%.3f"
-                        " managed_peak_bytes=%zu objects_at_exit=%zu\n",
+                        " managed_peak_bytes=%zu objects_at_exit=%zu"
+                        " minor_collections=%" PRIu64 " major_collections=%" PRIu64
+                        " promoted_objects=%" PRIu64 " remembered_slots=%zu"
+                        " young_bytes=%zu old_bytes=%zu"
+                        " incremental_slices=%" PRIu64 "\n",
                 allocations, growths, collections, reclaimed, pre_exit_reclaimed,
                 roots_scanned, (double)pause_nanoseconds / 1000000.0,
-                (double)max_pause_nanoseconds / 1000000.0, peak_bytes, objects_at_exit);
+                (double)max_pause_nanoseconds / 1000000.0, peak_bytes, objects_at_exit,
+                minor_collections, major_collections, promoted_objects, (size_t)0,
+                (size_t)0, live_bytes, incremental_slices);
     }
 }
 
@@ -857,6 +865,7 @@ static void collect(CollectionReason reason, Object *protected) {
     size_t objects_before = object_count;
     uint64_t reclaimed_before = reclaimed;
     ++collections;
+    ++major_collections;
     ensure_mark_capacity(object_count);
     mark_count = 0;
     collecting = 1;
@@ -947,6 +956,20 @@ int64_t vaca_gc_stat(int64_t field) {
         return (int64_t)pause_nanoseconds;
     case VACA_GC_STAT_MAX_PAUSE_NANOSECONDS:
         return (int64_t)max_pause_nanoseconds;
+    case VACA_GC_STAT_MINOR_COLLECTIONS:
+        return (int64_t)minor_collections;
+    case VACA_GC_STAT_MAJOR_COLLECTIONS:
+        return (int64_t)major_collections;
+    case VACA_GC_STAT_PROMOTED_OBJECTS:
+        return (int64_t)promoted_objects;
+    case VACA_GC_STAT_REMEMBERED_SLOTS:
+        return 0;
+    case VACA_GC_STAT_YOUNG_BYTES:
+        return 0;
+    case VACA_GC_STAT_OLD_BYTES:
+        return (int64_t)live_bytes;
+    case VACA_GC_STAT_INCREMENTAL_SLICES:
+        return (int64_t)incremental_slices;
     default:
         return 0;
     }

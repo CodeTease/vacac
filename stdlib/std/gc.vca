@@ -8,6 +8,13 @@ pub struct GcStats {
     peak_bytes: i64,
     pause_nanoseconds: i64,
     max_pause_nanoseconds: i64,
+    minor_collections: i64,
+    major_collections: i64,
+    promoted_objects: i64,
+    remembered_slots: i64,
+    young_bytes: i64,
+    old_bytes: i64,
+    incremental_slices: i64,
 }
 
 /// True when the program was built with `--gc=precise`.
@@ -32,5 +39,12 @@ pub fn stats() -> GcStats {
         peak_bytes: __std_gc_stat(6),
         pause_nanoseconds: __std_gc_stat(7),
         max_pause_nanoseconds: __std_gc_stat(8),
+        minor_collections: __std_gc_stat(9),
+        major_collections: __std_gc_stat(10),
+        promoted_objects: __std_gc_stat(11),
+        remembered_slots: __std_gc_stat(12),
+        young_bytes: __std_gc_stat(13),
+        old_bytes: __std_gc_stat(14),
+        incremental_slices: __std_gc_stat(15),
     }
 }

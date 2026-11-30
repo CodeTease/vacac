@@ -14,5 +14,10 @@ fn main() -> i64 {
     if after.collections != before.collections + 1 { return 4; }
     if after.reclaimed <= before.reclaimed { return 5; }
     if after.live_bytes > live.live_bytes { return 6; }
+    if after.major_collections != before.major_collections + 1 { return 7; }
+    if after.minor_collections != before.minor_collections { return 8; }
+    if after.incremental_slices != before.incremental_slices { return 9; }
+    if after.young_bytes != 0 { return 10; }
+    if after.old_bytes != after.live_bytes { return 11; }
     0
 }

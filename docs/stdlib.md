@@ -129,10 +129,14 @@ leak-until-exit mode.
 | `gc::stats() -> GcStats` | Snapshots the collector counters. |
 
 `GcStats` fields are `live_bytes`, `object_count`, `allocations`, `growths`,
-`collections`, `reclaimed`, `peak_bytes`, `pause_nanoseconds`, and
-`max_pause_nanoseconds`. `live_bytes` and `object_count` describe the current
-managed heap. The other counters are process-lifetime totals; the time fields
-are wall-clock nanoseconds spent inside collections, not mutator time.
+`collections`, `reclaimed`, `peak_bytes`, `pause_nanoseconds`,
+`max_pause_nanoseconds`, `minor_collections`, `major_collections`,
+`promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`, and
+`incremental_slices`. `live_bytes` and `object_count` describe the current
+managed heap. `young_bytes` and `old_bytes` split it by generation, and
+`remembered_slots` is the current old-to-young barrier table size. The other
+counters are process-lifetime totals; the time fields are wall-clock
+nanoseconds spent inside collections, not mutator time.
 
 ```vaca
 use std::gc;

@@ -141,7 +141,11 @@ status 1.
 
 The stats output reports `pause_ms`, the wall-clock time spent inside the
 collector, and `max_pause_ms`, the longest single collection pause. These are
-wall-clock durations, not CPU time or mutator time.
+wall-clock durations, not CPU time or mutator time. The summary and
+`std::gc::stats` also expose `minor_collections`, `major_collections`,
+`promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`, and
+`incremental_slices`; they stay at their legacy values when the generational
+and incremental modes are disabled.
 
 With `VACA_GC_TRACE=1`, each collection writes a line such as:
 
