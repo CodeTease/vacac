@@ -23,7 +23,7 @@ Raw pointers may target nested pointers and other legal raw-pointer pointees. Sa
 
 ## Strings
 
-A `str` argument is passed as a pointer to its existing bytes. Vaca does not copy the string or transfer ownership; C must not modify or free it. String literals live until process exit. In legacy `--gc=off` mode, concatenation results also live until process exit.
+A `str` argument is passed as a pointer to its existing bytes. Vaca does not copy the string or transfer ownership; C must not modify or free it. String literals live until process exit. With precise GC, a concatenation result remains alive while Vaca keeps it reachable; in legacy `--gc=off` mode, concatenation results also live until process exit. Native code that retains the bytes after the call must pin the containing allocation, as described below.
 
 A `str` result is treated as a borrowed, NUL-terminated C string. The returned buffer must remain readable and unchanged for as long as Vaca uses the string; static immutable storage is the simplest choice. Vaca copies no bytes and cannot validate a foreign pointer beyond a `NULL` check. A `NULL` direct `str` result is a fatal runtime error (process status 1) so a null pointer is never observed as a Vaca `str`. Raw-pointer results may be null and should be compared with typed null.
 
@@ -53,6 +53,11 @@ the call synchronously reenters Vaca on the same thread. A typed string or raw
 pointer into the managed heap keeps its containing allocation alive. The collector
 does not scan native storage or follow arbitrary raw pointers into it. Foreign
 string results outside the heap are still borrowed from C; C owns their lifetime.
+
+Rebuilding an existing native integration with the default precise mode changes
+its retention contract: any managed address kept after a call must be pinned or
+covered by a registered root, even if an older leak-until-exit build allowed the
+native code to retain it without those hooks.
 
 Native code that retains a managed address after the call can pin it before
 returning and unpin it when done. The public C-side declarations ship in
@@ -141,10 +146,12 @@ The header declares `void vaca_gc_pin(const void *address);`,
 `void vaca_gc_mark_address(const void *address);`,
 `void vaca_gc_push_root(const void **slot);`, `void vaca_gc_pop_root(void);`, and
 `void vaca_gc_write_barrier(const void *address);`. These symbols exist only in
-precise-GC executables; a `--gc=off` build does not link them. Pin, unpin, and root
-registration calls must be balanced and must run on the single Vaca mutator
-thread. `vaca_gc_collect` may run while native code holds a pinned address or
-registered root; it obeys the same thread restriction. Do not mix headers,
+precise-GC executables; a `--gc=off` build does not link them. Native code that
+directly references these hooks must be rebuilt or conditionally compiled for
+`--gc=off`; changing only the Vaca compiler flag fails at link time. Pin, unpin,
+and root registration calls must be balanced and must run on the single Vaca
+mutator thread. `vaca_gc_collect` may run while native code holds a pinned address
+or registered root; it obeys the same thread restriction. Do not mix headers,
 object files, or a runtime from different compiler versions.
 
 Pins, registered roots, temporary `vaca_gc_push_root` slots, and raw pointers
