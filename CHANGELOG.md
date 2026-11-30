@@ -21,9 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (default 262,144), `VACA_GC_GROWTH` scales that headroom as a percentage of
   the live heap (default 100), and `VACA_GC_MAX_HEAP` caps managed bytes.
   Invalid numeric settings fail at startup with a diagnostic instead of being
-  ignored. `VACA_GC_STRESS` collects before every allocation and growth, and
+  ignored. `VACA_GC_STRESS` collects before every allocation and growth,
   `VACA_GC_STATS` reports collection, allocation, and pause-time counters to
-  stderr at exit.
+  stderr at exit, and `VACA_GC_TRACE` writes one line per collection with its
+  reason, live before/after sizes, reclaimed objects, and pause time.
 - Native C code can retain managed addresses across calls with
   `vaca_gc_pin`/`vaca_gc_unpin` through the shipped `runtime/vaca_gc.h`.
 - `std::gc` exposes `is_precise()`, explicit `collect()`, and a `GcStats`

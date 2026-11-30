@@ -55,7 +55,7 @@
 * [ ] Improve OOM and metadata-failure diagnostics with requested size, live bytes, object count, and failure site; keep the exit clean-up path.
 * [x] Publish `vaca_gc_collect()` for explicit native collections.
 * [ ] Add a native root-registration API (scanner callback or root handle) so C code can hold aggregates of managed pointers without pinning every field.
-* [ ] Add an optional per-collection stats trace (live bytes/objects, reclaimed objects, reason, pause time) while keeping the one-line exit summary.
+* [x] Add an optional per-collection stats trace (live bytes/objects, reclaimed objects, reason, pause time) while keeping the one-line exit summary. `VACA_GC_TRACE` now writes a line per collection with `stress`, `budget`, `limit`, or `explicit` as the reason and live/reclaimed counts before and after; `VACA_GC_STATS` remains the single-line exit summary, and tests cover each reason plus line/summary consistency.
 
 ## Performance and scalability
 

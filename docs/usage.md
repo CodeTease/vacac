@@ -113,6 +113,7 @@ The program reads these settings at startup:
 | `VACA_GC_GROWTH` | Non-negative decimal percentage of the surviving managed heap added as allocation headroom. Defaults to 100, preserving the historical behavior where the heap may approach twice its live size. `0` removes growth-derived headroom; `VACA_GC_THRESHOLD` still provides a floor. |
 | `VACA_GC_MAX_HEAP` | Positive decimal hard cap on managed bytes, including object headers and vector buffers. Defaults to unlimited. An allocation that still cannot fit after a collection terminates the process with a diagnostic. |
 | `VACA_GC_STATS` | When present, write collection, allocation, and pause-time counters to stderr at exit. |
+| `VACA_GC_TRACE` | When present, write one line per collection to stderr with its reason, live bytes and objects before and after, reclaimed objects, and pause time. This is independent of the one-line `VACA_GC_STATS` exit summary. |
 | `VACA_GC_STRESS` | When present, collect before every allocation and growth. Useful for exercising roots in small programs. |
 
 The numeric settings are parsed strictly at startup. Empty values, signs,
@@ -123,6 +124,18 @@ wins when it is smaller than the threshold or growth-derived budget.
 The stats output reports `pause_ms`, the wall-clock time spent inside the
 collector, and `max_pause_ms`, the longest single collection pause. These are
 wall-clock durations, not CPU time or mutator time.
+
+With `VACA_GC_TRACE=1`, each collection writes a line such as:
+
+```
+vaca_gc collection=3 reason=budget live_bytes_before=52464 live_bytes_after=1280 objects_before=64 objects_after=2 reclaimed=62 pause_ms=0.041
+```
+
+The reason is `stress` when `VACA_GC_STRESS` forced the collection, `limit`
+when the next allocation would exceed `VACA_GC_MAX_HEAP`, `budget` when normal
+allocation headroom ran out, and `explicit` for `std::gc::collect` or a native
+`vaca_gc_collect` call. Only the final `VACA_GC_STATS` summary is written at
+exit; enabling tracing alone leaves the process quiet after the last collection.
 
 The shipped [`runtime/vaca_gc.h`](../runtime/vaca_gc.h) header declares the
 native `vaca_gc_pin`, `vaca_gc_unpin`, `vaca_gc_collect`, and `vaca_gc_stat`
