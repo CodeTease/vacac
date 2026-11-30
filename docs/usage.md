@@ -106,9 +106,16 @@ The program reads these settings at startup:
 
 | Environment variable | Effect |
 | --- | --- |
-| `VACA_GC_THRESHOLD` | Positive decimal minimum allocation budget in bytes. Defaults to 262,144. After each collection the budget is the larger of this value and the surviving managed heap size. |
+| `VACA_GC_THRESHOLD` | Positive decimal minimum allocation headroom in bytes. Defaults to 262,144. After each collection the next budget is at least this large, unless the hard heap limit is smaller. |
+| `VACA_GC_GROWTH` | Non-negative decimal percentage of the surviving managed heap added as allocation headroom. Defaults to 100, preserving the historical behavior where the heap may approach twice its live size. `0` removes growth-derived headroom; `VACA_GC_THRESHOLD` still provides a floor. |
+| `VACA_GC_MAX_HEAP` | Positive decimal hard cap on managed bytes, including object headers and vector buffers. Defaults to unlimited. An allocation that still cannot fit after a collection terminates the process with a diagnostic. |
 | `VACA_GC_STATS` | When present, write collection, allocation, and pause-time counters to stderr at exit. |
 | `VACA_GC_STRESS` | When present, collect before every allocation and growth. Useful for exercising roots in small programs. |
+
+The numeric settings are parsed strictly at startup. Empty values, signs,
+non-decimal characters, overflow, and zero where a positive byte count is
+required are rejected with a diagnostic rather than ignored. The hard limit
+wins when it is smaller than the threshold or growth-derived budget.
 
 The stats output reports `pause_ms`, the wall-clock time spent inside the
 collector, and `max_pause_ms`, the longest single collection pause. These are

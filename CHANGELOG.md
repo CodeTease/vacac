@@ -17,10 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   temporaries, globals, structs, tuples, fixed arrays, active enum payloads,
   vector elements, and closure captures; allocation and vector growth can
   reclaim unreachable cycles.
-- `VACA_GC_THRESHOLD` sets the positive minimum allocation budget in bytes
-  (default 262,144), `VACA_GC_STRESS` collects before every allocation and
-  growth, and `VACA_GC_STATS` reports collection, allocation, and pause-time
-  counters to stderr at exit.
+- `VACA_GC_THRESHOLD` sets the positive minimum allocation headroom in bytes
+  (default 262,144), `VACA_GC_GROWTH` scales that headroom as a percentage of
+  the live heap (default 100), and `VACA_GC_MAX_HEAP` caps managed bytes.
+  Invalid numeric settings fail at startup with a diagnostic instead of being
+  ignored. `VACA_GC_STRESS` collects before every allocation and growth, and
+  `VACA_GC_STATS` reports collection, allocation, and pause-time counters to
+  stderr at exit.
 - Native C code can retain managed addresses across calls with
   `vaca_gc_pin`/`vaca_gc_unpin` through the shipped `runtime/vaca_gc.h`.
 - `std::gc` exposes `is_precise()`, explicit `collect()`, and a `GcStats`
@@ -29,8 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GC regression tests cover precise roots under stress at `-O0` and `-O3`,
   process-exit heap draining, reserved runtime symbols, explicit collection,
   cycle reclamation, dead-root liveness at statement/branch/match/loop
-  boundaries, aggregate and inactive-payload reclamation, and interior-pointer
-  native pins after later allocations.
+  boundaries, aggregate and inactive-payload reclamation, interior-pointer
+  native pins after later allocations, and heap-pacing settings including
+  invalid-value rejection and the hard heap limit.
 
 ### Fixed
 

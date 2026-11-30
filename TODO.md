@@ -51,7 +51,7 @@
 ## Runtime API and diagnostics
 
 * [x] Add a small `std::gc` module with `collect()`, `stats()`, and `is_precise()`, backed by compiler intrinsics. Explicit collection makes leak and cycle regressions testable without pressure loops.
-* [ ] Add a maximum-heap or growth-factor setting alongside `VACA_GC_THRESHOLD`; reject invalid environment settings instead of silently ignoring them.
+* [x] Add more heap pacing controls alongside `VACA_GC_THRESHOLD`: `VACA_GC_GROWTH` sets allocation headroom as a percentage of the live heap, and `VACA_GC_MAX_HEAP` is a hard managed-byte cap. Invalid numeric GC settings now fail at startup with a diagnostic instead of being silently ignored, with pacing, hard-limit, and validation tests.
 * [ ] Improve OOM and metadata-failure diagnostics with requested size, live bytes, object count, and failure site; keep the exit clean-up path.
 * [x] Publish `vaca_gc_collect()` for explicit native collections.
 * [ ] Add a native root-registration API (scanner callback or root handle) so C code can hold aggregates of managed pointers without pinning every field.
