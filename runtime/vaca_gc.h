@@ -30,7 +30,8 @@ typedef struct vaca_gc_root vaca_gc_root;
 typedef void (*vaca_gc_scan_fn)(const void *address);
 
 /* Fields accepted by vaca_gc_stat(). Values are process-lifetime counters
- * except for the live size and object count. */
+ * except for the live size, object count, remembered-slot count, and young/old
+ * byte counts, which are current gauges. */
 enum {
     VACA_GC_STAT_LIVE_BYTES = 0,
     VACA_GC_STAT_OBJECT_COUNT = 1,

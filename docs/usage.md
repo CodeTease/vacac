@@ -66,8 +66,9 @@ The precise collector also contains a generational nursery and an incremental
 major cycle. It allocates small, cheap-to-scan objects young and promotes
 survivors in place on a minor collection. Major marking and sweeping are split
 across bounded allocation safepoints. Both are enabled by default in precise
-mode; set `VACA_GC_GENERATIONAL=0` and/or `VACA_GC_INCREMENTAL=0` to use the
-legacy full-major path as a fallback. The same non-moving heap, pin,
+mode; set both `VACA_GC_GENERATIONAL=0` and `VACA_GC_INCREMENTAL=0` to use the
+legacy full-major path as a fallback. Setting only one to `0` disables that
+optimization while the other remains active. The same non-moving heap, pin,
 raw-pointer, and C FFI contracts apply in every combination.
 
 ```sh
@@ -179,8 +180,8 @@ The program reads these settings at startup:
 | `VACA_GC_NURSERY` | Positive decimal nursery byte budget. Defaults to 1,048,576. A value of `1` collects a minor before every young allocation. |
 | `VACA_GC_LARGE` | Positive decimal threshold for allocating scan-expensive objects directly into the old generation. Defaults to 32,768. Raw byte buffers with no scanner may stay young because scanning them is constant time. |
 | `VACA_GC_INCREMENTAL` | `0` or `1`, default `1`. Splits automatic major collections into bounded mark and sweep slices. Explicit `std::gc::collect()` still completes synchronously, and `VACA_GC_STRESS` still performs a complete major before each allocation. Set `0` to keep automatic majors stop-the-world. |
-| `VACA_GC_SLICE_OBJECTS` | Positive decimal object/work budget for one incremental mark or sweep slice. Defaults to 256. Vector buffers resume at an element boundary, so a large buffer does not force one huge slice. |
-| `VACA_GC_SLICE_US` | Positive decimal wall-clock soft deadline in microseconds for one incremental slice. Defaults to 250. The object budget remains the deterministic primary limit. |
+| `VACA_GC_SLICE_OBJECTS` | Positive decimal object/work budget for incremental mark or sweep object processing within one slice. Defaults to 256. The budget does not cover root scanning, and a whole pause can exceed one slice's budget. Vector buffers resume at an element boundary, so a large buffer does not force one huge slice. |
+| `VACA_GC_SLICE_US` | Positive decimal wall-clock soft deadline for incremental mark or sweep object processing within one slice. Defaults to 250. The deadline does not bound root scanning or the entire pause, and the object budget remains the deterministic primary limit. |
 | `VACA_GC_STATS` | When present, write collection, allocation, generation, and pause-time counters to stderr at exit. |
 | `VACA_GC_TRACE` | When present, write one line per completed collection to stderr with its reason, kind, live bytes and objects before and after, reclaimed objects, next budget, effective growth percentage, generation counters, slices, and pause time. This is independent of the one-line `VACA_GC_STATS` exit summary. |
 | `VACA_GC_TRACE_SLICES` | When present, write one `vaca_gc slice=` line per incremental slice. These lines use a separate prefix so collection-line accounting is unchanged. |
@@ -207,8 +208,12 @@ collector, and `max_pause_ms`, the longest uninterrupted collector slice. These
 are wall-clock durations, not CPU time or mutator time. The summary and
 `std::gc::stats` also expose `minor_collections`, `major_collections`,
 `promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`, and
-`incremental_slices`; they stay at their legacy values when the generational
-and incremental modes are disabled.
+`incremental_slices`; the generation fields stay at their legacy values when the
+generational and incremental modes are disabled. `vaca_gc_finish` clears
+`remembered_slots`, `young_bytes`, and `old_bytes` before printing the exit
+summary, so those summary fields may be zero even when objects existed before
+the final drain. Call `std::gc::stats()` before exit to read their current
+values.
 
 With `VACA_GC_TRACE=1`, each completed collection writes a line such as:
 
