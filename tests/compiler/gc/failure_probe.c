@@ -68,7 +68,9 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1], "metadata")) {
         calloc_fail_at = 1;
     } else if (!strcmp(argv[1], "address-index")) {
-        realloc_fail_at = 1;
+        // The managed allocation consumes the first malloc; the lazily built
+        // interior-address tree consumes the second.
+        malloc_fail_at = 2;
     } else if (!strcmp(argv[1], "root")) {
         calloc_fail_at = 1;
     } else {

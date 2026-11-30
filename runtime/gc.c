@@ -56,10 +56,21 @@ static Frame *frames;
 static vaca_gc_root *native_roots;
 static Scanner scan_globals;
 static Object *objects, *work;
-static Object **address_index, **base_index;
-static size_t index_capacity, base_capacity, base_count, base_tombstones;
+static Object **base_index;
+static size_t base_capacity, base_count, base_tombstones;
+
+/* Interior-address index: a treap keyed by each allocation's base address.
+ * It is built lazily on the first interior lookup and then updated on every
+ * allocation and sweep, so a collection never rebuilds or sorts it. */
+typedef struct AddressNode {
+    Object *object;
+    struct AddressNode *left, *right;
+    uint64_t priority;
+} AddressNode;
+
+static AddressNode *address_root, *address_spare;
 static size_t pinned_objects;
-static int index_ready, stress, stats, trace, collecting, finished;
+static int address_ready, stress, stats, trace, collecting, finished;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
 static size_t growth_percent = 100, maximum_heap = SIZE_MAX;
 static size_t object_count;
@@ -263,6 +274,103 @@ static void base_insert(Object *object) {
     base_place(object);
 }
 
+static uint64_t address_priority(uintptr_t address) {
+    uint64_t value = (uint64_t)address + 0x9e3779b97f4a7c15ULL;
+    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+    return value ^ (value >> 31);
+}
+
+static AddressNode *address_node_acquire(Object *object) {
+    AddressNode *node = address_spare;
+    if (node) {
+        address_spare = node->right;
+    } else {
+        node = malloc(sizeof(*node));
+        if (!node) {
+            gc_alloc_fatal("address_index", "cannot allocate the GC address index",
+                           sizeof(*node));
+        }
+    }
+    *node = (AddressNode){
+        .object = object,
+        .priority = address_priority((uintptr_t)object->data),
+    };
+    return node;
+}
+
+static void address_node_release(AddressNode *node) {
+    node->right = address_spare;
+    address_spare = node;
+}
+
+static AddressNode *address_rotate_left(AddressNode *root) {
+    AddressNode *child = root->right;
+    root->right = child->left;
+    child->left = root;
+    return child;
+}
+
+static AddressNode *address_rotate_right(AddressNode *root) {
+    AddressNode *child = root->left;
+    root->left = child->right;
+    child->right = root;
+    return child;
+}
+
+static AddressNode *address_insert(AddressNode *root, AddressNode *node) {
+    if (!root) {
+        return node;
+    }
+    if ((uintptr_t)node->object->data < (uintptr_t)root->object->data) {
+        root->left = address_insert(root->left, node);
+        if (root->left->priority > root->priority) {
+            root = address_rotate_right(root);
+        }
+    } else {
+        root->right = address_insert(root->right, node);
+        if (root->right->priority > root->priority) {
+            root = address_rotate_left(root);
+        }
+    }
+    return root;
+}
+
+static AddressNode *address_merge(AddressNode *left, AddressNode *right) {
+    if (!left) {
+        return right;
+    }
+    if (!right) {
+        return left;
+    }
+    if (left->priority > right->priority) {
+        left->right = address_merge(left->right, right);
+        return left;
+    }
+    right->left = address_merge(left, right->left);
+    return right;
+}
+
+static AddressNode *address_erase(AddressNode *root, const Object *object) {
+    if (!root) {
+        return NULL;
+    }
+    uintptr_t key = (uintptr_t)object->data;
+    uintptr_t base = (uintptr_t)root->object->data;
+    if (key < base) {
+        root->left = address_erase(root->left, object);
+        return root;
+    }
+    if (key > base) {
+        root->right = address_erase(root->right, object);
+        return root;
+    }
+    AddressNode *left = root->left;
+    AddressNode *right = root->right;
+    address_node_release(root);
+    return address_merge(left, right);
+}
+
 void vaca_gc_enter(Frame *frame, const Root *roots, uint64_t count) {
     *frame = (Frame){frames, roots, count};
     frames = frame;
@@ -326,8 +434,9 @@ static void destroy(Object *object) {
     --object_count;
     ++reclaimed;
     base_remove(object);
-    /* Sorted interior-address entries may point at this object. */
-    index_ready = 0;
+    if (address_ready) {
+        address_root = address_erase(address_root, object);
+    }
     free(object);
 }
 
@@ -347,12 +456,16 @@ void vaca_gc_finish(void) {
         native_roots = root->next;
         free(root);
     }
-    free(address_index);
     free(base_index);
-    address_index = NULL;
     base_index = NULL;
-    index_capacity = 0;
     base_capacity = 0;
+    assert(!address_root);
+    address_ready = 0;
+    while (address_spare) {
+        AddressNode *node = address_spare;
+        address_spare = node->right;
+        free(node);
+    }
     assert(!object_count && !live_bytes);
     if (stats) {
         fprintf(stderr, "vaca_gc allocations=%" PRIu64 " growths=%" PRIu64
@@ -422,36 +535,33 @@ void vaca_gc_mark(const void *base) {
     }
 }
 
-static int compare_addresses(const void *left, const void *right) {
-    uintptr_t a = (uintptr_t)(*(Object *const *)left)->data;
-    uintptr_t b = (uintptr_t)(*(Object *const *)right)->data;
-    return (a > b) - (a < b);
+static int contains(const Object *object, uintptr_t address) {
+    return address - (uintptr_t)object->data < object->size;
 }
 
 static void build_address_index(void) {
-    if (index_capacity < object_count) {
-        if (object_count > SIZE_MAX / sizeof(*address_index)) {
-            gc_fatal("build_address_index", "GC address index is too large");
-        }
-        size_t bytes = object_count * sizeof(*address_index);
-        Object **index = realloc(address_index, bytes);
-        if (!index) {
-            gc_alloc_fatal("build_address_index",
-                           "cannot allocate the GC address index", bytes);
-        }
-        address_index = index;
-        index_capacity = object_count;
-    }
-    size_t i = 0;
+    assert(!address_root);
+    /* Mark the index active before inserting so the fatal-exit drain can erase
+     * the subset that was already built. */
+    address_ready = 1;
     for (Object *object = objects; object; object = object->next) {
-        address_index[i++] = object;
+        address_root = address_insert(address_root, address_node_acquire(object));
     }
-    qsort(address_index, object_count, sizeof(*address_index), compare_addresses);
-    index_ready = 1;
 }
 
-static int contains(const Object *object, uintptr_t address) {
-    return address - (uintptr_t)object->data < object->size;
+static Object *address_predecessor(const void *pointer) {
+    uintptr_t address = (uintptr_t)pointer;
+    AddressNode *node = address_root;
+    Object *best = NULL;
+    while (node) {
+        if ((uintptr_t)node->object->data <= address) {
+            best = node->object;
+            node = node->right;
+        } else {
+            node = node->left;
+        }
+    }
+    return best && contains(best, address) ? best : NULL;
 }
 
 /* Only typed string and raw-pointer slots take this path. A literal, argv,
@@ -464,23 +574,10 @@ static Object *find_indexed(const void *pointer) {
     if (exact) {
         return exact;
     }
-    if (!index_ready) {
+    if (!address_ready) {
         build_address_index();
     }
-    uintptr_t address = (uintptr_t)pointer;
-    size_t lo = 0, hi = object_count;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if ((uintptr_t)address_index[mid]->data <= address) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    if (lo && contains(address_index[lo - 1], address)) {
-        return address_index[lo - 1];
-    }
-    return NULL;
+    return address_predecessor(pointer);
 }
 
 void vaca_gc_mark_address(const void *pointer) {
@@ -548,7 +645,6 @@ static void collect(CollectionReason reason, Object *protected) {
     size_t objects_before = object_count;
     uint64_t reclaimed_before = reclaimed;
     ++collections;
-    index_ready = 0;
     collecting = 1;
     mark(protected);
     if (scan_globals) {
@@ -591,8 +687,6 @@ static void collect(CollectionReason reason, Object *protected) {
         }
     }
     collecting = 0;
-    /* The index contains addresses of objects that may just have been swept. */
-    index_ready = 0;
     uint64_t elapsed = now_nanoseconds() - started;
     pause_nanoseconds += elapsed;
     if (elapsed > max_pause_nanoseconds) {
@@ -689,8 +783,9 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         peak_bytes = live_bytes;
     }
     base_insert(object);
-    /* A lazy sorted index from before this allocation is now incomplete. */
-    index_ready = 0;
+    if (address_ready) {
+        address_root = address_insert(address_root, address_node_acquire(object));
+    }
     return object;
 }
 

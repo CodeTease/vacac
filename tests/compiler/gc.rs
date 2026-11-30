@@ -544,7 +544,7 @@ fn precise_gc_failure_diagnostics_identify_the_failed_operation_and_heap_state()
         ),
         (
             "address-index",
-            "build_address_index",
+            "address_index",
             "cannot allocate the GC address index",
             "1",
         ),
