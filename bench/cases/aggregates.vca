@@ -1,0 +1,39 @@
+struct Packet {
+    data: [i64; 8],
+    tags: Vec<i64>,
+    bias: i64,
+}
+
+fn build(value: i64) -> Packet {
+    const tags: Vec<i64> = vec_new();
+    vec_push(tags, value ^ 273);
+    vec_push(tags, value & 31);
+    Packet { data: [value, 1, 2, 3, 4, 5, 6, value ^ 123], tags: tags, bias: value & 255 }
+}
+
+fn adjust(packet: Packet, index: i64) -> Packet {
+    let result = packet;
+    result.data[index] = result.data[index] + result.bias;
+    result.bias = result.bias + result.tags[0];
+    result
+}
+
+fn combine(left: Packet, right: Packet, index: i64) -> i64 {
+    left.data[index] + right.data[7 - index] + left.bias + right.bias + left.tags[1] + right.tags[1]
+}
+
+fn round(value: i64) -> i64 {
+    const index = value & 7;
+    // The first aggregate must stay rooted while the second one allocates.
+    combine(adjust(build(value), index), adjust(build(value + 1), 7 - index), index)
+}
+
+fn main() -> i64 {
+    const seed = read_i64();
+    let checksum = 0;
+    for i in 0..1000000 {
+        checksum = checksum + round((i + seed) & 65535);
+    }
+    print_i64(checksum);
+    0
+}

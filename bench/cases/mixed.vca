@@ -1,0 +1,38 @@
+use std::str::{str_len, slice, to_string};
+
+enum Packet {
+    Empty,
+    Text(str, [str; 2], fn(str) -> str),
+}
+
+let retained: Option<str> = None;
+
+fn make_packet(i: i64) -> Packet {
+    const text = "packet:" + to_string(i);
+    let calls = 0;
+    const format = fn(suffix: str) -> str {
+        calls = calls + 1;
+        text + suffix + to_string(calls)
+    };
+    Packet::Text(text, ["start", "end" + to_string(i)], format)
+}
+
+fn main() -> i64 {
+    const rounds = read_i64();
+    let sum = 0;
+    for i in 0..rounds {
+        const packets: Vec<Packet> = vec_new();
+        vec_push(packets, Packet::Empty);
+        vec_push(packets, make_packet(i));
+        sum = sum + match packets[1] {
+            Packet::Text(text, parts, formatter) => {
+                const label = formatter(parts[1]);
+                retained = slice(label, 0, str_len(text));
+                str_len(label)
+            },
+            Packet::Empty => { 0 },
+        };
+    }
+    print_i64(sum + match retained { Some(text) => { str_len(text) }, None => { 0 } });
+    0
+}

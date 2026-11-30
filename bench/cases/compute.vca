@@ -1,0 +1,26 @@
+fn fill(seed: i64) -> Vec<i64> {
+    const data: Vec<i64> = vec_new();
+    for i in 0..1048576 {
+        vec_push(data, ((i * 17) ^ seed) & 65535);
+    }
+    data
+}
+
+fn scan(data: Vec<i64>, salt: i64) -> i64 {
+    let sum = 0;
+    for value in data {
+        sum = sum + ((value ^ salt) & 1023);
+    }
+    sum
+}
+
+fn main() -> i64 {
+    const seed = read_i64();
+    const data = fill(seed);
+    let checksum = 0;
+    for pass in 0..128 {
+        checksum = checksum + scan(data, (seed + pass * 37) & 65535);
+    }
+    print_i64(checksum);
+    0
+}
