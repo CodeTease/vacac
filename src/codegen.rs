@@ -200,6 +200,7 @@ struct Codegen<'ctx> {
     precise_gc: bool,
     gc_frame: gc::GcFrame<'ctx>,
     gc_scanners: HashMap<ValueType, Option<FunctionValue<'ctx>>>,
+    gc_pointer_scanner: Option<FunctionValue<'ctx>>,
     next_gc_scanner_id: usize,
 }
 

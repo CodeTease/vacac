@@ -28,6 +28,7 @@ impl<'ctx> Codegen<'ctx> {
                 .ok_or("internal error: lambda is missing its environment parameter")?
                 .into_pointer_value();
             if !captures.is_empty() {
+                self.root_managed_pointer(environment, true)?;
                 let environment_type = self.closure_environment_type(&captures)?;
                 for (index, capture) in captures.iter().enumerate() {
                     // Captured locals name the heap slot directly. Every call through

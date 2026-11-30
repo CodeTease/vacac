@@ -147,6 +147,56 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
+    /// Root a managed base pointer held only in an SSA value. Lambda calls pass
+    /// their environment as a parameter; the callee's capture slots point into
+    /// that allocation, so the environment must stay reachable independently
+    /// of the caller's temporary roots.
+    pub(super) fn root_managed_pointer(
+        &mut self,
+        pointer: PointerValue<'ctx>,
+        local: bool,
+    ) -> Result<(), Diagnostic> {
+        if !self.precise_gc {
+            return Ok(());
+        }
+        let ptr_type = self.context.ptr_type(AddressSpace::default());
+        let slot = self.create_entry_alloca_of_type(ptr_type.into(), "gc.pointer.root")?;
+        self.builder
+            .build_store(slot, pointer)
+            .map_err(|e| e.to_string())?;
+        let root = (slot, ptr_type.into(), self.gc_pointer_scanner()?);
+        self.gc_frame.slots.push(root);
+        if local {
+            self.gc_frame.locals.push(root);
+        } else {
+            self.gc_frame.temps.push(root);
+        }
+        Ok(())
+    }
+
+    fn gc_pointer_scanner(&mut self) -> Result<FunctionValue<'ctx>, Diagnostic> {
+        if let Some(scanner) = self.gc_pointer_scanner {
+            return Ok(scanner);
+        }
+        let scanner = self.new_scanner("scan.pointer");
+        let builder = self.context.create_builder();
+        builder.position_at_end(self.context.append_basic_block(scanner, "entry"));
+        let pointer_type = self.context.ptr_type(AddressSpace::default());
+        let pointer = builder
+            .build_load(
+                pointer_type,
+                scanner.get_nth_param(0).unwrap().into_pointer_value(),
+                "gc.pointer",
+            )
+            .map_err(|e| e.to_string())?;
+        builder
+            .build_call(self.gc_runtime("vaca_gc_mark"), &[pointer.into()], "")
+            .map_err(|e| e.to_string())?;
+        builder.build_return(None).map_err(|e| e.to_string())?;
+        self.gc_pointer_scanner = Some(scanner);
+        Ok(scanner)
+    }
+
     pub(super) fn root_value(&mut self, value: &TypedValue<'ctx>) -> Result<(), Diagnostic> {
         if self.precise_gc
             && let Some(data) = value.value

@@ -1,0 +1,147 @@
+use std::gc::{collect, stats};
+
+enum Payload {
+    Absent,
+    Text(str),
+    Nested(Vec<str>, fn() -> str),
+}
+
+enum PointerPayload {
+    Absent,
+    Pointer(*const str),
+}
+
+struct Holder {
+    text: str,
+    values: Vec<str>,
+    callback: fn() -> str,
+}
+
+struct PointerHolder {
+    pointer: *const str,
+}
+
+fn raw_buffer(text: str) -> Vec<str> {
+    let values: Vec<str> = vec_new();
+    vec_push(values, text);
+    values
+}
+
+fn make_holder() -> Holder {
+    let values: Vec<str> = vec_new();
+    vec_push(values, "holder:" + "vector");
+    Holder {
+        text: "holder:" + "text",
+        values: values,
+        callback: fn() -> str { "holder:" + "callback" },
+    }
+}
+
+fn make_payload() -> Payload {
+    let values: Vec<str> = vec_new();
+    vec_push(values, "payload:" + "vector");
+    Payload::Nested(values, fn() -> str { "payload:" + "callback" })
+}
+
+fn check_callback(callback: fn() -> str) -> i64 {
+    if callback() == "payload:callback" { 0 } else { 1 }
+}
+
+fn tuple_points_to(holder: (*const str,), expected: str) -> bool {
+    let (pointer,) = holder;
+    *pointer == expected
+}
+
+fn check_struct_pointer(base: i64) -> i64 {
+    let values = raw_buffer("struct:" + "raw");
+    let holder = PointerHolder { pointer: &raw const values[0] };
+    values = vec_new();
+    collect();
+    if *holder.pointer != "struct:raw" { return 1; }
+    holder = PointerHolder { pointer: null::<*const str>() };
+    collect();
+    if stats().object_count != base + 1 { return 2; }
+    0
+}
+
+fn check_tuple_pointer(base: i64) -> i64 {
+    let values = raw_buffer("tuple:" + "raw");
+    let holder = (&raw const values[0],);
+    values = vec_new();
+    collect();
+    if !tuple_points_to(holder, "tuple:raw") { return 1; }
+    holder = (null::<*const str>(),);
+    collect();
+    if stats().object_count != base + 1 { return 2; }
+    0
+}
+
+fn check_array_pointer(base: i64) -> i64 {
+    let values = raw_buffer("array:" + "raw");
+    let holder = [&raw const values[0]];
+    values = vec_new();
+    collect();
+    if *holder[0] != "array:raw" { return 1; }
+    holder = [null::<*const str>()];
+    collect();
+    if stats().object_count != base + 1 { return 2; }
+    0
+}
+
+fn check_enum_pointer(base: i64) -> i64 {
+    let values = raw_buffer("enum:" + "raw");
+    let holder = PointerPayload::Pointer(&raw const values[0]);
+    values = vec_new();
+    collect();
+    let retained = match holder {
+        PointerPayload::Pointer(pointer) => {
+            if *pointer == "enum:raw" { 0 } else { 1 }
+        },
+        PointerPayload::Absent => { 2 },
+    };
+    if retained != 0 { return retained; }
+    holder = PointerPayload::Absent;
+    collect();
+    if stats().object_count != base + 1 { return 3; }
+    0
+}
+
+fn main() -> i64 {
+    collect();
+    let base = stats().object_count;
+
+    let holder = make_holder();
+    if holder.text != "holder:text" { return 1; }
+    if holder.callback() != "holder:callback" { return 2; }
+    if holder.values[0] != "holder:vector" { return 3; }
+    holder = Holder {
+        text: "",
+        values: vec_new(),
+        callback: fn() -> str { "" },
+    };
+    collect();
+    if stats().object_count > base + 1 { return 4; }
+
+    let payload = make_payload();
+    let mismatch = match payload {
+        Payload::Nested(_, callback) => { check_callback(callback) },
+        _ => { 1 },
+    };
+    if mismatch != 0 { return 5; }
+    payload = Payload::Absent;
+    collect();
+    if stats().object_count > base + 1 { return 6; }
+
+    if check_struct_pointer(base + 1) != 0 { return 7; }
+    if check_tuple_pointer(base + 1) != 0 { return 8; }
+    if check_array_pointer(base + 1) != 0 { return 9; }
+    if check_enum_pointer(base + 1) != 0 { return 10; }
+    collect();
+    if stats().object_count > base + 1 { return 11; }
+
+    let tuple = ("tuple:" + "text", ["array:" + "value"]);
+    tuple = ("", [""]);
+    collect();
+    if stats().object_count > base + 1 { return 12; }
+    0
+}

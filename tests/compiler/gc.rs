@@ -172,6 +172,20 @@ fn precise_gc_stats_and_explicit_collection_are_observable() {
 }
 
 #[test]
+fn precise_gc_reclaims_dead_roots_and_cycles_while_running() {
+    for (fixture, name) in [
+        (include_str!("gc/liveness.vca"), "liveness"),
+        (include_str!("gc/cycles.vca"), "cycles"),
+        (include_str!("gc/aggregates.vca"), "aggregates"),
+    ] {
+        for level in ["-O0", "-O3"] {
+            let run = run_gc_source(fixture, &format!("precise-{name}-{level}"), level, false);
+            assert!(run.status.success(), "{name} {level}: {run:?}");
+        }
+    }
+}
+
+#[test]
 fn precise_gc_api_degrades_safely_without_precise_gc() {
     let (dir, compile) = run_compiler_with_args(
         r#"

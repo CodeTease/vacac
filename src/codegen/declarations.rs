@@ -143,6 +143,7 @@ impl<'ctx> Codegen<'ctx> {
             precise_gc: false,
             gc_frame: gc::GcFrame::default(),
             gc_scanners: HashMap::new(),
+            gc_pointer_scanner: None,
             next_gc_scanner_id: 0,
         }
     }
