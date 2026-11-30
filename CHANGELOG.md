@@ -122,11 +122,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The precise-GC write barrier now records each dirty owner at most once and
   coalesces pending full rescans, while an expired slice deadline can no longer
   stop a non-complete mark slice before any work is done.
-- Precise-GC builds reject user declarations named `calloc`, matching the other
-  libc symbols used by the runtime.
+- Precise-GC builds reject user declarations named `calloc`, `clock_gettime`,
+  or `memset`, matching the other libc symbols used by the runtime.
 - `bench/run.py` reports zero-to-positive regressions for higher-is-worse
-  metrics instead of skipping zero baselines, and rejects `--baseline` and
-  `--save-baseline` paths that identify the same file.
+  metrics instead of skipping zero baselines, rejects `--baseline` and
+  `--save-baseline` paths that identify the same file, and rejects a baseline
+  that overlaps the effective JSON result report, including the default
+  `OUTPUT/results.json`.
 - The lazy sorted interior-address index is invalidated by allocation and
   sweep, so native pins of newer allocations can no longer miss the object.
 - `objects_at_exit` reports the live managed-object count immediately before the
