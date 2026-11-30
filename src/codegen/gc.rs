@@ -14,6 +14,10 @@ pub(super) struct GcFrame<'ctx> {
     slots: Vec<RootSlot<'ctx>>,
     locals: Vec<RootSlot<'ctx>>,
     temps: Vec<RootSlot<'ctx>>,
+    /// Temporary slots released by a completed statement. `end_temporaries`
+    /// clears them when the insertion block is still open; a slot reused from
+    /// this pool is overwritten before any later operation can allocate.
+    spare_temps: Vec<RootSlot<'ctx>>,
 }
 
 impl<'ctx> Codegen<'ctx> {
@@ -112,18 +116,19 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     pub(super) fn end_temporaries(&mut self, depth: RootDepth) -> Result<(), Diagnostic> {
+        let released = self.gc_frame.temps.split_off(depth.temps);
         if self
             .builder
             .get_insert_block()
             .is_some_and(|bb| bb.get_terminator().is_none())
         {
-            for &(slot, ty, _) in &self.gc_frame.temps[depth.temps..] {
+            for &(slot, ty, _) in &released {
                 self.builder
                     .build_store(slot, ty.const_zero())
                     .map_err(|e| e.to_string())?;
             }
         }
-        self.gc_frame.temps.truncate(depth.temps);
+        self.gc_frame.spare_temps.extend(released);
         Ok(())
     }
 
@@ -198,16 +203,39 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     pub(super) fn root_value(&mut self, value: &TypedValue<'ctx>) -> Result<(), Diagnostic> {
-        if self.precise_gc
-            && let Some(data) = value.value
-            && self.gc_scanner(value.ty)?.is_some()
-        {
-            let slot = self.create_entry_alloca(value.ty, "gc.temporary")?;
-            self.root_slot(slot, value.ty, false)?;
-            self.builder
-                .build_store(slot, data)
-                .map_err(|e| e.to_string())?;
+        if !self.precise_gc {
+            return Ok(());
         }
+        let Some(data) = value.value else {
+            return Ok(());
+        };
+        let Some(ty) = self.llvm_type(value.ty) else {
+            return Ok(());
+        };
+        let Some(scanner) = self.gc_scanner(value.ty)? else {
+            return Ok(());
+        };
+        // Reuse a slot released by an earlier statement when its layout and
+        // scanner match. `end_temporaries` zeroed the released contents, and
+        // the store below overwrites the slot before any later operation can
+        // allocate and collect.
+        let spare = self
+            .gc_frame
+            .spare_temps
+            .iter()
+            .position(|&(_, spare_ty, spare_scanner)| spare_ty == ty && spare_scanner == scanner);
+        let root = if let Some(index) = spare {
+            self.gc_frame.spare_temps.remove(index)
+        } else {
+            let slot = self.create_entry_alloca_of_type(ty, "gc.temporary")?;
+            let root = (slot, ty, scanner);
+            self.gc_frame.slots.push(root);
+            root
+        };
+        self.gc_frame.temps.push(root);
+        self.builder
+            .build_store(root.0, data)
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 

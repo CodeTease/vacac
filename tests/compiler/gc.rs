@@ -722,23 +722,18 @@ fn precise_gc_roots_an_indirect_callee_once() {
     let (dir, compile) = run_compiler_with_args(
         include_str!("gc/call_value.vca"),
         "precise-call-value-roots",
-        &[
-            "--gc=precise",
-            "-O0",
-            "--emit-llvm",
-            "module.ll",
-            "--quiet",
-        ],
+        &["--gc=precise", "-O0", "--emit-llvm", "module.ll", "--quiet"],
     );
     assert!(compile.status.success(), "{compile:?}");
     let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
     fs::remove_dir_all(dir).unwrap();
     let main = function_ir(&ir, "define i64 @vaca_main(");
-    // One temporary each for the concatenation, the indirect callee, the
-    // returned string, and the comparison. `emit_expression` already roots the
-    // callee, so `emit_indirect_call` must not add a duplicate slot.
-    assert_eq!(temporary_root_allocas(main), 4, "{main}");
-    assert!(main.contains("gc.roots = alloca [5 x"), "{main}");
+    // Three temporary slots: the concatenation, the indirect callee, and the
+    // returned string. The comparison reuses the released concatenation slot.
+    // `emit_expression` already roots the callee, so `emit_indirect_call` must
+    // not add a duplicate slot even though the reused slot is still active.
+    assert_eq!(temporary_root_allocas(main), 3, "{main}");
+    assert!(main.contains("gc.roots = alloca [4 x"), "{main}");
 
     let (dir, compile) = run_compiler_with_args(
         include_str!("gc/call_value.vca"),
@@ -749,6 +744,38 @@ fn precise_gc_roots_an_indirect_callee_once() {
     let run = run_with_gc_settings(&dir.join("program"), &[("VACA_GC_STRESS", "1")]);
     fs::remove_dir_all(dir).unwrap();
     assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
+fn precise_gc_reuses_temporary_root_slots_across_statements() {
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/root_reuse.vca"),
+        "precise-root-reuse-ir",
+        &["--gc=precise", "-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let main = function_ir(&ir, "define i64 @vaca_main(");
+    // Two temporary slots cover the string concatenation and the equality
+    // check across every statement, instead of one permanent slot per
+    // expression. The rest of the frame belongs to the string and loop
+    // variable locals.
+    assert_eq!(temporary_root_allocas(main), 2, "{main}");
+    assert!(main.contains("gc.roots = alloca [4 x"), "{main}");
+
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-root-reuse-{level}");
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/root_reuse.vca"),
+            &name,
+            &["--gc=precise", level, "-o", "program"],
+        );
+        assert!(compile.status.success(), "{compile:?}");
+        let run = run_with_gc_settings(&dir.join("program"), &[("VACA_GC_STRESS", "1")]);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(run.status.success(), "{level}: {run:?}");
+    }
 }
 
 #[test]
