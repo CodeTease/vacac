@@ -449,6 +449,10 @@ def compare_baseline(rows, baseline_path, tolerance):
                     failures.append(f"{label}: {old:,} -> {new:,}")
                 continue
             if not old:
+                if direction > 0 and new > 0:
+                    failures.append(
+                        f"{label}: {old:,.3f} -> {new:,.3f} (regressed from zero)"
+                    )
                 continue
             if direction > 0:
                 change = (new - old) / old
