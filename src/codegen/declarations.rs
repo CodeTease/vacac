@@ -12,6 +12,7 @@ impl<'ctx> Codegen<'ctx> {
             codegen.reject_runtime_libc_collisions(
                 program,
                 &[
+                    "calloc",
                     "free",
                     "getenv",
                     "qsort",

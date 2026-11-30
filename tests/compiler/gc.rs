@@ -1594,3 +1594,22 @@ fn precise_runtime_symbols_are_reserved() {
         );
     }
 }
+
+#[test]
+fn precise_runtime_libc_symbols_cannot_be_redefined() {
+    for name in ["calloc", "free", "getenv", "qsort", "fprintf", "stderr"] {
+        let source = format!("fn {name}(value: i64) -> i64 {{ value }} fn main() -> i64 {{ 0 }}");
+        let (dir, check) = run_compiler_with_args(
+            &source,
+            &format!("gc-libc-reserved-{name}"),
+            &["--gc=precise", "--check"],
+        );
+        fs::remove_dir_all(dir).unwrap();
+        assert!(!check.status.success(), "{name}: {check:?}");
+        assert!(
+            String::from_utf8_lossy(&check.stderr)
+                .contains("conflicts with a C library function used by the precise GC runtime"),
+            "{name}: {check:?}"
+        );
+    }
+}
