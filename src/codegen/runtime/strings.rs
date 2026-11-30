@@ -114,6 +114,9 @@ impl<'ctx> Codegen<'ctx> {
                 "str.allocation.size",
             )
             .map_err(|e| e.to_string())?;
+        // The allocation can collect. Both inputs are managed arguments that
+        // the generated caller roots until this call returns, so the copies
+        // below still read valid bytes.
         let result = self
             .builder
             .build_call(

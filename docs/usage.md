@@ -72,6 +72,9 @@ arrays, and the active payload of an enum. It reclaims unreachable cycles.
 Allocations and buffer growth can trigger collection. The heap is drained on
 return from `main`, `std::process::exit`, and compiler-generated traps; the exit
 summary's `objects_at_exit` counts the live set immediately before that drain.
+Standard-library byte buffers, such as those used by `read_line`,
+`read_to_string`, `slice`, and `to_string`, keep their old allocation rooted
+while growing, so long lines and files remain valid across forced collections.
 
 Only compiler-managed allocations are traced. Stack storage, string literals,
 native `malloc` memory, and arbitrary raw pointers are not scanned. A typed

@@ -154,6 +154,9 @@ impl<'ctx> Codegen<'ctx> {
                 .builder
                 .build_int_add(length, i64_type.const_int(1, false), "str.slice.size")
                 .map_err(|error| error.to_string())?;
+            // The allocation can collect. The generated caller keeps `value`
+            // rooted until this call returns, so its bytes remain valid for the
+            // copy below even when the input is the only managed reference.
             let allocate = self.byte_allocator()?;
             let result = self
                 .builder
@@ -294,6 +297,9 @@ impl<'ctx> Codegen<'ctx> {
         {
             let entry = self.context.append_basic_block(to_string, "entry");
             self.builder.position_at_end(entry);
+            // No managed input is live across this allocation. The new buffer
+            // is returned directly to the caller, whose temporary root keeps it
+            // alive while the runtime formatting call runs.
             let allocate = self.byte_allocator()?;
             let buffer = self
                 .builder
@@ -439,6 +445,11 @@ impl<'ctx> Codegen<'ctx> {
             .module
             .get_global("stdin")
             .unwrap_or_else(|| self.module.add_global(pointer, None, "stdin"));
+        // This helper has no generated root frame. Its growable buffer lives
+        // only in the `line.buffer` native stack slot, so each growth passes the
+        // old allocation as `byte_allocator`'s previous argument. In precise
+        // mode `vaca_gc_bytes` roots that allocation during collection and then
+        // copies it. Do not allocate between loading the buffer and passing it.
         let read_line = self.module.add_function(
             "vaca_std_read_line",
             i64_type.fn_type(&[pointer.into()], false),
@@ -582,6 +593,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(grow);
+        // The old buffer is the allocator's protected previous allocation.
         let capacity = self
             .builder
             .build_load(i64_type, capacity_slot, "line.grow.capacity")
@@ -949,6 +961,10 @@ impl<'ctx> Codegen<'ctx> {
             )
         });
 
+        // Like `vaca_std_read_line`, this helper keeps its growable file buffer
+        // only in native stack storage. Every growth must pass the previous
+        // allocation to `byte_allocator`, which roots it across the collection
+        // and copies it in precise mode.
         let read = self.module.add_function(
             "vaca_std_fs_read",
             i64_type.fn_type(&[pointer.into(), pointer.into()], false),
@@ -1067,6 +1083,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(grow);
+        // The old buffer is the allocator's protected previous allocation.
         let capacity = self
             .builder
             .build_load(i64_type, capacity_slot, "read.grow.capacity")
@@ -1220,6 +1237,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(grow_eof);
+        // Reserve the trailing NUL through the same protected-growth path.
         let capacity = self
             .builder
             .build_load(i64_type, capacity_slot, "read.eof.grow.capacity")

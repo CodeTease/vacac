@@ -373,8 +373,6 @@ static int contains(const Object *object, uintptr_t address) {
 
 /* Only typed string and raw-pointer slots take this path. A literal, argv,
  * native pointer or stack address is ignored unless it is in the managed heap. */
-/* Only typed string and raw-pointer slots take this path. A literal, argv,
- * native pointer or stack address is ignored unless it is in the managed heap. */
 static Object *find_indexed(const void *pointer) {
     if (!pointer || !object_count) {
         return NULL;
@@ -518,6 +516,10 @@ int64_t vaca_gc_stat(int64_t field) {
     }
 }
 
+/* `protected` marks an allocation that the caller holds only in native storage
+ * while this allocation may collect. Generated Vaca callers root their
+ * arguments in a frame; C runtime helpers use this hook when growing a buffer
+ * that is not otherwise reachable. */
 static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
     if (!size) {
         size = 1;
@@ -560,6 +562,10 @@ void *vaca_gc_alloc(uint64_t size, Scanner scan) {
     return allocate(size, scan, NULL)->data;
 }
 
+/* Grow a byte buffer. `previous` is the managed allocation being replaced; the
+ * allocator marks it for the duration of the collection because generated
+ * standard-library helpers keep it only in native stack slots, then copies its
+ * bytes into the replacement. */
 void *vaca_gc_bytes(void *previous, uint64_t size) {
     Object *old = previous ? header(previous) : NULL;
     Object *buffer = allocate(size, NULL, old);

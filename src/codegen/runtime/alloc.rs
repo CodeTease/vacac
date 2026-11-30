@@ -1,6 +1,14 @@
 use super::super::*;
 
 impl<'ctx> Codegen<'ctx> {
+    /// Return the allocator used for strings and growable standard-library
+    /// byte buffers.
+    ///
+    /// In precise mode this is `vaca_gc_bytes(previous, size)`, which marks
+    /// `previous` for the duration of the allocation-triggered collection and
+    /// then copies it into the replacement. Runtime helpers have no generated
+    /// root frame, so a growable managed buffer kept only in a native stack
+    /// slot must pass its old allocation as `previous` on every growth.
     pub(in crate::codegen) fn byte_allocator(&self) -> Result<FunctionValue<'ctx>, Diagnostic> {
         let name = if self.precise_gc {
             "vaca_gc_bytes"
