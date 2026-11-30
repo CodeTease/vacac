@@ -22,7 +22,14 @@ single warmup plus three measured runs:
 ```sh
 python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --quick --opt O0 --opt O3
 python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --case churn --case mixed
+python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench-gen --collector generational
+python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench-inc --collector incremental
 ```
+
+`--collector legacy` keeps the historical full-major collector; `generational`
+enables the nursery, and `incremental` enables both the nursery and sliced major
+cycles. Results record the collector in their `mode` key, so save and compare
+baselines from the same mode.
 
 Each case is compiled and run once with `VACA_GC_STATS=1` and
 `VACA_GC_TRACE=1` to validate bookkeeping and to read the pause distribution.
@@ -55,8 +62,13 @@ payloads, and a mutable global.
   `live_bytes_after`, and the live object count immediately before the final
   drain.
 - **Peak RSS**: maximum resident set size across the measured runs, in KiB.
-- **Pause distribution**: total, p50, p90, p95, p99, and maximum collector pause
-  from every traced collection, plus the collection-reason histogram.
+- **Pause distribution**: total collector work plus p50, p90, p95, p99, and
+  maximum uninterrupted slice pause from every traced collection, plus the
+  collection-reason and kind histograms. For the incremental collector the
+  distribution uses each collection's `max_slice_ms`, not its total work.
+- **Generation and slice counters**: minor and major collection counts, promoted
+  objects, remembered-slot table size, young/old live bytes, incremental slice
+  count, and the maximum traced slice pause.
 
 Every run must produce the expected stdout and exit status. The harness also
 requires the exit summary to satisfy

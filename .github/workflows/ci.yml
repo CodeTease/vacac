@@ -157,6 +157,8 @@ jobs:
         run: |
           sudo apt-get install -y time
           python3 bench/run.py target/release/vacac /tmp/vacac-gc-bench --quick --opt O0 --opt O3
+          python3 bench/run.py target/release/vacac /tmp/vacac-gc-bench-generational --quick --collector generational --case churn --case mixed
+          python3 bench/run.py target/release/vacac /tmp/vacac-gc-bench-incremental --quick --collector incremental --case graph --case mixed
 
       - name: Run precise-GC stress fixtures under Valgrind
         run: |
@@ -166,6 +168,9 @@ jobs:
           python3 -c "from pathlib import Path; Path('/tmp/vacac-gc-helpers.txt').write_bytes(b'x' * 50000); Path('/tmp/vacac-gc-helpers.stdin').write_bytes(b'line:' + b'a' * 19990 + b'end!!\r\n')"
           target/release/vacac tests/compiler/gc/helpers.vca --gc=precise -O1 -o /tmp/vacac-gc-helpers
           VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-helpers /tmp/vacac-gc-helpers.txt < /tmp/vacac-gc-helpers.stdin > /dev/null
+          VACA_GC_GENERATIONAL=1 VACA_GC_INCREMENTAL=1 VACA_GC_NURSERY=256 VACA_GC_THRESHOLD=256 VACA_GC_GROWTH=0 VACA_GC_SLICE_OBJECTS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-helpers /tmp/vacac-gc-helpers.txt < /tmp/vacac-gc-helpers.stdin > /dev/null
+          target/release/vacac tests/compiler/gc/generational_old_to_young.vca --gc=precise -O1 -o /tmp/vacac-gc-generational
+          VACA_GC_GENERATIONAL=1 VACA_GC_NURSERY=1024 VACA_GC_STRESS_MINOR=1 VACA_GC_VERIFY=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-generational > /dev/null
           cc -std=c11 -I runtime -c tests/compiler/gc/ffi_root_helper.c -o /tmp/vacac-gc-root-helper.o
           target/release/vacac tests/compiler/gc/ffi_roots.vca --gc=precise -O1 --link-object /tmp/vacac-gc-root-helper.o -o /tmp/vacac-gc-root
           VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-root > /dev/null

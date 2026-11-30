@@ -170,17 +170,38 @@ def parse_stats(stderr):
 
 def parse_trace(stderr):
     pauses = []
+    work_ms = []
     live_after = []
     reasons = Counter()
+    kinds = Counter()
+    promoted = 0
+    slices = 0
+    max_slice_ms = 0.0
     for line in stderr.decode(errors="replace").splitlines():
         if not line.startswith(TRACE_PREFIX):
             continue
         fields = parse_fields(line)
-        pauses.append(float(fields["pause_ms"]))
+        # `pause_ms` is the collector work for the whole cycle; `max_slice_ms`
+        # is the longest uninterrupted slice and is the mutator-visible pause.
+        pauses.append(float(fields.get("max_slice_ms", fields["pause_ms"])))
+        work_ms.append(float(fields["pause_ms"]))
         live_after.append(int(fields["live_bytes_after"]))
         match = REASON_RE.search(line)
         reasons[match.group(1) if match else "unknown"] += 1
-    return {"pauses": pauses, "live_after": live_after, "reasons": reasons}
+        kinds[str(fields.get("kind", "major"))] += 1
+        promoted += int(fields.get("promoted", 0))
+        slices += int(fields.get("slices", 0))
+        max_slice_ms = max(max_slice_ms, float(fields.get("max_slice_ms", 0.0)))
+    return {
+        "pauses": pauses,
+        "work_ms": work_ms,
+        "live_after": live_after,
+        "reasons": reasons,
+        "kinds": kinds,
+        "promoted": promoted,
+        "slices": slices,
+        "max_slice_ms": max_slice_ms,
+    }
 
 
 def percentile(values, fraction):
@@ -222,7 +243,16 @@ def validate_bookkeeping(optimization, case, stats, trace):
         )
 
 
-def measure_case(compiler, output, optimization, case, warmup, runs):
+def collector_settings(collector):
+    settings = {"VACA_GC_STATS": "1", "VACA_GC_TRACE": "1"}
+    if collector != "legacy":
+        settings["VACA_GC_GENERATIONAL"] = "1"
+    if collector == "incremental":
+        settings["VACA_GC_INCREMENTAL"] = "1"
+    return settings
+
+
+def measure_case(compiler, output, optimization, case, warmup, runs, collector="legacy"):
     stdin_data = (MIXED_INPUT if case == "mixed" else DEFAULT_INPUT).read_bytes()
     expected = f"{EXPECTED[case]}\n".encode()
     executable = output / f"{optimization}-{case}-precise"
@@ -232,7 +262,7 @@ def measure_case(compiler, output, optimization, case, warmup, runs):
         [executable],
         stdin_data=stdin_data,
         expected=expected,
-        settings={"VACA_GC_STATS": "1", "VACA_GC_TRACE": "1"},
+        settings=collector_settings(collector),
     )
     stats = parse_stats(traced["stderr"])
     trace = parse_trace(traced["stderr"])
@@ -251,7 +281,8 @@ def measure_case(compiler, output, optimization, case, warmup, runs):
     return {
         "optimization": optimization,
         "case": case,
-        "mode": "precise",
+        "mode": "precise" if collector == "legacy" else f"precise-{collector}",
+        "collector": collector,
         "wall_ms": {
             "mean": mean_ms,
             "median": statistics.median(wall_ms),
@@ -273,8 +304,22 @@ def measure_case(compiler, output, optimization, case, warmup, runs):
         "growths": stats["growths"],
         "reclaimed": stats["reclaimed"],
         "pre_exit_reclaimed": stats["pre_exit_reclaimed"],
+        "generations": {
+            "minor_collections": stats.get("minor_collections", 0),
+            "major_collections": stats.get("major_collections", 0),
+            "promoted_objects": stats.get("promoted_objects", 0),
+            "remembered_slots": stats.get("remembered_slots", 0),
+            "young_bytes": stats.get("young_bytes", 0),
+            "old_bytes": stats.get("old_bytes", 0),
+            "incremental_slices": stats.get("incremental_slices", 0),
+            "traced_minor": trace["kinds"].get("minor", 0),
+            "traced_major": trace["kinds"].get("major", 0),
+            "traced_promoted": trace["promoted"],
+            "traced_slices": trace["slices"],
+            "max_slice_ms": trace["max_slice_ms"],
+        },
         "pause_ms": {
-            "total": sum(pauses),
+            "total": sum(trace["work_ms"]),
             "p50": percentile(pauses, 0.50),
             "p90": percentile(pauses, 0.90),
             "p95": percentile(pauses, 0.95),
@@ -322,12 +367,14 @@ def metadata(compiler, options):
 def print_table(rows):
     print(
         f"{'opt':<4} {'case':<11} {'wall ms':>16} {'alloc/s':>12} "
-        f"{'peak heap':>12} {'peak RSS':>10} {'GCs':>7} {'p95 ms':>9} {'max ms':>9}"
+        f"{'peak heap':>12} {'peak RSS':>10} {'GCs':>7} {'mi/ma':>9} "
+        f"{'slices':>7} {'p95 ms':>9} {'max ms':>9}"
     )
     for row in rows:
         wall = row["wall_ms"]
         rss = row["peak_rss_kib"]
         pause = row["pause_ms"]
+        generations = row["generations"]
         print(
             f"{row['optimization']:<4} {row['case']:<11} "
             f"{wall['mean']:>10.1f}±{wall['stddev']:<5.1f} "
@@ -335,6 +382,8 @@ def print_table(rows):
             f"{row['live_heap']['peak_bytes']:>12,} "
             f"{(f'{rss:,}' if rss is not None else '-'):>10} "
             f"{row['collections']:>7,} "
+            f"{generations['minor_collections']:>4,}/{generations['major_collections']:<4,} "
+            f"{generations['incremental_slices']:>7,} "
             f"{pause['p95']:>9.3f} {pause['max']:>9.3f}"
         )
 
@@ -421,6 +470,12 @@ def main(argv=None):
         action="store_true",
         help="use one warmup and three measured runs per case",
     )
+    parser.add_argument(
+        "--collector",
+        choices=("legacy", "generational", "incremental"),
+        default="legacy",
+        help="precise collector mode to measure (default: legacy)",
+    )
     parser.add_argument("--baseline", type=Path, help="fail when metrics regress past a saved baseline")
     parser.add_argument("--save-baseline", type=Path, help="write the flattened metrics to this path")
     parser.add_argument(
@@ -447,13 +502,27 @@ def main(argv=None):
 
     try:
         rows = [
-            measure_case(compiler, output, optimization, case, warmup, runs)
+            measure_case(
+                compiler,
+                output,
+                optimization,
+                case,
+                warmup,
+                runs,
+                collector=args.collector,
+            )
             for optimization in optimizations
             for case in cases
         ]
+        options = {
+            "optimizations": optimizations,
+            "cases": cases,
+            "warmup": warmup,
+            "measured_runs": runs,
+            "collector": args.collector,
+        }
         report = {
-            **metadata(compiler, {"optimizations": optimizations, "cases": cases,
-                                  "warmup": warmup, "measured_runs": runs}),
+            **metadata(compiler, options),
             "results": rows,
         }
         result_path = args.json or output / "results.json"
@@ -463,8 +532,7 @@ def main(argv=None):
 
         if args.save_baseline:
             baseline = {
-                **metadata(compiler, {"optimizations": optimizations, "cases": cases,
-                                      "warmup": warmup, "measured_runs": runs}),
+                **metadata(compiler, options),
                 "results": {
                     f"{row['optimization']}/{row['case']}/{row['mode']}": flat_metrics(row)
                     for row in rows

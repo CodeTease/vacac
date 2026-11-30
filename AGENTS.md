@@ -64,9 +64,16 @@ mark/sweep heap: allocations keep fixed addresses, and only allocation and
 vector growth trigger collection. Small objects are rounded to aligned size
 classes, carved from slabs, and recycled through per-class free lists; the mark
 worklist is a reusable metadata buffer rather than an intrusive object field.
-`src/codegen/gc.rs` generates the typed scanners and root metadata that the C
-runtime walks, and `runtime/vaca_gc.h` exposes the native
-`vaca_gc_pin`/`vaca_gc_unpin` hooks.
+Opt-in `VACA_GC_GENERATIONAL=1` adds a logical nursery (`young_objects`) with
+in-place promotion and slot-level remembered edges. Opt-in
+`VACA_GC_INCREMENTAL=1` splits major mark/sweep work into bounded allocation
+safepoints, resuming large vector-buffer scans at element boundaries. Write
+barriers are emitted from `src/codegen/places.rs` and closure initialization;
+vector push/growth barriers live in the runtime. `src/codegen/gc.rs` generates
+the typed scanners and root metadata that the C runtime walks, and
+`runtime/vaca_gc.h` exposes pins, native root scopes, and the native write
+barrier. Standard-library growable byte buffers push a native root slot for the
+whole helper call so an incremental cycle cannot free them between growths.
 
 ## Compiler usage
 
@@ -137,8 +144,14 @@ directory. Unit tests also live beside sema and CLI code.
 
 `tests/compiler/gc.rs` covers precise-mode roots under `VACA_GC_STRESS=1` at
 `-O0` and `-O3`, shutdown through `std::process::exit`, native pin/unpin through
-`runtime/vaca_gc.h`, and reservation of the whole `vaca_gc_*` runtime-symbol
-prefix.
+`runtime/vaca_gc.h`, reservation of the whole `vaca_gc_*` runtime-symbol
+prefix, and the opt-in generational/incremental modes. The generational fixtures
+cover nursery reclamation, promotion, old-to-young struct/vector/closure edges,
+vector growth, and large old objects at `-O0`/`-O3` with `VACA_GC_VERIFY` and
+`VACA_GC_STRESS_MINOR`; the incremental fixtures mutate live graphs between
+tiny slices, allocate during marking and sweeping, drop roots, and assert slice
+pause fields. Long-line and long-file helper growth is also run with
+`VACA_GC_INCREMENTAL=1` and a one-object slice budget.
 
 `scripts/test-examples.sh` checks and runs every top-level `examples/*.vca` and
 nested `main.vca` entry point (module implementation files are not independent

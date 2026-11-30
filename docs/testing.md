@@ -41,9 +41,14 @@ The precise tracing collector is covered by its dedicated integration tests, and
 | --- | --- | --- |
 | `VACAC_TEST_GC=precise` | `cargo test`, `tests/fuzz/run.py` | Add `--gc=precise` to compiler invocations that do not already select a GC mode. The flag is inserted before a `--` program-argument separator. |
 | `VACAC_GC=precise` | `scripts/test-examples.sh` | Add `--gc=precise` to every `--check` and `--run` invocation. |
-| `VACA_GC_STRESS=1` | Compiled programs | Collect before every allocation and growth. CI sets it for the whole test process, so spawned programs inherit it. |
+| `VACA_GC_STRESS=1` | Compiled programs | Collect a complete major before every allocation and growth. CI sets it for the whole test process, so spawned programs inherit it. |
+| `VACA_GC_STRESS_MINOR=1` | Compiled programs | Run a minor before every allocation while the nursery is enabled. |
+| `VACA_GC_STRESS_SLICE=1` | Compiled programs | Run one bounded incremental slice before every allocation while a major is active. |
+| `VACA_GC_GENERATIONAL=1` | Compiled programs | Enable the nursery for a generational stress run. |
+| `VACA_GC_INCREMENTAL=1` | Compiled programs | Enable sliced major cycles, usually with a small `VACA_GC_NURSERY`, `VACA_GC_THRESHOLD`, and `VACA_GC_SLICE_OBJECTS`. |
+| `VACA_GC_VERIFY=1` | Compiled programs | Verify that no old object points at an unmarked young object before a minor sweep. |
 
-The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. It also runs the vector-growth and long-input runtime-helper fixtures under Valgrind with `VACA_GC_STRESS=1`. The helper fixture reads a 20,000-byte line and a 50,000-byte file so that `read_line`, `read_to_string`, `slice`, and `to_string` all grow managed buffers, then verifies that the grown buffers are reclaimed. The equivalent local commands are:
+The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. It also runs the vector-growth and long-input runtime-helper fixtures under Valgrind with `VACA_GC_STRESS=1`, and repeats the GC integration fixtures with the generational and incremental stress modes. The helper fixture reads a 20,000-byte line and a 50,000-byte file so that `read_line`, `read_to_string`, `slice`, and `to_string` all grow managed buffers, then verifies that the grown buffers are reclaimed under both full-major and tiny-slice incremental cycles. The equivalent local commands are:
 
 ```sh
 VACAC_TEST_GC=precise VACA_GC_STRESS=1 cargo test --locked
@@ -54,7 +59,12 @@ VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vac
 python3 -c "from pathlib import Path; Path('/tmp/vacac-gc-helpers.txt').write_bytes(b'x' * 50000); Path('/tmp/vacac-gc-helpers.stdin').write_bytes(b'line:' + b'a' * 19990 + b'end!!\r\n')"
 target/release/vacac tests/compiler/gc/helpers.vca --gc=precise -O1 -o /tmp/vacac-gc-helpers
 VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-helpers /tmp/vacac-gc-helpers.txt < /tmp/vacac-gc-helpers.stdin
+VACA_GC_GENERATIONAL=1 VACA_GC_INCREMENTAL=1 VACA_GC_NURSERY=256 VACA_GC_THRESHOLD=256 VACA_GC_GROWTH=0 VACA_GC_SLICE_OBJECTS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-helpers /tmp/vacac-gc-helpers.txt < /tmp/vacac-gc-helpers.stdin
 ```
+
+The dedicated GC tests also run the generational fixtures with
+`VACA_GC_VERIFY=1` and `VACA_GC_STRESS_MINOR=1`, and the incremental fixtures
+with `VACA_GC_STRESS_SLICE=1`, at `-O0` and `-O3`.
 
 `VACAC_GC` also accepts `off` (the default), and a case that already passes `--gc` keeps its own selection. If a corpus case is incompatible with precise-GC compilation, fix or report it rather than dropping precise-GC coverage for that case.
 

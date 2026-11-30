@@ -122,6 +122,16 @@ storage. A registered root keeps its marked allocations reachable while it
 remains registered; it does not pin them permanently. The ordinary single-field
 pin/unpin hooks remain appropriate for short-lived native references.
 
+Native code that writes a managed pointer into a managed object's payload must
+notify the generational barrier with `vaca_gc_write_barrier(address)`, where
+`address` is any address inside the containing object. Writes into C-owned
+storage covered by a registered root scanner do not need this call because the
+registered scanner sees the new fields directly. A native helper that keeps a
+managed buffer only in its own stack storage while it may allocate should push
+the slot with `vaca_gc_push_root(&buffer)` and pop it with
+`vaca_gc_pop_root()` before returning. This keeps the buffer reachable across
+an incremental major cycle, not just across the allocation that grows it.
+
 The header declares `void vaca_gc_pin(const void *address);`,
 `void vaca_gc_unpin(const void *address);`, `void vaca_gc_collect(void);`,
 `int64_t vaca_gc_stat(int64_t field);`,
@@ -135,6 +145,12 @@ registration calls must be balanced and must run on the single Vaca mutator
 thread. `vaca_gc_collect` may run while native code holds a pinned address or
 registered root; it obeys the same thread restriction. Do not mix headers,
 object files, or a runtime from different compiler versions.
+
+Pins, registered roots, temporary `vaca_gc_push_root` slots, and raw pointers
+remain valid across generational and incremental cycles because the heap never
+moves. A minor collection ignores unreachable old objects and promotes young
+survivors in place; an incremental major marks and sweeps in bounded slices
+between allocations.
 
 Pinning keeps the containing managed allocation and its traced contents alive.
 For a vector element it pins the current buffer; later growth can replace the

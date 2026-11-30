@@ -61,6 +61,14 @@ Use `--gc=precise` to enable the opt-in non-moving mark/sweep collector.
 The default, `--gc=off`, keeps the legacy allocation behavior. The mode works
 with executable builds, `--run`, `--check`, and `--emit-llvm`.
 
+The precise collector also contains an opt-in generational nursery and an
+incremental major cycle. Set `VACA_GC_GENERATIONAL=1` to allocate small,
+cheap-to-scan objects young and promote survivors in place on a minor
+collection. Set `VACA_GC_INCREMENTAL=1` to split major marking and sweeping
+across bounded allocation safepoints. Both settings default to `0` while the
+feature is being validated; the same non-moving heap, pin, raw-pointer, and C
+FFI contracts apply in every combination.
+
 ```sh
 target/release/vacac app.vca --gc=precise -O3 -o app
 VACA_GC_STATS=1 ./app
@@ -122,9 +130,19 @@ The program reads these settings at startup:
 | `VACA_GC_ADAPTIVE` | `0` or `1`, default `1`. When enabled, the effective growth percentage is multiplied by a factor that rises after collections reclaim at least a third of the heap and decays toward the configured value when they reclaim at most an eighth, up to four times the base percentage. This avoids collecting once per live-heap byte on churn-heavy workloads. Stress and hard-limit collections do not change the factor. Set `0` for fixed growth. |
 | `VACA_GC_SOFT_HEAP` | Positive decimal early collection trigger in managed bytes. Defaults to off. When the next allocation would cross it, the collector runs with reason `soft`; the limit re-arms after a collection only if the surviving heap is below it. The hard limit still wins, and a soft limit larger than the hard cap is clamped to the cap. |
 | `VACA_GC_MAX_HEAP` | Positive decimal hard cap on live managed bytes, including object headers, size-class rounding, and vector buffers. Defaults to unlimited. An allocation that still cannot fit after a collection terminates the process with a diagnostic. Free slots retained by size-class slabs and other allocator slack are not live bytes. |
-| `VACA_GC_STATS` | When present, write collection, allocation, and pause-time counters to stderr at exit. |
-| `VACA_GC_TRACE` | When present, write one line per collection to stderr with its reason, live bytes and objects before and after, reclaimed objects, next budget, effective growth percentage, and pause time. This is independent of the one-line `VACA_GC_STATS` exit summary. |
-| `VACA_GC_STRESS` | When present, collect before every allocation and growth. Useful for exercising roots in small programs. |
+| `VACA_GC_GENERATIONAL` | `0` or `1`, default `0`. Enables the non-moving nursery. Normal objects allocate young; scan-expensive objects at or above `VACA_GC_LARGE` allocate directly old. A minor traces the nursery and recorded old-to-young slots, then promotes every survivor in place. |
+| `VACA_GC_NURSERY` | Positive decimal nursery byte budget. Defaults to 1,048,576. A value of `1` collects a minor before every young allocation. |
+| `VACA_GC_LARGE` | Positive decimal threshold for allocating scan-expensive objects directly into the old generation. Defaults to 32,768. Raw byte buffers with no scanner may stay young because scanning them is constant time. |
+| `VACA_GC_INCREMENTAL` | `0` or `1`, default `0`. Splits automatic major collections into bounded mark and sweep slices. Explicit `std::gc::collect()` still completes synchronously, and `VACA_GC_STRESS` still performs a complete major before each allocation. |
+| `VACA_GC_SLICE_OBJECTS` | Positive decimal object/work budget for one incremental mark or sweep slice. Defaults to 256. Vector buffers resume at an element boundary, so a large buffer does not force one huge slice. |
+| `VACA_GC_SLICE_US` | Positive decimal wall-clock soft deadline in microseconds for one incremental slice. Defaults to 250. The object budget remains the deterministic primary limit. |
+| `VACA_GC_STATS` | When present, write collection, allocation, generation, and pause-time counters to stderr at exit. |
+| `VACA_GC_TRACE` | When present, write one line per completed collection to stderr with its reason, kind, live bytes and objects before and after, reclaimed objects, next budget, effective growth percentage, generation counters, slices, and pause time. This is independent of the one-line `VACA_GC_STATS` exit summary. |
+| `VACA_GC_TRACE_SLICES` | When present, write one `vaca_gc slice=` line per incremental slice. These lines use a separate prefix so collection-line accounting is unchanged. |
+| `VACA_GC_STRESS` | When present, collect a complete major before every allocation and growth. Useful for exercising roots in small programs. |
+| `VACA_GC_STRESS_MINOR` | When present, run a minor before every allocation while the generational nursery is enabled and no major cycle is active. |
+| `VACA_GC_STRESS_SLICE` | When present, run one bounded incremental slice before every allocation while a major cycle is active. |
+| `VACA_GC_VERIFY` | Debug-only. Before a minor sweep, scan every old object with a verification callback and fail if it points at an unmarked young object, reporting a likely missed write barrier. |
 
 The numeric settings are parsed strictly at startup. Empty values, signs,
 non-decimal characters, overflow, and zero where a positive byte count is
@@ -140,25 +158,27 @@ the optional `VACA_GC_STATS` summary is printed before the process exits with
 status 1.
 
 The stats output reports `pause_ms`, the wall-clock time spent inside the
-collector, and `max_pause_ms`, the longest single collection pause. These are
-wall-clock durations, not CPU time or mutator time. The summary and
+collector, and `max_pause_ms`, the longest uninterrupted collector slice. These
+are wall-clock durations, not CPU time or mutator time. The summary and
 `std::gc::stats` also expose `minor_collections`, `major_collections`,
 `promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`, and
 `incremental_slices`; they stay at their legacy values when the generational
 and incremental modes are disabled.
 
-With `VACA_GC_TRACE=1`, each collection writes a line such as:
+With `VACA_GC_TRACE=1`, each completed collection writes a line such as:
 
 ```
-vaca_gc collection=3 reason=budget live_bytes_before=52464 live_bytes_after=1280 objects_before=64 objects_after=2 reclaimed=62 budget_bytes=5120 growth_percent=400 pause_ms=0.041
+vaca_gc collection=3 reason=budget live_bytes_before=52464 live_bytes_after=1280 objects_before=64 objects_after=2 reclaimed=62 budget_bytes=5120 growth_percent=400 pause_ms=0.041 kind=minor young_before=41024 old_before=11440 young_after=0 old_after=1280 promoted=60 remembered_slots=12 slices=0 max_slice_ms=0.041
 ```
 
 The reason is `stress` when `VACA_GC_STRESS` forced the collection, `limit`
 when the next allocation would exceed `VACA_GC_MAX_HEAP`, `soft` when it would
 cross `VACA_GC_SOFT_HEAP`, `budget` when normal allocation headroom ran out,
-and `explicit` for `std::gc::collect` or a native `vaca_gc_collect` call. Only
-the final `VACA_GC_STATS` summary is written at exit; enabling tracing alone
-leaves the process quiet after the last collection.
+and `explicit` for `std::gc::collect` or a native `vaca_gc_collect` call. The
+`kind` field distinguishes `minor` from `major` cycles, and `slices` counts the
+bounded incremental slices that completed the major. Only the final
+`VACA_GC_STATS` summary is written at exit; enabling tracing alone leaves the
+process quiet after the last collection.
 
 The shipped [`runtime/vaca_gc.h`](../runtime/vaca_gc.h) header declares the
 native `vaca_gc_pin`, `vaca_gc_unpin`, `vaca_gc_collect`, and `vaca_gc_stat`
