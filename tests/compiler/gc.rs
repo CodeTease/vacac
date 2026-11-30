@@ -17,6 +17,16 @@ fn clear_gc_environment(command: &mut Command) {
         "VACA_GC_MAX_HEAP",
         "VACA_GC_ADAPTIVE",
         "VACA_GC_SOFT_HEAP",
+        "VACA_GC_NURSERY",
+        "VACA_GC_LARGE",
+        "VACA_GC_GENERATIONAL",
+        "VACA_GC_INCREMENTAL",
+        "VACA_GC_SLICE_OBJECTS",
+        "VACA_GC_SLICE_US",
+        "VACA_GC_STRESS_MINOR",
+        "VACA_GC_STRESS_SLICE",
+        "VACA_GC_VERIFY",
+        "VACA_GC_TRACE_SLICES",
     ] {
         command.env_remove(name);
     }
@@ -312,19 +322,50 @@ fn precise_native_root_scanner_tracks_managed_aggregates() {
             ],
         );
         assert!(compile.status.success(), "{level}: {compile:?}");
-        let run = run_with_gc_settings(
-            &dir.join("program"),
-            &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")],
-        );
+        for (mode, settings) in [
+            (
+                "stress",
+                &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")][..],
+            ),
+            (
+                "generational",
+                &[
+                    ("VACA_GC_GENERATIONAL", "1"),
+                    ("VACA_GC_NURSERY", "1024"),
+                    ("VACA_GC_STRESS_MINOR", "1"),
+                    ("VACA_GC_STATS", "1"),
+                ][..],
+            ),
+            (
+                "incremental",
+                &[
+                    ("VACA_GC_GENERATIONAL", "1"),
+                    ("VACA_GC_INCREMENTAL", "1"),
+                    ("VACA_GC_NURSERY", "1024"),
+                    ("VACA_GC_THRESHOLD", "1024"),
+                    ("VACA_GC_GROWTH", "0"),
+                    ("VACA_GC_SLICE_OBJECTS", "16"),
+                    ("VACA_GC_STATS", "1"),
+                ][..],
+            ),
+        ] {
+            let run = run_with_gc_settings(&dir.join("program"), settings);
+            assert!(run.status.success(), "{level} {mode}: {run:?}");
+            assert_eq!(
+                run.stdout, b"rooted:label:first:element:second:element\n",
+                "{level} {mode}: {run:?}"
+            );
+            let stats = String::from_utf8(run.stderr).unwrap();
+            assert!(
+                !stats.contains(" collections=0 "),
+                "{level} {mode}: {stats}"
+            );
+            assert!(
+                !stats.contains("pre_exit_reclaimed=0 "),
+                "{level} {mode}: {stats}"
+            );
+        }
         fs::remove_dir_all(dir).unwrap();
-        assert!(run.status.success(), "{level}: {run:?}");
-        assert_eq!(
-            run.stdout, b"rooted:label:first:element:second:element\n",
-            "{level}: {run:?}"
-        );
-        let stats = String::from_utf8(run.stderr).unwrap();
-        assert!(!stats.contains(" collections=0 "), "{level}: {stats}");
-        assert!(!stats.contains("pre_exit_reclaimed=0 "), "{level}: {stats}");
     }
     fs::remove_dir_all(helper_directory).unwrap();
 }
@@ -349,19 +390,44 @@ fn precise_runtime_helper_growth_survives_long_inputs() {
             &["--gc=precise", level, "-o", "program"],
         );
         assert!(compile.status.success(), "{compile:?}");
-        let run = run_with_gc_settings_and_input(
-            &dir.join("program"),
-            &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")],
-            &long_line,
-            &[&long_file],
-        );
+        for (mode, settings) in [
+            (
+                "stress",
+                &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")][..],
+            ),
+            (
+                "incremental",
+                &[
+                    ("VACA_GC_GENERATIONAL", "1"),
+                    ("VACA_GC_INCREMENTAL", "1"),
+                    ("VACA_GC_NURSERY", "256"),
+                    ("VACA_GC_THRESHOLD", "256"),
+                    ("VACA_GC_GROWTH", "0"),
+                    ("VACA_GC_SLICE_OBJECTS", "1"),
+                    ("VACA_GC_STATS", "1"),
+                ][..],
+            ),
+        ] {
+            let run = run_with_gc_settings_and_input(
+                &dir.join("program"),
+                settings,
+                &long_line,
+                &[&long_file],
+            );
+            assert!(run.status.success(), "{level} {mode}: {run:?}");
+            assert_eq!(run.stdout, b"helpers:ok\n", "{level} {mode}: {run:?}");
+            let stats = String::from_utf8(run.stderr).unwrap();
+            assert!(!stats.contains("growths=0 "), "{level} {mode}: {stats}");
+            assert!(
+                !stats.contains("pre_exit_reclaimed=0 "),
+                "{level} {mode}: {stats}"
+            );
+            assert!(
+                stats.contains("objects_at_exit=0"),
+                "{level} {mode}: {stats}"
+            );
+        }
         fs::remove_dir_all(dir).unwrap();
-        assert!(run.status.success(), "{level}: {run:?}");
-        assert_eq!(run.stdout, b"helpers:ok\n", "{level}: {run:?}");
-        let stats = String::from_utf8(run.stderr).unwrap();
-        assert!(!stats.contains("growths=0 "), "{level}: {stats}");
-        assert!(!stats.contains("pre_exit_reclaimed=0 "), "{level}: {stats}");
-        assert!(stats.contains("objects_at_exit=0"), "{level}: {stats}");
     }
 
     fs::remove_dir_all(input_directory).unwrap();
@@ -426,6 +492,15 @@ fn assert_trace_fields(line: &str) {
         "objects_after=",
         "reclaimed=",
         "pause_ms=",
+        "kind=",
+        "young_before=",
+        "old_before=",
+        "young_after=",
+        "old_after=",
+        "promoted=",
+        "remembered_slots=",
+        "slices=",
+        "max_slice_ms=",
     ] {
         assert!(line.contains(field), "missing {field}: {line}");
     }
@@ -443,6 +518,219 @@ fn run_gc_source(source: &str, name: &str, level: &str, stress: bool) -> std::pr
     let run = run_with_gc_settings(&dir.join("program"), settings);
     fs::remove_dir_all(dir).unwrap();
     run
+}
+
+fn run_gc_fixture(source: &str, name: &str, level: &str, settings: &[(&str, &str)]) -> Output {
+    let (dir, compile) =
+        run_compiler_with_args(source, name, &["--gc=precise", level, "-o", "program"]);
+    assert!(compile.status.success(), "{name} {level}: {compile:?}");
+    let run = run_with_gc_settings(&dir.join("program"), settings);
+    fs::remove_dir_all(dir).unwrap();
+    run
+}
+
+fn trace_field<'a>(line: &'a str, name: &str) -> &'a str {
+    line.split_whitespace()
+        .find_map(|field| field.strip_prefix(name))
+        .unwrap_or_else(|| panic!("missing {name}: {line}"))
+}
+
+fn assert_gc_summary(stderr: &str) -> &str {
+    let summary = stderr
+        .lines()
+        .find(|line| line.starts_with("vaca_gc allocations="))
+        .unwrap_or_else(|| panic!("missing exit summary: {stderr}"));
+    for field in [
+        "minor_collections=",
+        "major_collections=",
+        "promoted_objects=",
+        "remembered_slots=",
+        "young_bytes=",
+        "old_bytes=",
+        "incremental_slices=",
+    ] {
+        assert!(summary.contains(field), "missing {field}: {summary}");
+    }
+    let allocations: u64 = trace_field(summary, "allocations=").parse().unwrap();
+    let reclaimed: u64 = trace_field(summary, "reclaimed=").parse().unwrap();
+    let pre_exit: u64 = trace_field(summary, "pre_exit_reclaimed=").parse().unwrap();
+    let at_exit: u64 = trace_field(summary, "objects_at_exit=").parse().unwrap();
+    assert_eq!(reclaimed, allocations, "{summary}");
+    assert_eq!(pre_exit + at_exit, allocations, "{summary}");
+    summary
+}
+
+#[test]
+fn precise_generational_fixtures_reclaim_promote_and_barrier_old_to_young_edges() {
+    for (fixture, name) in [
+        (
+            include_str!("gc/generational_reclaim.vca"),
+            "generational-reclaim",
+        ),
+        (
+            include_str!("gc/generational_promotion.vca"),
+            "generational-promotion",
+        ),
+        (
+            include_str!("gc/generational_old_to_young.vca"),
+            "generational-old-to-young",
+        ),
+        (
+            include_str!("gc/generational_vector_growth.vca"),
+            "generational-vector-growth",
+        ),
+        (
+            include_str!("gc/generational_large_object.vca"),
+            "generational-large-object",
+        ),
+    ] {
+        for level in ["-O0", "-O3"] {
+            let mut settings = vec![
+                ("VACA_GC_GENERATIONAL", "1"),
+                ("VACA_GC_NURSERY", "2048"),
+                ("VACA_GC_THRESHOLD", "4194304"),
+                ("VACA_GC_GROWTH", "10000"),
+                ("VACA_GC_STATS", "1"),
+            ];
+            for verify in [false, true] {
+                for stress_minor in [false, true] {
+                    settings.truncate(5);
+                    if verify {
+                        settings.push(("VACA_GC_VERIFY", "1"));
+                    }
+                    if stress_minor {
+                        settings.push(("VACA_GC_STRESS_MINOR", "1"));
+                    }
+                    let run = run_gc_fixture(
+                        fixture,
+                        &format!("{name}-{level}-{verify}-{stress_minor}"),
+                        level,
+                        &settings,
+                    );
+                    assert!(
+                        run.status.success(),
+                        "{name} {level} verify={verify} stress_minor={stress_minor}: {run:?}"
+                    );
+                    let stderr = String::from_utf8(run.stderr).unwrap();
+                    assert_gc_summary(&stderr);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn precise_incremental_fixtures_mutate_roots_and_allocate_during_slices() {
+    for level in ["-O0", "-O3"] {
+        let settings = [
+            ("VACA_GC_GENERATIONAL", "1"),
+            ("VACA_GC_INCREMENTAL", "1"),
+            ("VACA_GC_NURSERY", "2048"),
+            ("VACA_GC_THRESHOLD", "1024"),
+            ("VACA_GC_GROWTH", "0"),
+            ("VACA_GC_SLICE_OBJECTS", "16"),
+            ("VACA_GC_TRACE", "1"),
+            ("VACA_GC_TRACE_SLICES", "1"),
+            ("VACA_GC_STATS", "1"),
+        ];
+        let run = run_gc_fixture(
+            include_str!("gc/incremental_mutation.vca"),
+            &format!("incremental-mutation-{level}"),
+            level,
+            &settings,
+        );
+        assert!(run.status.success(), "{level}: {run:?}");
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        let summary = assert_gc_summary(&stderr);
+        let collections = trace_lines(&stderr);
+        assert!(!collections.is_empty(), "{stderr}");
+        let completed: usize = trace_field(summary, "collections=").parse().unwrap();
+        assert_eq!(collections.len(), completed, "{summary}");
+        let mut saw_major = false;
+        for line in &collections {
+            assert_trace_fields(line);
+            if line.contains(" kind=major ") {
+                saw_major = true;
+                let slices: u64 = trace_field(line, "slices=").parse().unwrap();
+                assert!(
+                    slices > 0,
+                    "major trace did not report incremental slices: {line}"
+                );
+            }
+        }
+        assert!(saw_major, "{stderr}");
+        let slices: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("vaca_gc slice="))
+            .collect();
+        assert!(
+            slices.iter().any(|line| line.contains("phase=mark")),
+            "{stderr}"
+        );
+        assert!(
+            slices.iter().any(|line| line.contains("phase=sweep")),
+            "{stderr}"
+        );
+
+        let run = run_gc_fixture(
+            include_str!("gc/incremental_root_drop.vca"),
+            &format!("incremental-root-drop-{level}"),
+            level,
+            &settings,
+        );
+        assert!(run.status.success(), "{level}: {run:?}");
+
+        let run = run_gc_fixture(
+            include_str!("gc/incremental_slice_bounds.vca"),
+            &format!("incremental-slice-bounds-{level}"),
+            level,
+            &settings,
+        );
+        assert!(run.status.success(), "{level}: {run:?}");
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        let slices: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("vaca_gc slice="))
+            .collect();
+        assert!(!slices.is_empty(), "{stderr}");
+        for line in slices {
+            let pause: f64 = trace_field(line, "pause_ms=").parse().unwrap();
+            assert!(pause < 50.0, "slice exceeded the pause bound: {line}");
+        }
+        for line in trace_lines(&stderr) {
+            assert_trace_fields(line);
+            let pause: f64 = trace_field(line, "max_slice_ms=").parse().unwrap();
+            assert!(pause < 50.0, "collection exceeded the slice bound: {line}");
+        }
+    }
+}
+
+#[test]
+fn precise_generational_store_barriers_reach_heap_places_only() {
+    let (dir, compile) = run_compiler_with_args(
+        r#"
+            struct Cell { text: str }
+            fn main() -> i64 {
+                let local = Cell { text: "local:" + "value" };
+                local.text = "stack:" + "value";
+                let cells: Vec<Cell> = vec_new();
+                vec_push(cells, local);
+                cells[0].text = "heap:" + "value";
+                if cells[0].text == "heap:value" { 0 } else { 1 }
+            }
+        "#,
+        "precise-generational-barrier-ir",
+        &["--gc=precise", "-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let main = function_ir(&ir, "define i64 @vaca_main(");
+    assert_eq!(
+        main.matches("call void @vaca_gc_slot_barrier").count(),
+        1,
+        "{main}"
+    );
 }
 
 #[test]
@@ -497,6 +785,19 @@ fn precise_gc_settings_validate_and_shape_pacing() {
     let capped = run_with_gc_settings(&program, &[("VACA_GC_MAX_HEAP", "1048576")]);
     assert!(capped.status.success(), "{capped:?}");
 
+    let generational = run_with_gc_settings(
+        &program,
+        &[
+            ("VACA_GC_GENERATIONAL", "1"),
+            ("VACA_GC_INCREMENTAL", "1"),
+            ("VACA_GC_NURSERY", "2048"),
+            ("VACA_GC_LARGE", "1024"),
+            ("VACA_GC_SLICE_OBJECTS", "16"),
+            ("VACA_GC_SLICE_US", "100"),
+        ],
+    );
+    assert!(generational.status.success(), "{generational:?}");
+
     let limited = run_with_gc_settings(&program, &[("VACA_GC_MAX_HEAP", "1024")]);
     assert!(!limited.status.success(), "{limited:?}");
     let stderr = String::from_utf8_lossy(&limited.stderr);
@@ -535,6 +836,26 @@ fn precise_gc_settings_validate_and_shape_pacing() {
         ("VACA_GC_SOFT_HEAP", "0"),
         ("VACA_GC_SOFT_HEAP", "-1"),
         ("VACA_GC_SOFT_HEAP", "1m"),
+        ("VACA_GC_GENERATIONAL", ""),
+        ("VACA_GC_GENERATIONAL", "2"),
+        ("VACA_GC_GENERATIONAL", "-1"),
+        ("VACA_GC_INCREMENTAL", ""),
+        ("VACA_GC_INCREMENTAL", "2"),
+        ("VACA_GC_INCREMENTAL", "yes"),
+        ("VACA_GC_NURSERY", ""),
+        ("VACA_GC_NURSERY", "0"),
+        ("VACA_GC_NURSERY", "-1"),
+        ("VACA_GC_NURSERY", "1m"),
+        ("VACA_GC_LARGE", ""),
+        ("VACA_GC_LARGE", "0"),
+        ("VACA_GC_LARGE", "-1"),
+        ("VACA_GC_LARGE", "1k"),
+        ("VACA_GC_SLICE_OBJECTS", ""),
+        ("VACA_GC_SLICE_OBJECTS", "0"),
+        ("VACA_GC_SLICE_OBJECTS", "-1"),
+        ("VACA_GC_SLICE_US", ""),
+        ("VACA_GC_SLICE_US", "0"),
+        ("VACA_GC_SLICE_US", "-1"),
     ] {
         let run = run_with_gc_settings(&program, &[(name, value)]);
         let stderr = String::from_utf8_lossy(&run.stderr);

@@ -1,0 +1,52 @@
+use std::gc::stats;
+use std::str::to_string;
+
+struct Cell {
+    text: str,
+    values: Vec<str>,
+}
+
+fn main() -> i64 {
+    let cells: Vec<Cell> = vec_new();
+    for index in 0..200 {
+        let values: Vec<str> = vec_new();
+        vec_push(values, "seed:" + to_string(index));
+        vec_push(cells, Cell { text: "seed:" + to_string(index), values: values });
+    }
+    let index = 0;
+    while index < 12000 {
+        const slot = index % 200;
+        cells[slot].text = "mut:" + to_string(index);
+        vec_push(cells[slot].values, "elem:" + to_string(index));
+        if index % 997 == 0 {
+            if len(cells[slot].values) == 0 {
+                return 1;
+            }
+            if cells[slot].text == "" {
+                return 2;
+            }
+        }
+        index = index + 1;
+    }
+    const snapshot = stats();
+    if snapshot.incremental_slices == 0 {
+        return 3;
+    }
+    if snapshot.major_collections == 0 {
+        return 4;
+    }
+    let check = 0;
+    while check < 200 {
+        if cells[check].text == "" {
+            return 5;
+        }
+        if len(cells[check].values) < 60 {
+            return 6;
+        }
+        if cells[check].values[0] != "seed:" + to_string(check) {
+            return 7;
+        }
+        check = check + 1;
+    }
+    0
+}

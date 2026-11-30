@@ -1,0 +1,36 @@
+use std::gc::{collect, stats};
+
+fn churn(rounds: i64) -> i64 {
+    let index = 0;
+    while index < rounds {
+        const text = "reclaim:" + "scratch";
+        if text != "reclaim:scratch" {
+            return 1;
+        }
+        index = index + 1;
+    }
+    0
+}
+
+fn main() -> i64 {
+    collect();
+    const start = stats();
+    const base = start.object_count;
+    if churn(6000) != 0 {
+        return 2;
+    }
+    const after = stats();
+    if after.minor_collections == 0 {
+        return 3;
+    }
+    if after.major_collections != start.major_collections {
+        return 4;
+    }
+    if after.object_count > base + 16 {
+        return 5;
+    }
+    if after.live_bytes > 4096 {
+        return 6;
+    }
+    0
+}

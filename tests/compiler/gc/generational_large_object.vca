@@ -1,0 +1,46 @@
+use std::gc::{collect, stats};
+
+fn churn(rounds: i64) -> i64 {
+    let index = 0;
+    while index < rounds {
+        const text = "large:" + "scratch";
+        if text != "large:scratch" {
+            return 1;
+        }
+        index = index + 1;
+    }
+    0
+}
+
+fn main() -> i64 {
+    collect();
+    const base = stats().object_count;
+    let values: Vec<str> = vec_new();
+    for index in 0..5000 {
+        vec_push(values, "large:" + "value");
+    }
+    if len(values) != 5000 {
+        return 2;
+    }
+    const large = stats();
+    if large.old_bytes < 32768 {
+        return 3;
+    }
+    if churn(3000) != 0 {
+        return 4;
+    }
+    if stats().minor_collections == 0 {
+        return 5;
+    }
+    for index in 0..5000 {
+        if values[index] != "large:value" {
+            return 6;
+        }
+    }
+    values = vec_new();
+    collect();
+    if stats().object_count > base + 4 {
+        return 7;
+    }
+    0
+}

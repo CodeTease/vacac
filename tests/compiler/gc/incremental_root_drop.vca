@@ -1,0 +1,43 @@
+use std::gc::{collect, stats};
+
+fn churn(rounds: i64) -> i64 {
+    let index = 0;
+    while index < rounds {
+        const text = "drop:" + "scratch";
+        if text != "drop:scratch" {
+            return 1;
+        }
+        index = index + 1;
+    }
+    0
+}
+
+fn main() -> i64 {
+    collect();
+    const base = stats().object_count;
+
+    let roots: Vec<str> = vec_new();
+    for index in 0..3000 {
+        vec_push(roots, "drop:" + "value");
+    }
+    if len(roots) != 3000 {
+        return 2;
+    }
+    if churn(2000) != 0 {
+        return 3;
+    }
+
+    roots = vec_new();
+    if churn(6000) != 0 {
+        return 4;
+    }
+    collect();
+    const after = stats();
+    if after.object_count > base + 32 {
+        return 5;
+    }
+    if after.major_collections == 0 {
+        return 6;
+    }
+    0
+}

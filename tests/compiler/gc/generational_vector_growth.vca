@@ -1,0 +1,46 @@
+use std::gc::stats;
+use std::str::to_string;
+
+fn churn(rounds: i64) -> i64 {
+    let index = 0;
+    while index < rounds {
+        const text = "growth:" + "scratch";
+        if text != "growth:scratch" {
+            return 1;
+        }
+        index = index + 1;
+    }
+    0
+}
+
+fn main() -> i64 {
+    let values: Vec<str> = vec_new();
+    vec_push(values, "old:" + "value");
+    if churn(2000) != 0 {
+        return 2;
+    }
+    if stats().minor_collections == 0 {
+        return 3;
+    }
+
+    values[0] = "young:" + "value";
+    for index in 0..200 {
+        vec_push(values, "young:" + to_string(index));
+    }
+    if churn(2000) != 0 {
+        return 4;
+    }
+    if stats().minor_collections < 2 {
+        return 5;
+    }
+    if values[0] != "young:value" {
+        return 6;
+    }
+    if values[200] != "young:199" {
+        return 7;
+    }
+    if len(values) != 201 {
+        return 8;
+    }
+    0
+}
