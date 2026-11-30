@@ -60,8 +60,9 @@ both layers.
 `runtime/gc.c` implements the precise collector, which is enabled by default. It
 is embedded with `include_bytes!` and compiled into default and `--gc=precise`
 executables and `--run` builds; `--check` and `--emit-llvm` only declare its ABI. The collector is a non-moving
-mark/sweep heap: allocations keep fixed addresses, and only allocation and
-vector growth trigger collection. Small objects are rounded to aligned size
+mark/sweep heap: allocations keep fixed addresses, and allocation, vector
+growth, and explicit `std::gc::collect()` or `vaca_gc_collect()` calls trigger
+collection. Small objects are rounded to aligned size
 classes, carved from slabs, and recycled through per-class free lists; the mark
 worklist is a reusable metadata buffer rather than an intrusive object field.
 `VACA_GC_GENERATIONAL=1` (the default) adds a logical nursery

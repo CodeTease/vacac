@@ -1,6 +1,7 @@
-/* Single-mutator tracing. Only allocation and growth can collect. The LLVM
- * backend emits the typed scanners and links this file in --gc=precise mode.
- * The heap is non-moving: generational promotion only relabels objects. */
+/* Single-mutator tracing. Allocation, growth, and explicit collection can
+ * collect. The LLVM backend emits the typed scanners and links this file in
+ * --gc=precise mode. The heap is non-moving: generational promotion only
+ * relabels objects. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <inttypes.h>
