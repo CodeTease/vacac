@@ -30,10 +30,50 @@
 ## Runtime and libraries
 
 * [x] Practical raw-pointer and C-string interoperability: `str` and typed raw pointers in extern signatures, typed null pointers and pointer equality, and raw address-taking for aggregate and vector subplaces, with documented ABI and string-lifetime rules.
-* [ ] Automatic memory management (reference counting or garbage collection); currently heap-backed vectors and concatenated strings are retained until process exit.
+* [x] Automatic memory management (reference counting or garbage collection): the opt-in `--gc=precise` non-moving mark/sweep collector reclaims unreachable vectors, strings, closures, and managed aggregates; `--gc=off` remains the leak-until-exit default.
 * [x] Standard library beyond the current built-ins: a shadowable `Option`/`Result` prelude and embedded `std` modules for strings, vectors, math, I/O, files, arguments, process exit, traits, and a hash map, with demand-driven loading.
 * [x] Recoverable error handling with the built-in generic `Result<T, E>` prelude enum and postfix `?` propagation; runtime faults still terminate the process.
 * [ ] Async/await and concurrency (threads / multithreading).
+
+# Automatic memory management (Precise GC)
+
+## Correctness and root coverage
+
+* [ ] Fix the stale sorted address index. `address_index` is built lazily and `index_ready` is not invalidated by `allocate`/`destroy`, so `vaca_gc_pin`/`vaca_gc_unpin` on an interior pointer into a newer allocation can silently miss it (normal marking rebuilds the index at collection start). Invalidate the index on allocation and sweep, or update it incrementally, and add a native pin regression test under `VACA_GC_STRESS=1`.
+* [ ] Audit generated runtime helpers that keep managed buffers only in native stack slots across possible allocation (`vaca_std_read_line`, `vaca_std_fs_read`, `vaca_std_str_slice`, `vaca_std_i64_to_str`). Growth currently protects the old buffer explicitly; make that invariant explicit and cover long lines/files with stress and Valgrind/ASan.
+* [ ] Decide whether a lambda's environment parameter must be a GC root. Callers currently keep the closure value rooted, but the callee environment pointer is not registered, so this is fragile for self-referential closures and future call paths.
+* [ ] Add root-liveness tests for statement, branch, match-arm, loop back-edge, and `break`/`continue` boundaries; assert dead objects are reclaimed while the program is still running, not only during the final drain.
+* [ ] Add a cycle test (for example a `Vec<fn() -> str>` whose closure captures that vector) and assert the cycle is reclaimed.
+* [ ] Cover mixed aggregate roots and inactive enum payloads: strings, vectors, closures, and raw pointers inside structs, tuples, arrays, and enums; verify dead payloads do not retain objects.
+* [ ] Add a same-thread native callback test that re-enters Vaca and allocates while native code holds a pinned pointer.
+* [ ] Record `object_count` before the final drain so `objects_at_exit` reports the actual live set; it currently always prints 0 after draining.
+
+## Runtime API and diagnostics
+
+* [ ] Add a small `std::gc` module with `collect()`, `stats()`, and `is_precise()`, backed by compiler intrinsics. Explicit collection makes leak and cycle regressions testable without pressure loops.
+* [ ] Add a maximum-heap or growth-factor setting alongside `VACA_GC_THRESHOLD`; reject invalid environment settings instead of silently ignoring them.
+* [ ] Improve OOM and metadata-failure diagnostics with requested size, live bytes, object count, and failure site; keep the exit clean-up path.
+* [ ] Publish `vaca_gc_collect()` and a native root-registration API (scanner callback or root handle) so C code can hold aggregates of managed pointers without pinning every field.
+* [ ] Add an optional per-collection stats trace (live bytes/objects, reclaimed objects, reason, pause time) while keeping the one-line exit summary.
+
+## Performance and scalability
+
+* [ ] Add a GC benchmark/regression harness for allocation throughput, live heap, peak RSS, and pause distribution at `-O0` and `-O3`; current coverage is correctness-only.
+* [ ] Shrink per-object overhead and add size-class/free-list allocation. The `Object` header plus base table and sorted address index are expensive for short strings.
+* [ ] Avoid rebuilding the sorted interior-address index with `qsort` whenever it is needed; maintain it incrementally or use a structure with cheaper updates.
+* [ ] Improve pacing. After a collection `budget = max(live, minimum)` with no growth factor, so the heap can approach 2x live and collect frequently; add an adaptive factor and soft/hard limits.
+* [ ] Evaluate a generational or incremental collector for short-lived strings and vectors, with the non-moving heap retained for pinned/raw-pointer allocations. Bound worst-case pause as a function of live-heap size.
+* [ ] Reduce root-frame bookkeeping: every GC-capable temporary creates a permanent entry alloca and root descriptor for the whole function. Reuse temp slots only after tests prove no stale roots remain.
+* [ ] Avoid redundant root slots: `emit_expression` followed by `emit_indirect_call` roots the same callee twice; deduplicate roots where it is safe.
+
+## Semantics and integration
+
+* [ ] Make precise GC the default (or add `--gc=auto`) once correctness and performance targets are met; keep `--gc=off` as an explicit legacy mode and update README/docs/examples.
+* [ ] Define resource/finalizer semantics or state explicitly that none exist. File handles and other native resources currently rely on explicit close or process exit.
+* [ ] Extend scanners when safe references or heap-allocated aggregates become legal: references into managed storage, weak references if added, and tests for references inside closures/globals (references are currently prohibited there).
+* [ ] Prepare for concurrency: thread-local root frames and a mutex or stop-the-world protocol for multiple mutators, or enforce and document the single-thread restriction at runtime. `frames`, `objects`, and pin counts are global statics today.
+* [ ] Document the object model in `docs/usage.md` and `docs/c-ffi.md`: exactly which types are traced, that native memory and arbitrary pointers are not, how interior pointers and pins interact, and why `--gc=off` retains until exit.
+* [ ] Expand the precise-GC CI matrix with Valgrind/ASan for every fixture and a mixed workload (strings, vectors, closures, enums, aggregates, FFI) at `-O0` and `-O3`.
 
 # Standard Library
 
