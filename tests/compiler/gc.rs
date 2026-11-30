@@ -327,6 +327,25 @@ fn precise_vector_growth_and_nested_captures_survive_stress() {
     }
 }
 
+fn function_ir<'a>(ir: &'a str, signature: &str) -> &'a str {
+    let start = ir
+        .find(signature)
+        .unwrap_or_else(|| panic!("missing function {signature}"));
+    let rest = &ir[start..];
+    let end = rest[1..]
+        .find("\ndefine ")
+        .map(|offset| offset + 1)
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn temporary_root_allocas(function_ir: &str) -> usize {
+    function_ir
+        .lines()
+        .filter(|line| line.contains("= alloca ") && line.contains("gc.temporary"))
+        .count()
+}
+
 fn trace_lines(stderr: &str) -> Vec<&str> {
     stderr
         .lines()
@@ -696,6 +715,40 @@ fn precise_native_pin_sees_allocations_after_the_index_is_built() {
     }
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(helper_directory).unwrap();
+}
+
+#[test]
+fn precise_gc_roots_an_indirect_callee_once() {
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/call_value.vca"),
+        "precise-call-value-roots",
+        &[
+            "--gc=precise",
+            "-O0",
+            "--emit-llvm",
+            "module.ll",
+            "--quiet",
+        ],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let main = function_ir(&ir, "define i64 @vaca_main(");
+    // One temporary each for the concatenation, the indirect callee, the
+    // returned string, and the comparison. `emit_expression` already roots the
+    // callee, so `emit_indirect_call` must not add a duplicate slot.
+    assert_eq!(temporary_root_allocas(main), 4, "{main}");
+    assert!(main.contains("gc.roots = alloca [5 x"), "{main}");
+
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/call_value.vca"),
+        "precise-call-value-run",
+        &["--gc=precise", "-O3", "-o", "program"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let run = run_with_gc_settings(&dir.join("program"), &[("VACA_GC_STRESS", "1")]);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(run.status.success(), "{run:?}");
 }
 
 #[test]

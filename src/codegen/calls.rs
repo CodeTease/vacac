@@ -14,9 +14,11 @@ impl<'ctx> Codegen<'ctx> {
             ));
         };
         let shape = self.function_shapes[function_id].clone();
-        // The local-call shortcut can load a closure without emitting an
-        // expression. Its environment must survive argument evaluation too.
-        self.root_value(&callee)?;
+        // The callee must already be rooted by the caller, because argument
+        // evaluation may collect. `emit_expression` roots every managed value;
+        // the local-call shortcut below roots its directly loaded closure.
+        // Rooting it again here would create a duplicate descriptor that keeps
+        // scanning the same environment for the rest of the statement.
         if args.len() != shape.params.len() {
             return Err(Diagnostic::at(
                 span.into(),
@@ -94,14 +96,14 @@ impl<'ctx> Codegen<'ctx> {
                     name,
                 )
                 .map_err(|error| error.to_string())?;
-            return self.emit_indirect_call(
-                TypedValue {
-                    value: Some(value),
-                    ty: local.ty,
-                },
-                args,
-                span,
-            );
+            let callee = TypedValue {
+                value: Some(value),
+                ty: local.ty,
+            };
+            // This path bypasses `emit_expression`, so root the closure before
+            // evaluating arguments that may allocate or collect.
+            self.root_value(&callee)?;
+            return self.emit_indirect_call(callee, args, span);
         }
         if name == "vec_push" {
             if args.len() != 2 {

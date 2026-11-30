@@ -1,0 +1,9 @@
+fn make(text: str) -> fn() -> str {
+    let captured = text;
+    fn() -> str { captured }
+}
+
+fn main() -> i64 {
+    let text = make("hello:" + "world")();
+    if text == "hello:world" { 0 } else { 1 }
+}
