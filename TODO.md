@@ -50,10 +50,11 @@
 
 ## Runtime API and diagnostics
 
-* [ ] Add a small `std::gc` module with `collect()`, `stats()`, and `is_precise()`, backed by compiler intrinsics. Explicit collection makes leak and cycle regressions testable without pressure loops.
+* [x] Add a small `std::gc` module with `collect()`, `stats()`, and `is_precise()`, backed by compiler intrinsics. Explicit collection makes leak and cycle regressions testable without pressure loops.
 * [ ] Add a maximum-heap or growth-factor setting alongside `VACA_GC_THRESHOLD`; reject invalid environment settings instead of silently ignoring them.
 * [ ] Improve OOM and metadata-failure diagnostics with requested size, live bytes, object count, and failure site; keep the exit clean-up path.
-* [ ] Publish `vaca_gc_collect()` and a native root-registration API (scanner callback or root handle) so C code can hold aggregates of managed pointers without pinning every field.
+* [x] Publish `vaca_gc_collect()` for explicit native collections.
+* [ ] Add a native root-registration API (scanner callback or root handle) so C code can hold aggregates of managed pointers without pinning every field.
 * [ ] Add an optional per-collection stats trace (live bytes/objects, reclaimed objects, reason, pause time) while keeping the one-line exit summary.
 
 ## Performance and scalability
@@ -72,7 +73,7 @@
 * [ ] Define resource/finalizer semantics or state explicitly that none exist. File handles and other native resources currently rely on explicit close or process exit.
 * [ ] Extend scanners when safe references or heap-allocated aggregates become legal: references into managed storage, weak references if added, and tests for references inside closures/globals (references are currently prohibited there).
 * [ ] Prepare for concurrency: thread-local root frames and a mutex or stop-the-world protocol for multiple mutators, or enforce and document the single-thread restriction at runtime. `frames`, `objects`, and pin counts are global statics today.
-* [ ] Document the object model in `docs/usage.md` and `docs/c-ffi.md`: exactly which types are traced, that native memory and arbitrary pointers are not, how interior pointers and pins interact, and why `--gc=off` retains until exit.
+* [x] Document the object model in `docs/usage.md` and `docs/c-ffi.md`: exactly which types are traced, that native memory and arbitrary pointers are not, how interior pointers and pins interact, and why `--gc=off` retains until exit.
 * [ ] Expand the precise-GC CI matrix with Valgrind/ASan for every fixture and a mixed workload (strings, vectors, closures, enums, aggregates, FFI) at `-O0` and `-O3`.
 
 # Standard Library
