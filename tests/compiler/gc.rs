@@ -11,6 +11,7 @@ fn clear_gc_environment(command: &mut Command) {
     for name in [
         "VACA_GC_STRESS",
         "VACA_GC_STATS",
+        "VACA_GC_TRACE",
         "VACA_GC_THRESHOLD",
         "VACA_GC_GROWTH",
         "VACA_GC_MAX_HEAP",
@@ -218,6 +219,27 @@ fn precise_vector_growth_and_nested_captures_survive_stress() {
     }
 }
 
+fn trace_lines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|line| line.starts_with("vaca_gc collection="))
+        .collect()
+}
+
+fn assert_trace_fields(line: &str) {
+    for field in [
+        "collection=",
+        "live_bytes_before=",
+        "live_bytes_after=",
+        "objects_before=",
+        "objects_after=",
+        "reclaimed=",
+        "pause_ms=",
+    ] {
+        assert!(line.contains(field), "missing {field}: {line}");
+    }
+}
+
 fn run_gc_source(source: &str, name: &str, level: &str, stress: bool) -> std::process::Output {
     let (dir, compile) =
         run_compiler_with_args(source, name, &["--gc=precise", level, "-o", "program"]);
@@ -319,6 +341,123 @@ fn precise_gc_settings_validate_and_shape_pacing() {
             "{name}={value:?}: {stderr}"
         );
     }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn precise_gc_trace_reports_each_collection_and_keeps_the_exit_summary() {
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/trace.vca"),
+        "precise-gc-trace",
+        &["--gc=precise", "-O3", "-o", "program"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let program = dir.join("program");
+
+    let quiet = run_with_gc_settings(&program, &[]);
+    assert!(quiet.status.success(), "{quiet:?}");
+    let quiet_stderr = String::from_utf8_lossy(&quiet.stderr);
+    assert!(
+        !quiet_stderr.contains("vaca_gc collection="),
+        "trace must be opt-in: {quiet_stderr}"
+    );
+
+    let budget = run_with_gc_settings(
+        &program,
+        &[
+            ("VACA_GC_TRACE", "1"),
+            ("VACA_GC_THRESHOLD", "1"),
+            ("VACA_GC_GROWTH", "0"),
+        ],
+    );
+    assert!(budget.status.success(), "{budget:?}");
+    let budget_stderr = String::from_utf8_lossy(&budget.stderr);
+    let budget_lines = trace_lines(&budget_stderr);
+    assert!(
+        budget_lines
+            .iter()
+            .any(|line| line.contains(" reason=budget ")),
+        "{budget_stderr}"
+    );
+    assert!(
+        budget_lines
+            .iter()
+            .any(|line| line.contains(" reason=explicit ")),
+        "{budget_stderr}"
+    );
+    for line in &budget_lines {
+        assert!(
+            line.contains(" reason=budget ") || line.contains(" reason=explicit "),
+            "unexpected trace reason: {line}"
+        );
+        assert_trace_fields(line);
+    }
+    assert!(
+        !budget_stderr.contains("vaca_gc allocations="),
+        "trace should not imply the exit summary: {budget_stderr}"
+    );
+
+    let stressed =
+        run_with_gc_settings(&program, &[("VACA_GC_TRACE", "1"), ("VACA_GC_STRESS", "1")]);
+    assert!(stressed.status.success(), "{stressed:?}");
+    let stressed_stderr = String::from_utf8_lossy(&stressed.stderr);
+    let stressed_lines = trace_lines(&stressed_stderr);
+    assert!(
+        stressed_lines
+            .iter()
+            .any(|line| line.contains(" reason=stress ")),
+        "{stressed_stderr}"
+    );
+    assert!(
+        stressed_lines
+            .iter()
+            .any(|line| line.contains(" reason=explicit ")),
+        "{stressed_stderr}"
+    );
+
+    let limited = run_with_gc_settings(
+        &program,
+        &[("VACA_GC_TRACE", "1"), ("VACA_GC_MAX_HEAP", "4000")],
+    );
+    assert!(limited.status.success(), "{limited:?}");
+    let limited_stderr = String::from_utf8_lossy(&limited.stderr);
+    let limited_lines = trace_lines(&limited_stderr);
+    assert!(
+        limited_lines
+            .iter()
+            .any(|line| line.contains(" reason=limit ")),
+        "{limited_stderr}"
+    );
+
+    let summarized = run_with_gc_settings(
+        &program,
+        &[
+            ("VACA_GC_TRACE", "1"),
+            ("VACA_GC_STATS", "1"),
+            ("VACA_GC_STRESS", "1"),
+        ],
+    );
+    assert!(summarized.status.success(), "{summarized:?}");
+    let summarized_stderr = String::from_utf8_lossy(&summarized.stderr);
+    let summary = summarized_stderr
+        .lines()
+        .find(|line| line.starts_with("vaca_gc allocations="))
+        .expect("missing one-line exit summary");
+    let collections: usize = summary
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix("collections="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(trace_lines(&summarized_stderr).len(), collections);
+    assert_eq!(
+        summarized_stderr
+            .lines()
+            .filter(|line| line.starts_with("vaca_gc allocations="))
+            .count(),
+        1
+    );
 
     fs::remove_dir_all(dir).unwrap();
 }

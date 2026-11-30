@@ -50,7 +50,7 @@ static Object *objects, *work;
 static Object **address_index, **base_index;
 static size_t index_capacity, base_capacity, base_count, base_tombstones;
 static size_t pinned_objects;
-static int index_ready, stress, stats;
+static int index_ready, stress, stats, trace;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
 static size_t growth_percent = 100, maximum_heap = SIZE_MAX;
 static size_t object_count;
@@ -299,6 +299,7 @@ _Noreturn void vaca_gc_exit(int status) {
 void vaca_gc_init(Scanner globals) {
     scan_globals = globals;
     stats = getenv("VACA_GC_STATS") != NULL;
+    trace = getenv("VACA_GC_TRACE") != NULL;
     stress = getenv("VACA_GC_STRESS") != NULL;
     const char *setting;
     size_t value;
@@ -434,8 +435,32 @@ void vaca_gc_unpin(const void *pointer) {
     }
 }
 
-static void collect(Object *protected) {
+typedef enum {
+    GC_REASON_EXPLICIT,
+    GC_REASON_BUDGET,
+    GC_REASON_STRESS,
+    GC_REASON_LIMIT
+} CollectionReason;
+
+static const char *reason_name(CollectionReason reason) {
+    switch (reason) {
+    case GC_REASON_EXPLICIT:
+        return "explicit";
+    case GC_REASON_STRESS:
+        return "stress";
+    case GC_REASON_LIMIT:
+        return "limit";
+    case GC_REASON_BUDGET:
+    default:
+        return "budget";
+    }
+}
+
+static void collect(CollectionReason reason, Object *protected) {
     uint64_t started = now_nanoseconds();
+    size_t live_before = live_bytes;
+    size_t objects_before = object_count;
+    uint64_t reclaimed_before = reclaimed;
     ++collections;
     index_ready = 0;
     mark(protected);
@@ -481,12 +506,21 @@ static void collect(Object *protected) {
     if (elapsed > max_pause_nanoseconds) {
         max_pause_nanoseconds = elapsed;
     }
+    if (trace) {
+        fprintf(stderr, "vaca_gc collection=%" PRIu64 " reason=%s"
+                        " live_bytes_before=%zu live_bytes_after=%zu"
+                        " objects_before=%zu objects_after=%zu"
+                        " reclaimed=%" PRIu64 " pause_ms=%.3f\n",
+                collections, reason_name(reason), live_before, live_bytes,
+                objects_before, object_count, reclaimed - reclaimed_before,
+                (double)elapsed / 1000000.0);
+    }
 }
 
 /* Explicit collection is safe from generated code and native code that runs
  * on the single mutator thread while a root frame is active. */
 void vaca_gc_collect(void) {
-    collect(NULL);
+    collect(GC_REASON_EXPLICIT, NULL);
     budget = heap_budget(live_bytes);
     debt = 0;
 }
@@ -528,8 +562,15 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         gc_fatal("managed allocation size overflow");
     }
     size_t bytes = offsetof(Object, data) + (size_t)size;
-    if (stress || debt >= budget || bytes >= budget - debt || exceeds_heap_limit(bytes)) {
-        collect(protected);
+    int over_limit = exceeds_heap_limit(bytes);
+    if (stress || debt >= budget || bytes >= budget - debt || over_limit) {
+        CollectionReason reason = GC_REASON_BUDGET;
+        if (stress) {
+            reason = GC_REASON_STRESS;
+        } else if (over_limit) {
+            reason = GC_REASON_LIMIT;
+        }
+        collect(reason, protected);
         budget = heap_budget(live_bytes);
         debt = 0;
         if (exceeds_heap_limit(bytes)) {
