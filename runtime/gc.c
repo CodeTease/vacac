@@ -149,7 +149,7 @@ static size_t pinned_objects;
 static int address_ready, stress, stress_minor, stress_slice, verify, stats, trace;
 static int trace_slices, collecting;
 static int finished, minor_marking, verify_marking, barrier_marking;
-static int generational, incremental;
+static int generational = 1, incremental = 1;
 static int adaptive_growth = 1, soft_armed = 1;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
 static size_t growth_percent = 100, growth_scale_percent = 100;
@@ -863,12 +863,6 @@ void vaca_gc_init(Scanner globals) {
     }
     budget = heap_budget(0);
     update_soft_arming();
-    /* Generational and incremental modes need owner lookup on every barrier.
-     * Build the interior index incrementally from the first allocation instead
-     * of paying a whole-heap first-barrier pause. */
-    if (generational || incremental) {
-        address_ready = 1;
-    }
 }
 
 static void ensure_mark_capacity(size_t capacity) {
@@ -926,7 +920,9 @@ static void remark(Object *object) {
     }
     if (!(object->pins_and_flags & OBJECT_MARKED)) {
         mark(object);
-    } else if (!(object->pins_and_flags & OBJECT_GRAY)) {
+    } else {
+        /* A partially scanned gray object may have passed the written slot.
+         * Rescan from the start so the new value cannot be missed. */
         object->pins_and_flags |= OBJECT_GRAY;
         mark_push(object, 0);
     }
@@ -1200,8 +1196,10 @@ static void barrier_owner(Object *owner, const void *slot, Scanner scan) {
         return;
     }
     if (phase == GC_MARK) {
-        if ((owner->pins_and_flags & OBJECT_MARKED)
-            && !(owner->pins_and_flags & OBJECT_GRAY)) {
+        if (owner->pins_and_flags & OBJECT_MARKED) {
+            /* Black owners need insertion shading. Gray owners may have
+             * already passed this slot in a resumed chunk scan, so shade the
+             * new value directly instead of relying on a later rescan. */
             barrier_marking = 1;
             scan(slot);
             barrier_marking = 0;
@@ -1222,6 +1220,28 @@ void vaca_gc_slot_barrier(const void *slot, Scanner scan) {
         return;
     }
     barrier_owner(find_owner(slot), slot, scan);
+}
+
+/* Fast paths for stores whose containing object is already known. Generated
+ * vector elements and closure environments take these paths so a normal heap
+ * store never has to build or maintain the interior-address index. */
+void vaca_gc_owner_slot_barrier(const void *owner_data, const void *slot,
+                                Scanner scan) {
+    if (!owner_data
+        || (finished || (!generational && !incremental && phase == GC_IDLE))) {
+        return;
+    }
+    barrier_owner(header(owner_data), slot, scan);
+}
+
+void vaca_gc_vec_slot_barrier(void *vector_address, const void *slot,
+                              Scanner scan) {
+    Vector *vector = vector_address;
+    if (!vector || !vector->data || finished
+        || (!generational && !incremental && phase == GC_IDLE)) {
+        return;
+    }
+    barrier_owner(header(vector->data), slot, scan);
 }
 
 /* Native code that writes into a managed object payload cannot name the slot.
@@ -1404,9 +1424,11 @@ static void protect_objects(Object *protected, Object *protected_second) {
             if (!(object->pins_and_flags & OBJECT_MARKED)) {
                 mark(object);
             }
-        } else if (phase == GC_SWEEP) {
-            sweep_rescue(object);
         }
+        /* During sweeping, a protected object is either a marked survivor,
+         * freshly allocated in the live list, or already unreachable. Avoid a
+         * linear sweep-list search on every allocation; synchronous cycle
+         * completion performs the rescue explicitly. */
     }
 }
 
@@ -1620,6 +1642,10 @@ static void collect_major_complete(CollectionReason reason, Object *protected,
             major_reason = reason;
         }
         protect_objects(protected, protected_second);
+        if (phase == GC_SWEEP && restart) {
+            sweep_rescue(protected);
+            sweep_rescue(protected_second);
+        }
         suppress_completion = restart;
         while (phase == GC_MARK) {
             major_mark_slice(SIZE_MAX, 1);

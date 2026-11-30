@@ -669,6 +669,60 @@ fn precise_generational_fixtures_reclaim_promote_and_barrier_old_to_young_edges(
 }
 
 #[test]
+fn precise_generational_modes_are_on_by_default_with_explicit_fallbacks() {
+    let source = r#"
+        use std::gc::stats;
+        fn main() -> i64 {
+            let index = 0;
+            while index < 4000 {
+                const text = "defaults:" + "churn";
+                if text != "defaults:churn" { return 1; }
+                index = index + 1;
+            }
+            print_i64(stats().minor_collections);
+            print_i64(stats().major_collections);
+            0
+        }
+    "#;
+    for level in ["-O0", "-O3"] {
+        let base = [
+            ("VACA_GC_NURSERY", "1024"),
+            ("VACA_GC_THRESHOLD", "4194304"),
+            ("VACA_GC_GROWTH", "10000"),
+        ];
+        let run = run_gc_fixture(
+            source,
+            &format!("generational-defaults-{level}"),
+            level,
+            &base,
+        );
+        assert!(run.status.success(), "{level}: {run:?}");
+        let text = String::from_utf8(run.stdout).unwrap();
+        let counts: Vec<i64> = text.lines().map(|line| line.parse().unwrap()).collect();
+        assert_eq!(counts.len(), 2, "{level}: {text}");
+        assert!(
+            counts[0] > 0,
+            "{level}: default nursery did not collect: {text}"
+        );
+
+        let mut fallback = base.to_vec();
+        fallback.push(("VACA_GC_GENERATIONAL", "0"));
+        fallback.push(("VACA_GC_INCREMENTAL", "0"));
+        let run = run_gc_fixture(
+            source,
+            &format!("generational-fallback-{level}"),
+            level,
+            &fallback,
+        );
+        assert!(run.status.success(), "{level}: {run:?}");
+        let text = String::from_utf8(run.stdout).unwrap();
+        let counts: Vec<i64> = text.lines().map(|line| line.parse().unwrap()).collect();
+        assert_eq!(counts.len(), 2, "{level}: {text}");
+        assert_eq!(counts[0], 0, "{level}: fallback ran minors: {text}");
+    }
+}
+
+#[test]
 fn precise_incremental_fixtures_mutate_roots_and_allocate_during_slices() {
     for level in ["-O0", "-O3"] {
         let settings = [
@@ -778,8 +832,13 @@ fn precise_generational_store_barriers_reach_heap_places_only() {
     fs::remove_dir_all(dir).unwrap();
     let main = function_ir(&ir, "define i64 @vaca_main(");
     assert_eq!(
-        main.matches("call void @vaca_gc_slot_barrier").count(),
+        main.matches("call void @vaca_gc_vec_slot_barrier").count(),
         1,
+        "{main}"
+    );
+    assert_eq!(
+        main.matches("call void @vaca_gc_slot_barrier").count(),
+        0,
         "{main}"
     );
 }
@@ -810,11 +869,21 @@ fn precise_gc_settings_validate_and_shape_pacing() {
 
     let low = run_with_gc_settings(
         &program,
-        &[("VACA_GC_THRESHOLD", "1"), ("VACA_GC_GROWTH", "0")],
+        &[
+            ("VACA_GC_THRESHOLD", "1"),
+            ("VACA_GC_GROWTH", "0"),
+            ("VACA_GC_GENERATIONAL", "0"),
+            ("VACA_GC_INCREMENTAL", "0"),
+        ],
     );
     let high = run_with_gc_settings(
         &program,
-        &[("VACA_GC_THRESHOLD", "1"), ("VACA_GC_GROWTH", "10000")],
+        &[
+            ("VACA_GC_THRESHOLD", "1"),
+            ("VACA_GC_GROWTH", "10000"),
+            ("VACA_GC_GENERATIONAL", "0"),
+            ("VACA_GC_INCREMENTAL", "0"),
+        ],
     );
     assert!(low.status.success(), "{low:?}");
     assert!(high.status.success(), "{high:?}");
@@ -946,6 +1015,8 @@ fn precise_gc_adaptive_pacing_reduces_churn_collections() {
                 ("VACA_GC_THRESHOLD", "1"),
                 ("VACA_GC_GROWTH", "100"),
                 ("VACA_GC_ADAPTIVE", "0"),
+                ("VACA_GC_GENERATIONAL", "0"),
+                ("VACA_GC_INCREMENTAL", "0"),
             ],
         );
         let adaptive = run_with_gc_settings(
@@ -954,6 +1025,8 @@ fn precise_gc_adaptive_pacing_reduces_churn_collections() {
                 ("VACA_GC_THRESHOLD", "1"),
                 ("VACA_GC_GROWTH", "100"),
                 ("VACA_GC_ADAPTIVE", "1"),
+                ("VACA_GC_GENERATIONAL", "0"),
+                ("VACA_GC_INCREMENTAL", "0"),
             ],
         );
         fs::remove_dir_all(dir).unwrap();
@@ -1112,6 +1185,8 @@ fn precise_gc_trace_reports_each_collection_and_keeps_the_exit_summary() {
             ("VACA_GC_TRACE", "1"),
             ("VACA_GC_THRESHOLD", "1"),
             ("VACA_GC_GROWTH", "0"),
+            ("VACA_GC_GENERATIONAL", "0"),
+            ("VACA_GC_INCREMENTAL", "0"),
         ],
     );
     assert!(budget.status.success(), "{budget:?}");
@@ -1141,8 +1216,15 @@ fn precise_gc_trace_reports_each_collection_and_keeps_the_exit_summary() {
         "trace should not imply the exit summary: {budget_stderr}"
     );
 
-    let stressed =
-        run_with_gc_settings(&program, &[("VACA_GC_TRACE", "1"), ("VACA_GC_STRESS", "1")]);
+    let stressed = run_with_gc_settings(
+        &program,
+        &[
+            ("VACA_GC_TRACE", "1"),
+            ("VACA_GC_STRESS", "1"),
+            ("VACA_GC_GENERATIONAL", "0"),
+            ("VACA_GC_INCREMENTAL", "0"),
+        ],
+    );
     assert!(stressed.status.success(), "{stressed:?}");
     let stressed_stderr = String::from_utf8_lossy(&stressed.stderr);
     let stressed_lines = trace_lines(&stressed_stderr);
@@ -1161,7 +1243,12 @@ fn precise_gc_trace_reports_each_collection_and_keeps_the_exit_summary() {
 
     let limited = run_with_gc_settings(
         &program,
-        &[("VACA_GC_TRACE", "1"), ("VACA_GC_MAX_HEAP", "4000")],
+        &[
+            ("VACA_GC_TRACE", "1"),
+            ("VACA_GC_MAX_HEAP", "4000"),
+            ("VACA_GC_GENERATIONAL", "0"),
+            ("VACA_GC_INCREMENTAL", "0"),
+        ],
     );
     assert!(limited.status.success(), "{limited:?}");
     let limited_stderr = String::from_utf8_lossy(&limited.stderr);
@@ -1179,6 +1266,8 @@ fn precise_gc_trace_reports_each_collection_and_keeps_the_exit_summary() {
             ("VACA_GC_TRACE", "1"),
             ("VACA_GC_STATS", "1"),
             ("VACA_GC_STRESS", "1"),
+            ("VACA_GC_GENERATIONAL", "0"),
+            ("VACA_GC_INCREMENTAL", "0"),
         ],
     );
     assert!(summarized.status.success(), "{summarized:?}");

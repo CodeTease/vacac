@@ -127,6 +127,9 @@ struct Local<'ctx> {
     /// True when `pointer` names storage inside a managed allocation, such as
     /// a closure capture slot, rather than a stack alloca.
     heap_backed: bool,
+    /// Managed base address of the containing allocation for a heap-backed
+    /// local, used by the known-owner write barrier.
+    heap_owner: Option<PointerValue<'ctx>>,
     binding_id: usize,
     mutable_reference_origin: Option<MutableReferenceOrigin>,
 }

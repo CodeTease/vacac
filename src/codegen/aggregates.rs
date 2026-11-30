@@ -41,6 +41,7 @@ impl<'ctx> Codegen<'ctx> {
                             immutable,
                             loop_variable: false,
                             heap_backed: false,
+                            heap_owner: None,
                             binding_id,
                             mutable_reference_origin: None,
                         },

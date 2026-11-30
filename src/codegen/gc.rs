@@ -58,6 +58,14 @@ impl<'ctx> Codegen<'ctx> {
                 "vaca_gc_slot_barrier",
                 void.fn_type(&[ptr.into(), ptr.into()], false),
             ),
+            (
+                "vaca_gc_owner_slot_barrier",
+                void.fn_type(&[ptr.into(), ptr.into(), ptr.into()], false),
+            ),
+            (
+                "vaca_gc_vec_slot_barrier",
+                void.fn_type(&[ptr.into(), ptr.into(), ptr.into()], false),
+            ),
             ("vaca_gc_push_root", void.fn_type(&[ptr.into()], false)),
             ("vaca_gc_pop_root", void.fn_type(&[], false)),
         ] {
@@ -98,6 +106,61 @@ impl<'ctx> Codegen<'ctx> {
             .build_call(
                 self.gc_runtime("vaca_gc_slot_barrier"),
                 &[
+                    slot.into(),
+                    scanner.as_global_value().as_pointer_value().into(),
+                ],
+                "",
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Barrier for a store into a known closure or aggregate allocation.
+    pub(super) fn emit_gc_owner_slot_barrier(
+        &mut self,
+        owner: PointerValue<'ctx>,
+        slot: PointerValue<'ctx>,
+        ty: ValueType,
+    ) -> Result<(), Diagnostic> {
+        if !self.precise_gc {
+            return Ok(());
+        }
+        let Some(scanner) = self.gc_scanner(ty)? else {
+            return Ok(());
+        };
+        self.builder
+            .build_call(
+                self.gc_runtime("vaca_gc_owner_slot_barrier"),
+                &[
+                    owner.into(),
+                    slot.into(),
+                    scanner.as_global_value().as_pointer_value().into(),
+                ],
+                "",
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Barrier for a store into a vector element buffer. The handle is stable
+    /// across buffer growth, so the runtime can recover the current buffer.
+    pub(super) fn emit_gc_vec_slot_barrier(
+        &mut self,
+        vector: PointerValue<'ctx>,
+        slot: PointerValue<'ctx>,
+        ty: ValueType,
+    ) -> Result<(), Diagnostic> {
+        if !self.precise_gc {
+            return Ok(());
+        }
+        let Some(scanner) = self.gc_scanner(ty)? else {
+            return Ok(());
+        };
+        self.builder
+            .build_call(
+                self.gc_runtime("vaca_gc_vec_slot_barrier"),
+                &[
+                    vector.into(),
                     slot.into(),
                     scanner.as_global_value().as_pointer_value().into(),
                 ],

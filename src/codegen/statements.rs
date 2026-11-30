@@ -52,6 +52,7 @@ impl<'ctx> Codegen<'ctx> {
                             immutable: capture.immutable,
                             loop_variable: capture.loop_variable,
                             heap_backed: true,
+                            heap_owner: Some(environment),
                             binding_id,
                             mutable_reference_origin: None,
                         },
@@ -84,6 +85,7 @@ impl<'ctx> Codegen<'ctx> {
                     ),
                     loop_variable: false,
                     heap_backed: false,
+                    heap_owner: None,
                     binding_id,
                     // A function parameter's caller-side origin is unknown.
                     mutable_reference_origin: None,
