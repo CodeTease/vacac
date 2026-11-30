@@ -60,6 +60,13 @@ class HarnessError(Exception):
     pass
 
 
+def same_file(left, right):
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return left.resolve() == right.resolve()
+
+
 def display(command):
     return " ".join(str(part) for part in command)
 
@@ -514,6 +521,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.tolerance < 0:
         parser.error("--tolerance must be non-negative")
+    if args.baseline and args.save_baseline and same_file(args.baseline, args.save_baseline):
+        parser.error("--baseline and --save-baseline must name different files")
     if not args.compiler.is_file():
         parser.error(f"compiler not found: {args.compiler}")
     if not TIME_BINARY:
