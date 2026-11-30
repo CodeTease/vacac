@@ -116,6 +116,38 @@ variants.
 The line reader uses the same C stdin stream as `read_i64()`, so the two can be
 mixed.
 
+## `std::gc`
+
+`std::gc` exposes the precise collector to Vaca code. These functions are safe
+to call in both GC modes; without `--gc=precise` the queries report the legacy
+leak-until-exit mode.
+
+| Function | Behavior |
+|---|---|
+| `gc::is_precise() -> bool` | Whether the program uses the precise tracing collector. |
+| `gc::collect() -> unit` | Runs a collection immediately. A no-op with `--gc=off`. |
+| `gc::stats() -> GcStats` | Snapshots the collector counters. |
+
+`GcStats` fields are `live_bytes`, `object_count`, `allocations`, `growths`,
+`collections`, `reclaimed`, `peak_bytes`, `pause_nanoseconds`, and
+`max_pause_nanoseconds`. `live_bytes` and `object_count` describe the current
+managed heap. The other counters are process-lifetime totals; the time fields
+are wall-clock nanoseconds spent inside collections, not mutator time.
+
+```vaca
+use std::gc;
+
+fn main() -> i64 {
+    if !gc::is_precise() { return 0; }
+    let before = gc::stats();
+    let text = "temporary:" + "value";
+    text = "";
+    gc::collect();
+    print_i64(gc::stats().object_count - before.object_count);
+    0
+}
+```
+
 ## `std::env`
 
 `std::env::args() -> Result<Vec<str>, ArgsError>` returns the complete process

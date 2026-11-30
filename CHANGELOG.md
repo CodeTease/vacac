@@ -23,8 +23,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counters to stderr at exit.
 - Native C code can retain managed addresses across calls with
   `vaca_gc_pin`/`vaca_gc_unpin` through the shipped `runtime/vaca_gc.h`.
+- `std::gc` exposes `is_precise()`, explicit `collect()`, and a `GcStats`
+  snapshot backed by `vaca_gc_collect` and `vaca_gc_stat`; with `--gc=off`,
+  collection is a no-op and all statistics are zero.
 - GC regression tests cover precise roots under stress at `-O0` and `-O3`,
-  process-exit heap draining, and reserved runtime symbols.
+  process-exit heap draining, reserved runtime symbols, explicit collection,
+  cycle reclamation, dead-root liveness at statement/branch/match/loop
+  boundaries, aggregate and inactive-payload reclamation, and interior-pointer
+  native pins after later allocations.
+
+### Fixed
+
+- The lazy sorted interior-address index is invalidated by allocation and
+  sweep, so native pins of newer allocations can no longer miss the object.
+- `objects_at_exit` reports the live managed-object count immediately before the
+  final drain instead of the post-drain zero.
+- Lambda callees root their environment parameter, keeping capture storage
+  reachable independently of the caller's temporary roots.
 
 ## [0.9.0] - 2026-11-29
 

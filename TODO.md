@@ -39,14 +39,14 @@
 
 ## Correctness and root coverage
 
-* [ ] Fix the stale sorted address index. `address_index` is built lazily and `index_ready` is not invalidated by `allocate`/`destroy`, so `vaca_gc_pin`/`vaca_gc_unpin` on an interior pointer into a newer allocation can silently miss it (normal marking rebuilds the index at collection start). Invalidate the index on allocation and sweep, or update it incrementally, and add a native pin regression test under `VACA_GC_STRESS=1`.
+* [x] Fix the stale sorted address index. `address_index` is built lazily and `index_ready` is not invalidated by `allocate`/`destroy`, so `vaca_gc_pin`/`vaca_gc_unpin` on an interior pointer into a newer allocation can silently miss it (normal marking rebuilds the index at collection start). The index is now invalidated by allocation and sweep, with a native interior-pin regression test that runs both with and without `VACA_GC_STRESS=1`.
 * [ ] Audit generated runtime helpers that keep managed buffers only in native stack slots across possible allocation (`vaca_std_read_line`, `vaca_std_fs_read`, `vaca_std_str_slice`, `vaca_std_i64_to_str`). Growth currently protects the old buffer explicitly; make that invariant explicit and cover long lines/files with stress and Valgrind/ASan.
-* [ ] Decide whether a lambda's environment parameter must be a GC root. Callers currently keep the closure value rooted, but the callee environment pointer is not registered, so this is fragile for self-referential closures and future call paths.
-* [ ] Add root-liveness tests for statement, branch, match-arm, loop back-edge, and `break`/`continue` boundaries; assert dead objects are reclaimed while the program is still running, not only during the final drain.
-* [ ] Add a cycle test (for example a `Vec<fn() -> str>` whose closure captures that vector) and assert the cycle is reclaimed.
-* [ ] Cover mixed aggregate roots and inactive enum payloads: strings, vectors, closures, and raw pointers inside structs, tuples, arrays, and enums; verify dead payloads do not retain objects.
+* [x] Lambda callees now root their environment parameter, so capture storage stays reachable independently of the caller's temporary roots and self-referential closures are safe.
+* [x] Add root-liveness tests for statement, branch, match-arm, loop back-edge, and `break`/`continue` boundaries; assert dead objects are reclaimed while the program is still running, not only during the final drain.
+* [x] Add a cycle test (for example a `Vec<fn() -> str>` whose closure captures that vector) and assert the cycle is reclaimed.
+* [x] Cover mixed aggregate roots and inactive enum payloads: strings, vectors, closures, and raw pointers inside structs, tuples, arrays, and enums; verify dead payloads do not retain objects.
 * [ ] Add a same-thread native callback test that re-enters Vaca and allocates while native code holds a pinned pointer.
-* [ ] Record `object_count` before the final drain so `objects_at_exit` reports the actual live set; it currently always prints 0 after draining.
+* [x] Record `object_count` before the final drain so `objects_at_exit` reports the actual live set.
 
 ## Runtime API and diagnostics
 

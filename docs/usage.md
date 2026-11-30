@@ -67,10 +67,40 @@ VACA_GC_STATS=1 ./app
 ```
 
 The collector traces reachable vectors and their initialized elements, owned
-strings, and closure environments. It follows managed values inside aggregates,
-including the active payload of an enum. Allocations and buffer growth can trigger
-collection, including reclamation of unreachable cycles. The heap is drained on
-return from `main`, `std::process::exit`, and compiler-generated traps.
+strings, closure environments, and managed values inside structs, tuples, fixed
+arrays, and the active payload of an enum. It reclaims unreachable cycles.
+Allocations and buffer growth can trigger collection. The heap is drained on
+return from `main`, `std::process::exit`, and compiler-generated traps; the exit
+summary's `objects_at_exit` counts the live set immediately before that drain.
+
+Only compiler-managed allocations are traced. Stack storage, string literals,
+native `malloc` memory, and arbitrary raw pointers are not scanned. A typed
+string or raw pointer into a managed allocation keeps the containing allocation
+alive; that lookup covers both base and interior addresses. Pin an address with
+`vaca_gc_pin` before native code retains it past the call, and unpin it when the
+native reference is no longer needed. Vectors are non-moving until growth
+replaces their buffer, so a saved element pointer remains valid only while that
+buffer is current.
+
+With `--gc=off`, allocations are retained until process exit. The
+`std::gc::is_precise` query distinguishes the two modes, and `std::gc::collect`
+is a no-op when precise collection is disabled.
+
+Vaca code can inspect and drive the collector with `std::gc`:
+
+```vaca
+use std::gc;
+
+fn main() -> i64 {
+    let text = "temporary:" + "value";
+    text = "";
+    if gc::is_precise() {
+        gc::collect();
+        print_i64(gc::stats().object_count);
+    }
+    0
+}
+```
 
 The program reads these settings at startup:
 
@@ -85,8 +115,9 @@ collector, and `max_pause_ms`, the longest single collection pause. These are
 wall-clock durations, not CPU time or mutator time.
 
 The shipped [`runtime/vaca_gc.h`](../runtime/vaca_gc.h) header declares the
-native `vaca_gc_pin` and `vaca_gc_unpin` entry points for C code that retains
-managed addresses after a call; see [C FFI](c-ffi.md#precise-gc) for the rules.
+native `vaca_gc_pin`, `vaca_gc_unpin`, `vaca_gc_collect`, and `vaca_gc_stat`
+entry points for C code that retains managed addresses after a call; see
+[C FFI](c-ffi.md#precise-gc) for the rules.
 
 `vacac` automatically compiles and links the bundled C runtime for executables
 and `--run`. When relinking a retained `.o` yourself, include the matching

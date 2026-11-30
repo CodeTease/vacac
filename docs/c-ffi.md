@@ -80,21 +80,35 @@ builds the executable, for example:
 cc -std=c11 -I /path/to/vacac/runtime -c support.c -o support.o
 ```
 
-The header declares `void vaca_gc_pin(const void *address);` and
-`void vaca_gc_unpin(const void *address);`. These symbols exist only in
-precise-GC executables; a default build does not link them. Pin and unpin calls
-must be balanced and must run on the single Vaca mutator thread. Do not mix
-headers, object files, or a runtime from different compiler versions.
+The header declares `void vaca_gc_pin(const void *address);`,
+`void vaca_gc_unpin(const void *address);`, `void vaca_gc_collect(void);`, and
+`int64_t vaca_gc_stat(int64_t field);`. These symbols exist only in precise-GC
+executables; a default build does not link them. Pin and unpin calls must be
+balanced and must run on the single Vaca mutator thread. `vaca_gc_collect` may
+run while native code holds a pinned address; it obeys the same thread
+restriction. Do not mix headers, object files, or a runtime from different
+compiler versions.
 
 Pinning keeps the containing managed allocation and its traced contents alive.
 For a vector element it pins the current buffer; later growth can replace the
 vector's buffer, so a saved pointer does not become a pointer into the new buffer.
-Pinning has no effect on stack addresses, literals, or native allocations. Raw
-pointers to Vaca locals are valid only while their lexical storage is live.
-Native code must release its own resources, must not free or directly resize
-Vaca-managed storage, and must finish using pinned addresses before Vaca exits.
-Unwinding across Vaca frames (e.g. with `longjmp`) and reentry from another
-thread are unsupported.
+The collector recognizes both base and interior managed addresses. It traces
+strings, vectors, closure environments, and managed values nested in structs,
+tuples, fixed arrays, and active enum payloads. It does not scan native storage
+or follow arbitrary raw pointers into it. Pinning has no effect on stack
+addresses, literals, or native allocations. Raw pointers to Vaca locals are valid
+only while their lexical storage is live. Native code must release its own
+resources, must not free or directly resize Vaca-managed storage, and must finish
+using pinned addresses before Vaca exits. Unwinding across Vaca frames (e.g. with
+`longjmp`) and reentry from another thread are unsupported.
+
+The `vaca_gc_stat` field constants are declared in `vaca_gc.h`:
+`VACA_GC_STAT_LIVE_BYTES`, `VACA_GC_STAT_OBJECT_COUNT`,
+`VACA_GC_STAT_ALLOCATIONS`, `VACA_GC_STAT_GROWTHS`,
+`VACA_GC_STAT_COLLECTIONS`, `VACA_GC_STAT_RECLAIMED`,
+`VACA_GC_STAT_PEAK_BYTES`, `VACA_GC_STAT_PAUSE_NANOSECONDS`, and
+`VACA_GC_STAT_MAX_PAUSE_NANOSECONDS`. Unknown fields return zero. The same
+counters are available to Vaca through `std::gc::stats()`.
 
 ## Linking native code
 

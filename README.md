@@ -59,7 +59,7 @@ Opt into the non-moving mark/sweep garbage collector with `--gc=precise` (the de
 target/release/vacac examples/factorial.vca --gc=precise -O3 -o factorial
 ```
 
-See [Precise garbage collection](docs/usage.md#precise-garbage-collection) for thresholds, stress testing, stats, and native pinning.
+See [Precise garbage collection](docs/usage.md#precise-garbage-collection) for thresholds, stress testing, `std::gc` statistics, and native pinning.
 
 ## Documentation
 
