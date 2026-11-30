@@ -124,6 +124,9 @@ struct Local<'ctx> {
     ty: ValueType,
     immutable: bool,
     loop_variable: bool,
+    /// True when `pointer` names storage inside a managed allocation, such as
+    /// a closure capture slot, rather than a stack alloca.
+    heap_backed: bool,
     binding_id: usize,
     mutable_reference_origin: Option<MutableReferenceOrigin>,
 }

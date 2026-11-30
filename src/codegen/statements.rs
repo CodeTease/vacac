@@ -51,6 +51,7 @@ impl<'ctx> Codegen<'ctx> {
                             ty: capture.ty,
                             immutable: capture.immutable,
                             loop_variable: capture.loop_variable,
+                            heap_backed: true,
                             binding_id,
                             mutable_reference_origin: None,
                         },
@@ -82,6 +83,7 @@ impl<'ctx> Codegen<'ctx> {
                         ValueType::Reference(_) | ValueType::MutableReference(_)
                     ),
                     loop_variable: false,
+                    heap_backed: false,
                     binding_id,
                     // A function parameter's caller-side origin is unknown.
                     mutable_reference_origin: None,

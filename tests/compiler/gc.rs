@@ -240,7 +240,7 @@ fn precise_native_pin_retains_a_managed_string_across_collections() {
     assert_eq!(run.stdout, b"native:held\n");
     let stats = String::from_utf8(run.stderr).unwrap();
     assert!(!stats.contains("objects_at_exit=0"), "{stats}");
-    assert!(!stats.contains("collections=0 "), "{stats}");
+    assert!(!stats.contains(" collections=0 "), "{stats}");
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn precise_native_callback_reentry_keeps_pinned_allocations_alive() {
             );
             let stats = String::from_utf8(run.stderr).unwrap();
             assert!(
-                !stats.contains("collections=0 "),
+                !stats.contains(" collections=0 "),
                 "{level} stress={stress}: {stats}"
             );
             assert!(
@@ -323,7 +323,7 @@ fn precise_native_root_scanner_tracks_managed_aggregates() {
             "{level}: {run:?}"
         );
         let stats = String::from_utf8(run.stderr).unwrap();
-        assert!(!stats.contains("collections=0 "), "{level}: {stats}");
+        assert!(!stats.contains(" collections=0 "), "{level}: {stats}");
         assert!(!stats.contains("pre_exit_reclaimed=0 "), "{level}: {stats}");
     }
     fs::remove_dir_all(helper_directory).unwrap();
@@ -711,7 +711,7 @@ fn precise_gc_recycles_small_objects_within_a_size_class() {
         );
         let stats = String::from_utf8(run.stderr).unwrap();
         assert!(stats.contains("objects_at_exit=64"), "{stats}");
-        assert!(!stats.contains("collections=0 "), "{stats}");
+        assert!(!stats.contains(" collections=0 "), "{stats}");
     }
     fs::remove_dir_all(directory).unwrap();
 }
@@ -927,7 +927,7 @@ fn precise_native_interior_pins_survive_allocation_churn() {
             assert!(run.status.success(), "{level} stress={stress}: {run:?}");
             let stats = String::from_utf8(run.stderr).unwrap();
             assert!(
-                !stats.contains("collections=0 "),
+                !stats.contains(" collections=0 "),
                 "{level} stress={stress}: {stats}"
             );
             assert!(

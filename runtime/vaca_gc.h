@@ -66,6 +66,18 @@ void vaca_gc_root_unregister(vaca_gc_root *root);
  * current collection. This is only valid inside a root scanner. */
 void vaca_gc_mark_address(const void *address);
 
+/* Temporarily root the managed pointer stored in *slot for the duration of a
+ * native helper call. Pushes and pops are balanced and must run on the mutator
+ * thread. The slot address must stay valid until the matching pop. */
+void vaca_gc_push_root(const void **slot);
+void vaca_gc_pop_root(void);
+
+/* Notify the collector after native code writes a managed pointer into a
+ * managed object's payload. The argument may be any address inside the object;
+ * the collector rescans that object before the next collection. Writes into
+ * C-owned storage that has a registered scanner do not need this call. */
+void vaca_gc_write_barrier(const void *address);
+
 #ifdef __cplusplus
 }
 #endif

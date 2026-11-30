@@ -476,6 +476,18 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_alloca(pointer, "line.buffer")
             .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(buffer_slot, pointer.const_null())
+            .map_err(|error| error.to_string())?;
+        if self.precise_gc {
+            self.builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_push_root"),
+                    &[buffer_slot.into()],
+                    "line.root",
+                )
+                .map_err(|error| error.to_string())?;
+        }
         let length_slot = self
             .builder
             .build_alloca(i64_type, "line.length")
@@ -897,6 +909,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(discard)
             .map_err(|error| error.to_string())?;
 
+        self.finish_gc_root_scope(read_line)?;
         self.functions.insert("__std_read_line".into(), read_line);
         let slot_type = self.resolve_type(
             &Type::RawPointer(Box::new(Type::Str), true),
@@ -993,6 +1006,18 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_alloca(pointer, "read.buffer")
             .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(buffer_slot, pointer.const_null())
+            .map_err(|error| error.to_string())?;
+        if self.precise_gc {
+            self.builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_push_root"),
+                    &[buffer_slot.into()],
+                    "read.root",
+                )
+                .map_err(|error| error.to_string())?;
+        }
         let length_slot = self
             .builder
             .build_alloca(i64_type, "read.length")
@@ -1422,6 +1447,7 @@ impl<'ctx> Codegen<'ctx> {
                 .build_return(Some(&i64_type.const_int(status, false)))
                 .map_err(|error| error.to_string())?;
         }
+        self.finish_gc_root_scope(read)?;
         self.functions.insert("__std_fs_read".into(), read);
         let slot_type = self.resolve_type(
             &Type::RawPointer(Box::new(Type::Str), true),

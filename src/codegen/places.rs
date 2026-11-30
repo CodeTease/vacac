@@ -495,7 +495,7 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<bool, Diagnostic> {
         match statement {
             Stmt::Assign { name, value, span } => {
-                let (pointer, ty) = if let Some(local) = self.lookup_local(name) {
+                let (pointer, ty, heap_backed) = if let Some(local) = self.lookup_local(name) {
                     if matches!(
                         local.ty,
                         ValueType::Reference(_) | ValueType::MutableReference(_)
@@ -513,7 +513,7 @@ impl<'ctx> Codegen<'ctx> {
                         };
                         return Err(Diagnostic::at(span.into(), reason.to_string()));
                     }
-                    (local.pointer, local.ty)
+                    (local.pointer, local.ty, local.heap_backed)
                 } else {
                     let global_name = self.resolve_global_name(name).ok_or_else(|| {
                         Diagnostic::at(span.into(), format!("undefined variable `{name}`"))
@@ -534,6 +534,7 @@ impl<'ctx> Codegen<'ctx> {
                     (
                         self.globals[&global_name].as_pointer_value(),
                         self.global_types[&global_name],
+                        false,
                     )
                 };
                 let value = self.emit_expression_expected(value, ty)?;
@@ -553,6 +554,9 @@ impl<'ctx> Codegen<'ctx> {
                 self.builder
                     .build_store(pointer, value.value.ok_or("missing assignment value")?)
                     .map_err(|e| e.to_string())?;
+                if heap_backed {
+                    self.emit_gc_slot_barrier(pointer, ty)?;
+                }
                 Ok(false)
             }
             Stmt::AssignPlace {
@@ -579,13 +583,14 @@ impl<'ctx> Codegen<'ctx> {
                         "reference bindings cannot be reassigned".to_string(),
                     ));
                 }
-                let (root_pointer, root_type, mutable, loop_variable) =
+                let (root_pointer, root_type, mutable, loop_variable, heap_backed) =
                     if let Some(local) = self.lookup_local(name) {
                         (
                             local.pointer,
                             local.ty,
                             !local.immutable,
                             local.loop_variable,
+                            local.heap_backed,
                         )
                     } else {
                         let global_name = self.resolve_global_name(name).ok_or_else(|| {
@@ -603,11 +608,13 @@ impl<'ctx> Codegen<'ctx> {
                             self.global_types[&global_name],
                             declaration.mutable,
                             false,
+                            false,
                         )
                     };
                 let through_pointer = codegen_place_contains_dereference(target);
                 let vector_place =
                     !through_pointer && self.place_mutates_vector(target, name, root_type)?;
+                let heap_store = through_pointer || vector_place || heap_backed;
                 if !through_pointer && !mutable && !vector_place {
                     let reason = if loop_variable {
                         format!("cannot assign through immutable loop variable `{name}`")
@@ -654,6 +661,9 @@ impl<'ctx> Codegen<'ctx> {
                         value.value.ok_or("assignment target value is missing")?,
                     )
                     .map_err(|error| error.to_string())?;
+                if heap_store {
+                    self.emit_gc_slot_barrier(target_pointer, target_type)?;
+                }
                 Ok(false)
             }
             _ => unreachable!("non-assignment passed to assignment emitter"),

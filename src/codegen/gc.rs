@@ -54,6 +54,12 @@ impl<'ctx> Codegen<'ctx> {
             ("vaca_gc_stat", int.fn_type(&[int.into()], false)),
             ("vaca_gc_mark", void.fn_type(&[ptr.into()], false)),
             ("vaca_gc_mark_address", void.fn_type(&[ptr.into()], false)),
+            (
+                "vaca_gc_slot_barrier",
+                void.fn_type(&[ptr.into(), ptr.into()], false),
+            ),
+            ("vaca_gc_push_root", void.fn_type(&[ptr.into()], false)),
+            ("vaca_gc_pop_root", void.fn_type(&[], false)),
         ] {
             self.module.add_function(name, signature, None);
         }
@@ -73,6 +79,32 @@ impl<'ctx> Codegen<'ctx> {
             || self.context.ptr_type(AddressSpace::default()).const_null(),
             |scan| scan.as_global_value().as_pointer_value(),
         )
+    }
+
+    /// Record a managed store destination for the generational write barrier.
+    /// Stack locals and globals are rescanned as roots and need no barrier.
+    pub(super) fn emit_gc_slot_barrier(
+        &mut self,
+        slot: PointerValue<'ctx>,
+        ty: ValueType,
+    ) -> Result<(), Diagnostic> {
+        if !self.precise_gc {
+            return Ok(());
+        }
+        let Some(scanner) = self.gc_scanner(ty)? else {
+            return Ok(());
+        };
+        self.builder
+            .build_call(
+                self.gc_runtime("vaca_gc_slot_barrier"),
+                &[
+                    slot.into(),
+                    scanner.as_global_value().as_pointer_value().into(),
+                ],
+                "",
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub(super) fn root_depth(&self) -> RootDepth {
@@ -318,6 +350,28 @@ impl<'ctx> Codegen<'ctx> {
                 builder.position_before(&exit);
                 builder
                     .build_call(self.gc_runtime("vaca_gc_leave"), &[frame.into()], "")
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Close a native root scope on every return path of a generated helper.
+    pub(super) fn finish_gc_root_scope(
+        &self,
+        function: FunctionValue<'ctx>,
+    ) -> Result<(), Diagnostic> {
+        if !self.precise_gc {
+            return Ok(());
+        }
+        let builder = self.context.create_builder();
+        for block in function.get_basic_blocks() {
+            if let Some(exit) = block.get_terminator()
+                && exit.get_opcode() == InstructionOpcode::Return
+            {
+                builder.position_before(&exit);
+                builder
+                    .build_call(self.gc_runtime("vaca_gc_pop_root"), &[], "")
                     .map_err(|e| e.to_string())?;
             }
         }

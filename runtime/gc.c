@@ -1,5 +1,6 @@
 /* Single-mutator tracing. Only allocation and growth can collect. The LLVM
- * backend emits the typed scanners and links this file in --gc=precise mode. */
+ * backend emits the typed scanners and links this file in --gc=precise mode.
+ * The heap is non-moving: generational promotion only relabels objects. */
 #include <assert.h>
 #include <inttypes.h>
 #include <stddef.h>
@@ -45,12 +46,17 @@ typedef struct Object {
 _Static_assert(offsetof(Object, data) % _Alignof(max_align_t) == 0,
                "GC object payload must preserve maximum alignment");
 
-#define OBJECT_MARKED ((size_t)1)
-#define OBJECT_PIN_UNIT ((size_t)2)
+#define OBJECT_MARKED ((size_t)1 << 0)
+#define OBJECT_OLD ((size_t)1 << 1)
+#define OBJECT_GRAY ((size_t)1 << 2)
+#define OBJECT_ELEMENT_SCAN ((size_t)1 << 3)
+#define OBJECT_PIN_UNIT ((size_t)1 << 4)
 #define OBJECT_PIN_MAX (SIZE_MAX / OBJECT_PIN_UNIT)
+#define OBJECT_FLAG_MASK \
+    (OBJECT_MARKED | OBJECT_OLD | OBJECT_GRAY | OBJECT_ELEMENT_SCAN)
 
 static size_t object_pin_count(const Object *object) {
-    return object->pins_and_flags >> 1;
+    return object->pins_and_flags >> 4;
 }
 
 /* The first three fields are also read directly by generated LLVM code. */
@@ -87,15 +93,14 @@ _Static_assert(sizeof(Slab) % _Alignof(max_align_t) == 0,
 static Frame *frames;
 static vaca_gc_root *native_roots;
 static Scanner scan_globals;
-static Object *objects;
+static Object *young_objects, *old_objects;
 static Object **base_index;
 static size_t base_capacity, base_count, base_tombstones;
 static Slab *slabs;
 static Object *free_lists[SIZE_CLASS_COUNT];
 
 /* The mark worklist is a reusable metadata buffer rather than an intrusive
- * object field, which keeps the per-object header small. No managed allocation
- * can happen during marking, so one entry per object is enough. */
+ * object field, which keeps the per-object header small. */
 static Object **mark_stack;
 static size_t mark_capacity, mark_count;
 
@@ -110,16 +115,51 @@ typedef struct AddressNode {
 
 static AddressNode *address_root, *address_spare;
 static size_t pinned_objects;
-static int address_ready, stress, stats, trace, collecting, finished;
+static int address_ready, stress, stress_minor, verify, stats, trace, collecting;
+static int finished, minor_marking, verify_marking, barrier_marking;
+static int generational;
 static int adaptive_growth = 1, soft_armed = 1;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
 static size_t growth_percent = 100, growth_scale_percent = 100;
 static size_t maximum_heap = SIZE_MAX, soft_limit = SIZE_MAX;
+static size_t nursery_budget = 1024 * 1024, large_threshold = 32 * 1024;
+static size_t young_bytes, old_bytes, young_count, old_count;
 static size_t object_count;
 static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
 static uint64_t minor_collections, major_collections, promoted_objects;
 static uint64_t incremental_slices;
 static uint64_t pause_nanoseconds, max_pause_nanoseconds;
+
+/* Old-to-young remembered slots. A slot stays valid until its containing old
+ * object is collected, and the table is cleared after every minor. */
+typedef struct {
+    const void *slot;
+    Scanner scan;
+} RememberedSlot;
+
+static RememberedSlot *remembered;
+static size_t remembered_capacity, remembered_count;
+
+/* Objects explicitly pinned by native code. Iterating the set avoids a
+ * full-heap pin scan on every minor collection. */
+#define PIN_TOMBSTONE ((Object *)(uintptr_t)1)
+static Object **pin_set;
+static size_t pin_capacity, pin_tombstones;
+
+/* Native code that mutates a managed object payload cannot describe the slot.
+ * Its object is scanned in full before the next minor sweep. */
+static Object **dirty_objects;
+static size_t dirty_count, dirty_capacity;
+
+/* Growable standard-library buffers live only in native stack slots. A root
+ * scope keeps such a slot visible for the whole helper call, including any
+ * incremental major cycle that runs between two growths. */
+typedef struct RootScope {
+    struct RootScope *previous;
+    const void **slot;
+} RootScope;
+
+static RootScope *root_scopes;
 
 static uint64_t now_nanoseconds(void) {
     struct timespec timestamp;
@@ -258,6 +298,12 @@ static size_t size_class_index(size_t bytes) {
     return low < SIZE_CLASS_COUNT ? low : SIZE_CLASS_NONE;
 }
 
+static size_t object_footprint(const Object *object) {
+    size_t bytes = offsetof(Object, data) + object->size;
+    size_t class_index = size_class_index(bytes);
+    return class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
+}
+
 static Object *allocate_small(size_t class_index) {
     Object *object = free_lists[class_index];
     if (object) {
@@ -327,7 +373,10 @@ static void base_rehash(size_t capacity) {
     base_capacity = capacity;
     base_count = 0;
     base_tombstones = 0;
-    for (Object *object = objects; object; object = object->next) {
+    for (Object *object = young_objects; object; object = object->next) {
+        base_place(object);
+    }
+    for (Object *object = old_objects; object; object = object->next) {
         base_place(object);
     }
 }
@@ -547,10 +596,37 @@ void vaca_gc_root_unregister(vaca_gc_root *root) {
     free(root);
 }
 
+void vaca_gc_push_root(const void **slot) {
+    if (finished) {
+        gc_fatal("push_root", "cannot push a native GC root after finalization");
+    }
+    if (collecting) {
+        gc_fatal("push_root", "cannot push a native GC root during collection");
+    }
+    if (!slot) {
+        gc_fatal("push_root", "native GC root slot must not be null");
+    }
+    RootScope *scope = malloc(sizeof(*scope));
+    if (!scope) {
+        gc_alloc_fatal("push_root", "cannot allocate a native GC root scope",
+                       sizeof(*scope));
+    }
+    scope->slot = slot;
+    scope->previous = root_scopes;
+    root_scopes = scope;
+}
+
+void vaca_gc_pop_root(void) {
+    if (!root_scopes) {
+        gc_fatal("pop_root", "native GC root stack is empty");
+    }
+    RootScope *scope = root_scopes;
+    root_scopes = scope->previous;
+    free(scope);
+}
+
 static void destroy(Object *object) {
-    size_t bytes = offsetof(Object, data) + object->size;
-    size_t class_index = size_class_index(bytes);
-    size_t footprint = class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
+    size_t footprint = object_footprint(object);
     live_bytes -= footprint;
     --object_count;
     ++reclaimed;
@@ -559,11 +635,21 @@ static void destroy(Object *object) {
         address_root = address_erase(address_root, object);
     }
     object->pins_and_flags = 0;
+    size_t bytes = offsetof(Object, data) + object->size;
+    size_t class_index = size_class_index(bytes);
     if (class_index == SIZE_CLASS_NONE) {
         free(object);
     } else {
         object->next = free_lists[class_index];
         free_lists[class_index] = object;
+    }
+}
+
+static void finish_list(Object **list) {
+    while (*list) {
+        Object *object = *list;
+        *list = object->next;
+        destroy(object);
     }
 }
 
@@ -573,11 +659,12 @@ void vaca_gc_finish(void) {
     collecting = 0;
     uint64_t pre_exit_reclaimed = reclaimed;
     size_t objects_at_exit = object_count;
-    while (objects) {
-        Object *object = objects;
-        objects = object->next;
-        destroy(object);
-    }
+    finish_list(&young_objects);
+    finish_list(&old_objects);
+    young_bytes = 0;
+    old_bytes = 0;
+    young_count = 0;
+    old_count = 0;
     while (slabs) {
         Slab *slab = slabs;
         slabs = slab->next;
@@ -590,6 +677,11 @@ void vaca_gc_finish(void) {
         vaca_gc_root *root = native_roots;
         native_roots = root->next;
         free(root);
+    }
+    while (root_scopes) {
+        RootScope *scope = root_scopes;
+        root_scopes = scope->previous;
+        free(scope);
     }
     free(base_index);
     base_index = NULL;
@@ -605,6 +697,19 @@ void vaca_gc_finish(void) {
     mark_stack = NULL;
     mark_capacity = 0;
     mark_count = 0;
+    free(remembered);
+    remembered = NULL;
+    remembered_capacity = 0;
+    remembered_count = 0;
+    free(pin_set);
+    pin_set = NULL;
+    pin_capacity = 0;
+    pin_tombstones = 0;
+    pinned_objects = 0;
+    free(dirty_objects);
+    dirty_objects = NULL;
+    dirty_count = 0;
+    dirty_capacity = 0;
     assert(!object_count && !live_bytes);
     if (stats) {
         fprintf(stderr, "vaca_gc allocations=%" PRIu64 " growths=%" PRIu64
@@ -619,8 +724,8 @@ void vaca_gc_finish(void) {
                 allocations, growths, collections, reclaimed, pre_exit_reclaimed,
                 roots_scanned, (double)pause_nanoseconds / 1000000.0,
                 (double)max_pause_nanoseconds / 1000000.0, peak_bytes, objects_at_exit,
-                minor_collections, major_collections, promoted_objects, (size_t)0,
-                (size_t)0, live_bytes, incremental_slices);
+                minor_collections, major_collections, promoted_objects,
+                remembered_count, young_bytes, old_bytes, incremental_slices);
     }
 }
 
@@ -636,6 +741,8 @@ void vaca_gc_init(Scanner globals) {
     stats = getenv("VACA_GC_STATS") != NULL;
     trace = getenv("VACA_GC_TRACE") != NULL;
     stress = getenv("VACA_GC_STRESS") != NULL;
+    stress_minor = getenv("VACA_GC_STRESS_MINOR") != NULL;
+    verify = getenv("VACA_GC_VERIFY") != NULL;
     const char *setting;
     size_t value;
     if ((setting = getenv("VACA_GC_THRESHOLD")) != NULL) {
@@ -675,8 +782,34 @@ void vaca_gc_init(Scanner globals) {
             soft_limit = maximum_heap;
         }
     }
+    if ((setting = getenv("VACA_GC_GENERATIONAL")) != NULL) {
+        if (!parse_decimal(setting, &value) || value > 1) {
+            invalid_setting("VACA_GC_GENERATIONAL", setting, "0 or 1");
+        }
+        generational = (int)value;
+    }
+    if ((setting = getenv("VACA_GC_NURSERY")) != NULL) {
+        if (!parse_decimal(setting, &value) || !value) {
+            invalid_setting("VACA_GC_NURSERY", setting,
+                            "a positive decimal byte count");
+        }
+        nursery_budget = value;
+    }
+    if ((setting = getenv("VACA_GC_LARGE")) != NULL) {
+        if (!parse_decimal(setting, &value) || !value) {
+            invalid_setting("VACA_GC_LARGE", setting,
+                            "a positive decimal byte count");
+        }
+        large_threshold = value;
+    }
     budget = heap_budget(0);
     update_soft_arming();
+    /* Generational mode needs owner lookup on every barrier. Build the
+     * interior index incrementally from the first allocation instead of
+     * paying a whole-heap first-barrier pause. */
+    if (generational) {
+        address_ready = 1;
+    }
 }
 
 static void ensure_mark_capacity(size_t capacity) {
@@ -696,8 +829,22 @@ static void ensure_mark_capacity(size_t capacity) {
 }
 
 static void mark(Object *object) {
-    if (object && !(object->pins_and_flags & OBJECT_MARKED)) {
-        object->pins_and_flags |= OBJECT_MARKED;
+    if (!object) {
+        return;
+    }
+    if (verify_marking) {
+        if (!(object->pins_and_flags & OBJECT_OLD)
+            && !(object->pins_and_flags & OBJECT_MARKED)) {
+            gc_fatal("verify",
+                     "old object points at an unmarked young object");
+        }
+        return;
+    }
+    if (minor_marking && (object->pins_and_flags & OBJECT_OLD)) {
+        return;
+    }
+    if (!(object->pins_and_flags & OBJECT_MARKED)) {
+        object->pins_and_flags |= OBJECT_MARKED | OBJECT_GRAY;
         if (mark_count == mark_capacity) {
             size_t capacity = mark_capacity ? mark_capacity * 2 : 64;
             if (capacity < mark_capacity) {
@@ -711,7 +858,7 @@ static void mark(Object *object) {
 
 /* Vectors and closure environments always contain a managed base or NULL. */
 void vaca_gc_mark(const void *base) {
-    if (!collecting) {
+    if (!collecting && !barrier_marking && !verify_marking) {
         gc_fatal("mark", "vaca_gc_mark called outside a collection");
     }
     if (base) {
@@ -728,7 +875,10 @@ static void build_address_index(void) {
     /* Mark the index active before inserting so the fatal-exit drain can erase
      * the subset that was already built. */
     address_ready = 1;
-    for (Object *object = objects; object; object = object->next) {
+    for (Object *object = young_objects; object; object = object->next) {
+        address_root = address_insert(address_root, address_node_acquire(object));
+    }
+    for (Object *object = old_objects; object; object = object->next) {
         address_root = address_insert(address_root, address_node_acquire(object));
     }
 }
@@ -765,7 +915,7 @@ static Object *find_indexed(const void *pointer) {
 }
 
 void vaca_gc_mark_address(const void *pointer) {
-    if (!collecting) {
+    if (!collecting && !barrier_marking && !verify_marking) {
         gc_fatal("mark_address",
                  "vaca_gc_mark_address called outside a collection");
     }
@@ -780,6 +930,79 @@ static Object *find_owner(const void *pointer) {
 }
 
 /* Native code may pin an address it retains beyond a synchronous call. */
+static void pin_set_place(Object *object, size_t slot) {
+    pin_set[slot] = object;
+}
+
+static void pin_set_rehash(size_t capacity) {
+    if (capacity < 64) {
+        capacity = 64;
+    }
+    if (capacity > SIZE_MAX / sizeof(*pin_set)) {
+        gc_fatal("pin", "GC pin set is too large");
+    }
+    Object **table = calloc(capacity, sizeof(*table));
+    if (!table) {
+        gc_alloc_fatal("pin", "cannot allocate the GC pin set",
+                       (uint64_t)capacity * sizeof(*table));
+    }
+    for (size_t i = 0; i < pin_capacity; ++i) {
+        Object *object = pin_set[i];
+        if (object && object != PIN_TOMBSTONE) {
+            size_t mask = capacity - 1;
+            size_t slot = base_hash((uintptr_t)object) & mask;
+            while (table[slot]) {
+                slot = (slot + 1) & mask;
+            }
+            table[slot] = object;
+        }
+    }
+    free(pin_set);
+    pin_set = table;
+    pin_capacity = capacity;
+    pin_tombstones = 0;
+}
+
+static void pin_set_insert(Object *object) {
+    if (!pin_capacity
+        || (pinned_objects + pin_tombstones + 1) * 4 >= pin_capacity * 3
+        || pin_tombstones > pin_capacity / 4) {
+        size_t capacity = pin_capacity ? pin_capacity : 64;
+        if (pin_capacity
+            && (pinned_objects + pin_tombstones + 1) * 4 >= pin_capacity * 3) {
+            capacity = pin_capacity * 2;
+        }
+        pin_set_rehash(capacity);
+    }
+    size_t mask = pin_capacity - 1;
+    size_t slot = base_hash((uintptr_t)object) & mask;
+    while (pin_set[slot] && pin_set[slot] != PIN_TOMBSTONE
+           && pin_set[slot] != object) {
+        slot = (slot + 1) & mask;
+    }
+    pin_set_place(object, slot);
+}
+
+static void pin_set_remove(Object *object) {
+    if (!pin_capacity) {
+        return;
+    }
+    size_t mask = pin_capacity - 1;
+    size_t slot = base_hash((uintptr_t)object) & mask;
+    for (size_t probe = 0; probe < pin_capacity; ++probe) {
+        Object *candidate = pin_set[slot];
+        if (!candidate) {
+            return;
+        }
+        if (candidate == object) {
+            pin_set[slot] = PIN_TOMBSTONE;
+            ++pin_tombstones;
+            return;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
 void vaca_gc_pin(const void *pointer) {
     Object *object = find_owner(pointer);
     if (object) {
@@ -787,6 +1010,7 @@ void vaca_gc_pin(const void *pointer) {
             gc_fatal("pin", "managed allocation pin count overflow");
         }
         if (!object_pin_count(object)) {
+            pin_set_insert(object);
             ++pinned_objects;
         }
         object->pins_and_flags += OBJECT_PIN_UNIT;
@@ -798,9 +1022,130 @@ void vaca_gc_unpin(const void *pointer) {
     if (object) {
         assert(object_pin_count(object));
         if (object_pin_count(object) == 1) {
+            pin_set_remove(object);
             --pinned_objects;
         }
         object->pins_and_flags -= OBJECT_PIN_UNIT;
+    }
+}
+
+static size_t remembered_slot_hash(const void *slot) {
+    return base_hash((uintptr_t)slot);
+}
+
+static void remembered_rehash(size_t capacity) {
+    if (capacity < 64) {
+        capacity = 64;
+    }
+    if (capacity > SIZE_MAX / sizeof(*remembered)) {
+        gc_fatal("remembered_slots", "GC remembered-slot table is too large");
+    }
+    RememberedSlot *table = calloc(capacity, sizeof(*table));
+    if (!table) {
+        gc_alloc_fatal("remembered_slots",
+                       "cannot allocate the GC remembered-slot table",
+                       (uint64_t)capacity * sizeof(*table));
+    }
+    for (size_t i = 0; i < remembered_capacity; ++i) {
+        RememberedSlot entry = remembered[i];
+        if (entry.slot) {
+            size_t mask = capacity - 1;
+            size_t slot = remembered_slot_hash(entry.slot) & mask;
+            while (table[slot].slot) {
+                slot = (slot + 1) & mask;
+            }
+            table[slot] = entry;
+        }
+    }
+    free(remembered);
+    remembered = table;
+    remembered_capacity = capacity;
+}
+
+static void remember_slot(const void *slot, Scanner scan) {
+    if (!slot || !scan) {
+        return;
+    }
+    if (!remembered_capacity
+        || (remembered_count + 1) * 3 >= remembered_capacity * 2) {
+        size_t capacity = remembered_capacity ? remembered_capacity * 2 : 64;
+        if (capacity < remembered_capacity) {
+            gc_fatal("remembered_slots", "GC remembered-slot table is too large");
+        }
+        remembered_rehash(capacity);
+    }
+    size_t mask = remembered_capacity - 1;
+    size_t index = remembered_slot_hash(slot) & mask;
+    while (remembered[index].slot && remembered[index].slot != slot) {
+        index = (index + 1) & mask;
+    }
+    if (!remembered[index].slot) {
+        ++remembered_count;
+    }
+    remembered[index].slot = slot;
+    remembered[index].scan = scan;
+}
+
+static void remembered_clear(void) {
+    if (remembered_capacity) {
+        memset(remembered, 0, remembered_capacity * sizeof(*remembered));
+    }
+    remembered_count = 0;
+}
+
+static void dirty_add(Object *object) {
+    if (dirty_count == dirty_capacity) {
+        size_t capacity = dirty_capacity ? dirty_capacity * 2 : 64;
+        if (capacity < dirty_capacity) {
+            gc_fatal("write_barrier", "GC dirty-object list is too large");
+        }
+        size_t bytes = capacity * sizeof(*dirty_objects);
+        Object **objects = realloc(dirty_objects, bytes);
+        if (!objects) {
+            gc_alloc_fatal("write_barrier",
+                           "cannot allocate the GC dirty-object list", bytes);
+        }
+        dirty_objects = objects;
+        dirty_capacity = capacity;
+    }
+    dirty_objects[dirty_count++] = object;
+}
+
+static void dirty_clear(void) {
+    dirty_count = 0;
+}
+
+/* Called after a managed value is stored into a possibly managed owner. */
+static void barrier_owner(Object *owner, const void *slot, Scanner scan) {
+    if (!owner || !scan) {
+        return;
+    }
+    if (generational && !collecting
+        && (owner->pins_and_flags & OBJECT_OLD)) {
+        remember_slot(slot, scan);
+    }
+}
+
+void vaca_gc_slot_barrier(const void *slot, Scanner scan) {
+    if ((!generational && !barrier_marking) || finished) {
+        return;
+    }
+    barrier_owner(find_owner(slot), slot, scan);
+}
+
+/* Native code that writes into a managed object payload cannot name the slot.
+ * Scan the whole object before the next minor sweep. */
+void vaca_gc_write_barrier(const void *address) {
+    if ((!generational && !barrier_marking) || finished) {
+        return;
+    }
+    if (collecting) {
+        gc_fatal("write_barrier",
+                 "vaca_gc_write_barrier called during collection");
+    }
+    Object *owner = find_owner(address);
+    if (owner && (owner->pins_and_flags & OBJECT_OLD)) {
+        dirty_add(owner);
     }
 }
 
@@ -859,30 +1204,35 @@ static void adapt_pacing(size_t live_before, size_t live_after,
     }
 }
 
-static void collect(CollectionReason reason, Object *protected) {
-    uint64_t started = now_nanoseconds();
-    size_t live_before = live_bytes;
-    size_t objects_before = object_count;
-    uint64_t reclaimed_before = reclaimed;
-    ++collections;
-    ++major_collections;
-    ensure_mark_capacity(object_count);
-    mark_count = 0;
-    collecting = 1;
-    mark(protected);
+static void scan_object(Object *object) {
+    if (object->scan) {
+        for (size_t i = 0; i < object->count; ++i) {
+            object->scan(object->data + i * object->stride);
+        }
+    }
+}
+
+static void scan_roots(void) {
     if (scan_globals) {
         scan_globals(NULL);
     }
-    if (pinned_objects) {
-        for (Object *object = objects; object; object = object->next) {
-            if (object_pin_count(object)) {
-                mark(object);
-            }
+    for (size_t i = 0; i < pin_capacity; ++i) {
+        Object *object = pin_set[i];
+        if (object && object != PIN_TOMBSTONE) {
+            mark(object);
         }
     }
     for (vaca_gc_root *root = native_roots; root; root = root->next) {
         ++roots_scanned;
         root->scan(root->address);
+    }
+    for (RootScope *scope = root_scopes; scope; scope = scope->previous) {
+        if (scope->slot && *scope->slot) {
+            Object *object = find_indexed(*scope->slot);
+            if (object) {
+                mark(object);
+            }
+        }
     }
     for (const Frame *frame = frames; frame; frame = frame->previous) {
         roots_scanned += frame->count;
@@ -890,27 +1240,98 @@ static void collect(CollectionReason reason, Object *protected) {
             frame->roots[i].scan(frame->roots[i].address);
         }
     }
+}
+
+static void scan_protected(Object *protected, Object *protected_second,
+                           int major) {
+    for (int index = 0; index < 2; ++index) {
+        Object *object = index ? protected_second : protected;
+        if (!object) {
+            continue;
+        }
+        if (major || !(object->pins_and_flags & OBJECT_OLD)) {
+            mark(object);
+        } else {
+            scan_object(object);
+        }
+    }
+}
+
+static void promote_all_young(void) {
+    Object *object = young_objects;
+    while (object) {
+        Object *next = object->next;
+        size_t footprint = object_footprint(object);
+        object->pins_and_flags |= OBJECT_OLD;
+        object->next = old_objects;
+        old_objects = object;
+        old_bytes += footprint;
+        ++old_count;
+        ++promoted_objects;
+        object = next;
+    }
+    young_objects = NULL;
+    young_bytes = 0;
+    young_count = 0;
+}
+
+static void drain_mark_stack(void) {
     while (mark_count) {
         Object *object = mark_stack[--mark_count];
-        if (object->scan) {
-            for (size_t i = 0; i < object->count; ++i) {
-                object->scan(object->data + i * object->stride);
-            }
-        }
+        scan_object(object);
     }
-    for (Object **link = &objects; *link;) {
-        Object *object = *link;
+}
+
+/* A full major promotes the nursery, then marks and sweeps the whole old
+ * generation. Without generational mode every object is already old, so this
+ * is the historical stop-the-world collector. */
+static void collect_major(CollectionReason reason, Object *protected,
+                          Object *protected_second) {
+    uint64_t started = now_nanoseconds();
+    size_t live_before = live_bytes;
+    size_t objects_before = object_count;
+    size_t young_before = young_bytes;
+    size_t old_before = old_bytes;
+    uint64_t reclaimed_before = reclaimed;
+    uint64_t promoted_before = promoted_objects;
+    size_t remembered_before = remembered_count;
+    promote_all_young();
+    remembered_clear();
+    dirty_clear();
+    ++collections;
+    ++major_collections;
+    ensure_mark_capacity(object_count + 1);
+    mark_count = 0;
+    collecting = 1;
+    minor_marking = 0;
+    scan_protected(protected, protected_second, 1);
+    scan_roots();
+    drain_mark_stack();
+    collecting = 0;
+    Object *survivors = NULL;
+    old_bytes = 0;
+    old_count = 0;
+    Object *object = old_objects;
+    while (object) {
+        Object *next = object->next;
         if (object->pins_and_flags & OBJECT_MARKED) {
-            object->pins_and_flags &= ~OBJECT_MARKED;
-            link = &object->next;
+            object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
+            object->pins_and_flags |= OBJECT_OLD;
+            object->next = survivors;
+            survivors = object;
+            old_bytes += object_footprint(object);
+            ++old_count;
         } else {
-            *link = object->next;
             destroy(object);
         }
+        object = next;
     }
-    collecting = 0;
+    old_objects = survivors;
+    young_objects = NULL;
+    young_bytes = 0;
+    young_count = 0;
     adapt_pacing(live_before, live_bytes, reason);
-    budget = heap_budget(live_bytes);
+    budget = heap_budget(old_bytes);
     debt = 0;
     update_soft_arming();
     uint64_t elapsed = now_nanoseconds() - started;
@@ -923,17 +1344,130 @@ static void collect(CollectionReason reason, Object *protected) {
                         " live_bytes_before=%zu live_bytes_after=%zu"
                         " objects_before=%zu objects_after=%zu"
                         " reclaimed=%" PRIu64 " budget_bytes=%zu"
-                        " growth_percent=%zu pause_ms=%.3f\n",
+                        " growth_percent=%zu pause_ms=%.3f"
+                        " kind=major young_before=%zu old_before=%zu"
+                        " young_after=%zu old_after=%zu promoted=%" PRIu64
+                        " remembered_slots=%zu slices=0 max_slice_ms=%.3f\n",
                 collections, reason_name(reason), live_before, live_bytes,
                 objects_before, object_count, reclaimed - reclaimed_before,
-                budget, scaled_growth_percent(), (double)elapsed / 1000000.0);
+                budget, scaled_growth_percent(), (double)elapsed / 1000000.0,
+                young_before, old_before, young_bytes, old_bytes,
+                promoted_objects - promoted_before, remembered_before,
+                (double)elapsed / 1000000.0);
     }
+}
+
+/* A minor traces the nursery plus remembered old-to-young slots. Every
+ * surviving young object is promoted in place; no old object is swept. */
+static void collect_minor(CollectionReason reason, Object *protected,
+                          Object *protected_second) {
+    if (!young_objects) {
+        return;
+    }
+    uint64_t started = now_nanoseconds();
+    size_t live_before = live_bytes;
+    size_t objects_before = object_count;
+    size_t young_before = young_bytes;
+    size_t old_before = old_bytes;
+    uint64_t reclaimed_before = reclaimed;
+    uint64_t promoted_before = promoted_objects;
+    size_t remembered_before = remembered_count;
+    ++collections;
+    ++minor_collections;
+    ensure_mark_capacity(young_count + 1);
+    mark_count = 0;
+    collecting = 1;
+    minor_marking = 1;
+    scan_protected(protected, protected_second, 0);
+    scan_roots();
+    for (size_t i = 0; i < remembered_capacity; ++i) {
+        RememberedSlot entry = remembered[i];
+        if (entry.slot) {
+            entry.scan(entry.slot);
+        }
+    }
+    for (size_t i = 0; i < dirty_count; ++i) {
+        Object *object = dirty_objects[i];
+        if (object->pins_and_flags & OBJECT_OLD) {
+            scan_object(object);
+        } else if (!(object->pins_and_flags & OBJECT_MARKED)) {
+            mark(object);
+        }
+    }
+    drain_mark_stack();
+    if (verify) {
+        verify_marking = 1;
+        for (Object *object = old_objects; object; object = object->next) {
+            scan_object(object);
+        }
+        verify_marking = 0;
+    }
+    collecting = 0;
+    minor_marking = 0;
+    Object *object = young_objects;
+    while (object) {
+        Object *next = object->next;
+        size_t footprint = object_footprint(object);
+        if (object->pins_and_flags & OBJECT_MARKED) {
+            object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
+            object->pins_and_flags |= OBJECT_OLD;
+            object->next = old_objects;
+            old_objects = object;
+            old_bytes += footprint;
+            ++old_count;
+            ++promoted_objects;
+        } else {
+            young_bytes -= footprint;
+            --young_count;
+            destroy(object);
+        }
+        object = next;
+    }
+    young_objects = NULL;
+    young_bytes = 0;
+    young_count = 0;
+    remembered_clear();
+    dirty_clear();
+    size_t reclaimed_bytes = live_before - live_bytes;
+    if (reclaimed_bytes >= debt) {
+        debt = 0;
+    } else {
+        debt -= reclaimed_bytes;
+    }
+    update_soft_arming();
+    uint64_t elapsed = now_nanoseconds() - started;
+    pause_nanoseconds += elapsed;
+    if (elapsed > max_pause_nanoseconds) {
+        max_pause_nanoseconds = elapsed;
+    }
+    if (trace) {
+        fprintf(stderr, "vaca_gc collection=%" PRIu64 " reason=%s"
+                        " live_bytes_before=%zu live_bytes_after=%zu"
+                        " objects_before=%zu objects_after=%zu"
+                        " reclaimed=%" PRIu64 " budget_bytes=%zu"
+                        " growth_percent=%zu pause_ms=%.3f"
+                        " kind=minor young_before=%zu old_before=%zu"
+                        " young_after=%zu old_after=%zu promoted=%" PRIu64
+                        " remembered_slots=%zu slices=0 max_slice_ms=%.3f\n",
+                collections, reason_name(reason), live_before, live_bytes,
+                objects_before, object_count, reclaimed - reclaimed_before,
+                budget, scaled_growth_percent(), (double)elapsed / 1000000.0,
+                young_before, old_before, young_bytes, old_bytes,
+                promoted_objects - promoted_before, remembered_before,
+                (double)elapsed / 1000000.0);
+    }
+}
+
+static int minor_work_is_bounded(void) {
+    /* Large scan-expensive objects already bypass the nursery. Keep the minor
+     * worklist, remembered set, and dirty set bounded as well. */
+    return young_count + remembered_count + dirty_count <= 4096;
 }
 
 /* Explicit collection is safe from generated code and native code that runs
  * on the single mutator thread while a root frame is active. */
 void vaca_gc_collect(void) {
-    collect(GC_REASON_EXPLICIT, NULL);
+    collect_major(GC_REASON_EXPLICIT, NULL, NULL);
 }
 
 int64_t vaca_gc_stat(int64_t field) {
@@ -963,11 +1497,11 @@ int64_t vaca_gc_stat(int64_t field) {
     case VACA_GC_STAT_PROMOTED_OBJECTS:
         return (int64_t)promoted_objects;
     case VACA_GC_STAT_REMEMBERED_SLOTS:
-        return 0;
+        return (int64_t)remembered_count;
     case VACA_GC_STAT_YOUNG_BYTES:
-        return 0;
+        return (int64_t)young_bytes;
     case VACA_GC_STAT_OLD_BYTES:
-        return (int64_t)live_bytes;
+        return (int64_t)old_bytes;
     case VACA_GC_STAT_INCREMENTAL_SLICES:
         return (int64_t)incremental_slices;
     default:
@@ -975,11 +1509,12 @@ int64_t vaca_gc_stat(int64_t field) {
     }
 }
 
-/* `protected` marks an allocation that the caller holds only in native storage
- * while this allocation may collect. Generated Vaca callers root their
- * arguments in a frame; C runtime helpers use this hook when growing a buffer
- * that is not otherwise reachable. */
-static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
+/* `protected` objects are held only in native storage while this allocation
+ * may collect. Generated Vaca callers root their arguments in a frame; C
+ * runtime helpers use these hooks when growing a buffer that is not otherwise
+ * reachable. Vector growth supplies both the handle and the old buffer. */
+static Object *allocate(uint64_t size, Scanner scan, Object *protected,
+                        Object *protected_second, size_t flags) {
     if (collecting) {
         gc_fatal("allocate", "managed allocation during collection");
     }
@@ -992,32 +1527,85 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
     size_t bytes = offsetof(Object, data) + (size_t)size;
     size_t class_index = size_class_index(bytes);
     size_t footprint = class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
-    int over_limit = exceeds_heap_limit(footprint);
-    int over_soft = exceeds_soft_limit(footprint);
-    if (stress || debt >= budget || footprint >= budget - debt
-        || over_limit || over_soft) {
-        CollectionReason reason = GC_REASON_BUDGET;
-        if (stress) {
-            reason = GC_REASON_STRESS;
-        } else if (over_limit) {
-            reason = GC_REASON_LIMIT;
-        } else if (over_soft) {
-            reason = GC_REASON_SOFT;
+    int large = generational && scan && bytes >= large_threshold;
+    if (stress) {
+        collect_major(GC_REASON_STRESS, protected, protected_second);
+    } else if (stress_minor && generational && young_objects) {
+        collect_minor(GC_REASON_STRESS, protected, protected_second);
+    }
+    if (generational) {
+        if (!large && young_objects && young_bytes
+            && (young_bytes >= nursery_budget
+                || footprint > nursery_budget - young_bytes)) {
+            if (minor_work_is_bounded()) {
+                collect_minor(GC_REASON_BUDGET, protected, protected_second);
+            } else {
+                collect_major(GC_REASON_BUDGET, protected, protected_second);
+            }
         }
-        collect(reason, protected);
+        if (exceeds_soft_limit(footprint)) {
+            if (young_objects) {
+                collect_minor(GC_REASON_SOFT, protected, protected_second);
+            }
+            if (exceeds_soft_limit(footprint)) {
+                collect_major(GC_REASON_SOFT, protected, protected_second);
+            }
+        }
         if (exceeds_heap_limit(footprint)) {
-            heap_limit_exceeded(footprint);
+            collect_major(GC_REASON_LIMIT, protected, protected_second);
+            if (exceeds_heap_limit(footprint)) {
+                heap_limit_exceeded(footprint);
+            }
+        }
+        if (debt >= budget || footprint >= budget - debt) {
+            if (!large && young_objects && minor_work_is_bounded()) {
+                collect_minor(GC_REASON_BUDGET, protected, protected_second);
+            }
+            if (debt >= budget || footprint >= budget - debt) {
+                collect_major(GC_REASON_BUDGET, protected, protected_second);
+            }
+        }
+    } else {
+        int over_limit = exceeds_heap_limit(footprint);
+        int over_soft = exceeds_soft_limit(footprint);
+        if (debt >= budget || footprint >= budget - debt
+            || over_limit || over_soft) {
+            CollectionReason reason = GC_REASON_BUDGET;
+            if (over_limit) {
+                reason = GC_REASON_LIMIT;
+            } else if (over_soft) {
+                reason = GC_REASON_SOFT;
+            }
+            collect_major(reason, protected, protected_second);
+            if (exceeds_heap_limit(footprint)) {
+                heap_limit_exceeded(footprint);
+            }
         }
     }
     if (footprint > SIZE_MAX - live_bytes || footprint > SIZE_MAX - debt) {
         gc_alloc_fatal("allocate", "managed heap accounting overflow", footprint);
     }
+    int old = !generational || large;
     Object *object = class_index == SIZE_CLASS_NONE ? malloc(bytes) : allocate_small(class_index);
     if (!object) {
         gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
     }
-    *object = (Object){.next = objects, .scan = scan, .size = (size_t)size, .count = 1};
-    objects = object;
+    *object = (Object){
+        .next = old ? old_objects : young_objects,
+        .scan = scan,
+        .size = (size_t)size,
+        .count = 1,
+        .pins_and_flags = (old ? OBJECT_OLD : 0) | flags,
+    };
+    if (old) {
+        old_objects = object;
+        old_bytes += footprint;
+        ++old_count;
+    } else {
+        young_objects = object;
+        young_bytes += footprint;
+        ++young_count;
+    }
     ++allocations;
     ++object_count;
     debt += footprint;
@@ -1033,7 +1621,7 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
 }
 
 void *vaca_gc_alloc(uint64_t size, Scanner scan) {
-    return allocate(size, scan, NULL)->data;
+    return allocate(size, scan, NULL, NULL, 0)->data;
 }
 
 /* Grow a byte buffer. `previous` is the managed allocation being replaced; the
@@ -1042,7 +1630,7 @@ void *vaca_gc_alloc(uint64_t size, Scanner scan) {
  * bytes into the replacement. */
 void *vaca_gc_bytes(void *previous, uint64_t size) {
     Object *old = previous ? header(previous) : NULL;
-    Object *buffer = allocate(size, NULL, old);
+    Object *buffer = allocate(size, NULL, old, NULL, 0);
     if (old) {
         ++growths;
         memcpy(buffer->data, previous, old->size < size ? old->size : (size_t)size);
@@ -1062,24 +1650,42 @@ Vector *vaca_gc_vec_new(Scanner element) {
 }
 
 void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint64_t size) {
+    Object *handle = header(vector);
+    Object *old_buffer = vector->data ? header(vector->data) : NULL;
     if (vector->length == vector->capacity) {
         uint64_t capacity = vector->capacity ? vector->capacity * 2 : 4;
         uint64_t width = stride ? stride : 1;
         if (capacity < vector->capacity || capacity > SIZE_MAX / width) {
             gc_fatal("vec_push", "vector capacity overflow");
         }
-        Object *buffer = allocate(capacity * width, vector->scan_element, header(vector));
+        Object *buffer = allocate(capacity * width, vector->scan_element,
+                                  handle, old_buffer, OBJECT_ELEMENT_SCAN);
         buffer->count = (size_t)vector->length;
         buffer->stride = (size_t)stride;
         if (stride && vector->length) {
             memcpy(buffer->data, vector->data, (size_t)(vector->length * stride));
+            if (generational && buffer->scan
+                && (buffer->pins_and_flags & OBJECT_OLD)) {
+                /* The copied elements may include young values. The old buffer
+                 * is protected for this collection; the replacement buffer is
+                 * new, so record its managed slots for the next minor. */
+                for (uint64_t i = 0; i < vector->length; ++i) {
+                    remember_slot(buffer->data + i * stride, buffer->scan);
+                }
+            }
         }
         vector->data = buffer->data;
         vector->capacity = capacity;
+        barrier_owner(handle, &vector->data, scan_vector);
         ++growths;
     }
     if (size) {
         memcpy(vector->data + vector->length * stride, element, (size_t)size);
+    }
+    if (vector->scan_element) {
+        barrier_owner(header(vector->data),
+                      vector->data + vector->length * stride,
+                      vector->scan_element);
     }
     header(vector->data)->count = (size_t)++vector->length;
 }

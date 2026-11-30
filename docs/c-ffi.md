@@ -126,8 +126,10 @@ The header declares `void vaca_gc_pin(const void *address);`,
 `void vaca_gc_unpin(const void *address);`, `void vaca_gc_collect(void);`,
 `int64_t vaca_gc_stat(int64_t field);`,
 `vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan);`,
-`void vaca_gc_root_unregister(vaca_gc_root *root);`, and
-`void vaca_gc_mark_address(const void *address);`. These symbols exist only in
+`void vaca_gc_root_unregister(vaca_gc_root *root);`,
+`void vaca_gc_mark_address(const void *address);`,
+`void vaca_gc_push_root(const void **slot);`, `void vaca_gc_pop_root(void);`, and
+`void vaca_gc_write_barrier(const void *address);`. These symbols exist only in
 precise-GC executables; a default build does not link them. Pin, unpin, and root
 registration calls must be balanced and must run on the single Vaca mutator
 thread. `vaca_gc_collect` may run while native code holds a pinned address or

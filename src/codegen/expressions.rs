@@ -900,6 +900,7 @@ impl<'ctx> Codegen<'ctx> {
                         self.builder
                             .build_store(field, value)
                             .map_err(|error| error.to_string())?;
+                        self.emit_gc_slot_barrier(field, capture.ty)?;
                     }
                     environment
                 };
