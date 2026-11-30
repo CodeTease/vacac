@@ -58,4 +58,16 @@ VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vac
 
 `VACAC_GC` also accepts `off` (the default), and a case that already passes `--gc` keeps its own selection. If a corpus case is incompatible with precise-GC compilation, fix or report it rather than dropping precise-GC coverage for that case.
 
+## GC benchmark harness
+
+[`bench/run.py`](../bench/run.py) measures the precise collector at `-O0` and `-O3`, checks every workload's checksum and heap accounting, and records wall time, allocation throughput, managed live/peak heap, peak RSS, and pause percentiles. It needs only Python 3 and GNU `time`, not Hyperfine or Valgrind:
+
+```sh
+cargo build --release
+python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench
+python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --quick --opt O0 --opt O3
+```
+
+A run can be saved with `--save-baseline` and compared later with `--baseline`; see [`bench/README.md`](../bench/README.md) for the workloads, metric definitions, and regression tolerances. The precise-GC CI job runs the quick matrix as a smoke test.
+
 Parser recovery reports multiple diagnostics when possible; their order reflects recovery and is not guaranteed to match source order. See [Diagnostics](diagnostics.md#parser-recovery).

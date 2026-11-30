@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   boundaries, aggregate and inactive-payload reclamation, interior-pointer
   native pins after later allocations, and heap-pacing settings including
   invalid-value rejection and the hard heap limit.
+- `bench/run.py` is a self-contained precise-GC benchmark and regression
+  harness. It validates five allocation workloads at `-O0` and `-O3`, then
+  records wall time, allocation throughput, managed live/peak heap, peak RSS,
+  collection reasons, and pause percentiles. Results can be saved as a baseline
+  and compared with configurable tolerances; CI runs a quick smoke matrix.
 - Standard-library byte-buffer growth is audited and documented: runtime
   helpers pass their previous allocation to `vaca_gc_bytes`, which roots and
   copies it across a forced collection, and a long-line/long-file fixture

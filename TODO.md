@@ -59,7 +59,7 @@
 
 ## Performance and scalability
 
-* [ ] Add a GC benchmark/regression harness for allocation throughput, live heap, peak RSS, and pause distribution at `-O0` and `-O3`; current coverage is correctness-only.
+* [x] Add a GC benchmark/regression harness for allocation throughput, live heap, peak RSS, and pause distribution at `-O0` and `-O3`; current coverage is correctness-only. `bench/run.py` validates five churn, aggregate, graph, vector-growth, and mixed workloads, records every metric, supports saved-baseline comparisons with tolerances, and runs a quick matrix in CI.
 * [ ] Shrink per-object overhead and add size-class/free-list allocation. The `Object` header plus the base table and interior-address treap are expensive for short strings.
 * [x] Avoid rebuilding the sorted interior-address index with `qsort` whenever it is needed; maintain it incrementally or use a structure with cheaper updates. Interior lookups now use a lazily built treap keyed by allocation base: allocation inserts, sweep erases, and nodes are recycled through a free list, so a collection never sorts or rebuilds the index. `gc/ffi_pin_churn.vca` covers interior pins across insertions, collections, and sweeps at `-O0`/`-O3` with and without `VACA_GC_STRESS=1`; the C failure probe covers index-node allocation failure.
 * [ ] Improve pacing. After a collection `budget = max(live, minimum)` with no growth factor, so the heap can approach 2x live and collect frequently; add an adaptive factor and soft/hard limits.

@@ -93,4 +93,4 @@ Run the Rust unit and integration tests with:
 cargo test
 ```
 
-See [Testing](docs/testing.md) for the example runner and the deterministic adversarial corpus.
+See [Testing](docs/testing.md) for the example runner, the deterministic adversarial corpus, and the precise-GC [benchmark harness](bench/README.md).
