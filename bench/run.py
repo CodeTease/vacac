@@ -521,6 +521,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.tolerance < 0:
         parser.error("--tolerance must be non-negative")
+    output = args.output.resolve()
+    result_path = args.json or output / "results.json"
+    if args.baseline and same_file(result_path, args.baseline):
+        parser.error("--baseline and the JSON result file must name different files")
     if args.baseline and args.save_baseline and same_file(args.baseline, args.save_baseline):
         parser.error("--baseline and --save-baseline must name different files")
     if not args.compiler.is_file():
@@ -531,7 +535,6 @@ def main(argv=None):
     optimizations = args.opt or ["O0", "O3"]
     cases = args.case or list(EXPECTED)
     warmup, runs = (1, 3) if args.quick else (2, 7)
-    output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     compiler = args.compiler.resolve()
 
@@ -560,7 +563,6 @@ def main(argv=None):
             **metadata(compiler, options),
             "results": rows,
         }
-        result_path = args.json or output / "results.json"
         result_path.write_text(json.dumps(report, indent=2) + "\n")
         print_table(rows)
         print(f"wrote {result_path}")
