@@ -27,17 +27,27 @@ fn main() -> i64 {
         return 3;
     }
 
+    const before = stats();
     roots = vec_new();
     if churn(6000) != 0 {
         return 4;
     }
+    let pressure: Vec<str> = vec_new();
+    for index in 0..3000 {
+        vec_push(pressure, "drop:" + "value");
+    }
+    pressure = vec_new();
+    const during = stats();
+    if during.incremental_slices <= before.incremental_slices {
+        return 5;
+    }
+    if during.major_collections <= before.major_collections {
+        return 6;
+    }
     collect();
     const after = stats();
     if after.object_count > base + 32 {
-        return 5;
-    }
-    if after.major_collections == 0 {
-        return 6;
+        return 7;
     }
     0
 }
