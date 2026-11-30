@@ -576,7 +576,13 @@ impl TempBuildDir {
         let base = std::env::temp_dir();
         for attempt in 0..100 {
             let path = base.join(format!("vacac-run-{}-{attempt}", std::process::id()));
-            match std::fs::create_dir(&path) {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => {
@@ -735,5 +741,28 @@ mod tests {
         ] {
             assert!(!json_requested(args(&[option, "--json"])));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_build_directories_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = TempBuildDir::new().unwrap();
+        let mode = std::fs::metadata(directory.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "temporary build directory mode is {mode:o}"
+        );
+        assert_eq!(
+            mode & 0o700,
+            0o700,
+            "temporary build directory mode is {mode:o}"
+        );
     }
 }
