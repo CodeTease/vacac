@@ -37,14 +37,22 @@ fn main() -> i64 {
     }
     let check = 0;
     while check < 200 {
-        if cells[check].text == "" {
+        if cells[check].text != "mut:" + to_string(11800 + check) {
             return 5;
         }
-        if len(cells[check].values) < 60 {
+        if len(cells[check].values) != 61 {
             return 6;
         }
         if cells[check].values[0] != "seed:" + to_string(check) {
             return 7;
+        }
+        let element = 0;
+        while element < 60 {
+            if cells[check].values[element + 1]
+                != "elem:" + to_string(check + element * 200) {
+                return 8;
+            }
+            element = element + 1;
         }
         check = check + 1;
     }
