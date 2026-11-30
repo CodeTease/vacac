@@ -34,6 +34,7 @@ TRACE_PREFIX = "vaca_gc collection="
 SUMMARY_PREFIX = "vaca_gc allocations="
 FIELD_RE = re.compile(r"([A-Za-z_]\w*)=([0-9.]+)")
 REASON_RE = re.compile(r" reason=(\w+) ")
+KIND_RE = re.compile(r" kind=(\w+) ")
 BASE_ENV = {
     **{name: value for name, value in os.environ.items() if not name.startswith("VACA_GC_")},
     "LC_ALL": "C",
@@ -188,7 +189,8 @@ def parse_trace(stderr):
         live_after.append(int(fields["live_bytes_after"]))
         match = REASON_RE.search(line)
         reasons[match.group(1) if match else "unknown"] += 1
-        kinds[str(fields.get("kind", "major"))] += 1
+        match = KIND_RE.search(line)
+        kinds[match.group(1) if match else "major"] += 1
         promoted += int(fields.get("promoted", 0))
         slices += int(fields.get("slices", 0))
         max_slice_ms = max(max_slice_ms, float(fields.get("max_slice_ms", 0.0)))
