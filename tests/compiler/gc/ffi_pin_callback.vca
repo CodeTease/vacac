@@ -1,0 +1,52 @@
+use std::gc::{collect, stats};
+
+extern "C" fn native_callback_hold(text: str) -> unit;
+extern "C" fn native_callback_drive(rounds: i64) -> i64;
+extern "C" fn native_callback_held() -> str;
+extern "C" fn native_callback_release() -> unit;
+
+// Native code calls this symbol directly on the same thread while it holds a
+// pinned managed string. Every round allocates and forces a collection, so the
+// pin must retain the string across repeated reentries.
+fn vaca_callback_allocations(rounds: i64) -> i64 {
+    let total = 0;
+    for round in 0..rounds {
+        const text = "callback:" + "allocation";
+        const values: Vec<str> = vec_new();
+        vec_push(values, "callback:" + "vector");
+        vec_push(values, text);
+        collect();
+        total = total + len(values);
+    }
+    total
+}
+
+fn pressure(n: i64) -> unit {
+    for i in 0..n {
+        const values: Vec<str> = vec_new();
+        vec_push(values, "pressure:" + "value");
+        if i % 8 == 0 { continue; }
+    }
+}
+
+fn main() -> i64 {
+    let text = "callback:" + "pinned";
+    native_callback_hold(text);
+    // Drop Vaca's last reference; only the native pin keeps the string alive.
+    text = "";
+    pressure(64);
+
+    const observed = native_callback_drive(4);
+    if observed != 64 { return 1; }
+
+    let held = native_callback_held();
+    if held != "callback:pinned" { return 2; }
+    if stats().collections == 0 { return 3; }
+    println(held);
+
+    native_callback_release();
+    held = "";
+    pressure(64);
+    collect();
+    0
+}
