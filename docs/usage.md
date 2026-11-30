@@ -197,6 +197,26 @@ for rules about managed addresses held by native code.
 CI runs the full test suite, examples, and adversarial corpus with
 `--gc=precise` and `VACA_GC_STRESS=1`.
 
+## Resource lifetime and finalizers
+
+Vaca has no finalizers, destructors, or automatic close hooks. The collector
+tracks only compiler-managed allocations; native resources are not registered
+with it and are not released when their last managed reference becomes
+unreachable or when a collection runs.
+
+The standard library does not expose long-lived file handles.
+`std::fs::read_to_string` and `std::fs::write_string` open and close the file
+inside the call, and report an open, read, write, or close failure through
+`IoError`. Any native resource obtained through C FFI must be released by an
+explicit native call, such as a `close` or `destroy` function, before the
+program exits. If a program exits without releasing such a resource, cleanup is
+left to the operating system during process termination; that is process
+termination behavior, not a language-level finalizer guarantee.
+
+Prefer deterministic explicit cleanup so close failures remain observable and
+resources are not held for the lifetime of a long-running process. See
+[C FFI](c-ffi.md#precise-gc) for the corresponding native-memory rules.
+
 ## Emitting LLVM IR
 
 Write the verified LLVM IR module to a text file without linking an executable:

@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   copies it across a forced collection, and a long-line/long-file fixture
   exercises `read_line`, `read_to_string`, `slice`, and `to_string` under stress
   and Valgrind.
+- Resource and finalizer semantics are now explicit: Vaca has no finalizers,
+  destructors, or automatic close hooks. `std::fs` helpers close their files
+  before returning, and native resources retained through C FFI require explicit
+  cleanup; cleanup at process exit is left to the operating system.
 
 ### Fixed
 

@@ -70,7 +70,7 @@
 ## Semantics and integration
 
 * [ ] Make precise GC the default (or add `--gc=auto`) once correctness and performance targets are met; keep `--gc=off` as an explicit legacy mode and update README/docs/examples.
-* [ ] Define resource/finalizer semantics or state explicitly that none exist. File handles and other native resources currently rely on explicit close or process exit.
+* [x] Define resource/finalizer semantics or state explicitly that none exist. Vaca has no finalizers, destructors, or automatic close hooks; the collector traces only compiler-managed allocations. `std::fs` opens and closes files within each call, and native resources obtained through C FFI must be released by explicit `close`/`destroy` calls. Cleanup at process exit is left to the operating system and is documented as termination behavior, not a language finalizer guarantee.
 * [ ] Extend scanners when safe references or heap-allocated aggregates become legal: references into managed storage, weak references if added, and tests for references inside closures/globals (references are currently prohibited there).
 * [ ] Prepare for concurrency: thread-local root frames and a mutex or stop-the-world protocol for multiple mutators, or enforce and document the single-thread restriction at runtime. `frames`, `objects`, and pin counts are global statics today.
 * [x] Document the object model in `docs/usage.md` and `docs/c-ffi.md`: exactly which types are traced, that native memory and arbitrary pointers are not, how interior pointers and pins interact, and why `--gc=off` retains until exit.

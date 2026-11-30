@@ -116,6 +116,11 @@ variants.
 The line reader uses the same C stdin stream as `read_i64()`, so the two can be
 mixed.
 
+The file helpers do not retain handles after they return; each call opens, uses,
+and closes the file before reporting success or failure. Vaca has no finalizers
+or destructors, so native resources obtained through C FFI must be released by
+explicit calls. See [Resource lifetime and finalizers](usage.md#resource-lifetime-and-finalizers).
+
 ## `std::gc`
 
 `std::gc` exposes the precise collector to Vaca code. These functions are safe
