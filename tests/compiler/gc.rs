@@ -1,10 +1,31 @@
 use super::common::run_compiler_with_args;
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NATIVE_PIN_HELPERS: AtomicUsize = AtomicUsize::new(0);
+
+fn clear_gc_environment(command: &mut Command) {
+    for name in [
+        "VACA_GC_STRESS",
+        "VACA_GC_STATS",
+        "VACA_GC_THRESHOLD",
+        "VACA_GC_GROWTH",
+        "VACA_GC_MAX_HEAP",
+    ] {
+        command.env_remove(name);
+    }
+}
+
+fn run_with_gc_settings(program: &Path, settings: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(program);
+    clear_gc_environment(&mut command);
+    for &(name, value) in settings {
+        command.env(name, value);
+    }
+    command.output().unwrap()
+}
 
 fn build_native_pin_helper() -> (PathBuf, PathBuf) {
     let unique = NATIVE_PIN_HELPERS.fetch_add(1, Ordering::Relaxed);
@@ -44,11 +65,10 @@ fn precise_roots_survive_a_collection_at_every_allocation() {
         let (dir, compile) =
             run_compiler_with_args(source, &name, &["--gc=precise", level, "-o", "program"]);
         assert!(compile.status.success(), "{compile:?}");
-        let run = Command::new(dir.join("program"))
-            .env("VACA_GC_STRESS", "1")
-            .env("VACA_GC_STATS", "1")
-            .output()
-            .unwrap();
+        let run = run_with_gc_settings(
+            &dir.join("program"),
+            &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")],
+        );
         fs::remove_dir_all(dir).unwrap();
         assert!(run.status.success(), "{run:?}");
         assert_eq!(
@@ -77,10 +97,7 @@ fn precise_process_exit_drains_active_frames() {
         &["--gc=precise", "-O3", "-o", "program"],
     );
     assert!(compile.status.success(), "{compile:?}");
-    let run = Command::new(dir.join("program"))
-        .env("VACA_GC_STATS", "1")
-        .output()
-        .unwrap();
+    let run = run_with_gc_settings(&dir.join("program"), &[("VACA_GC_STATS", "1")]);
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(run.status.code(), Some(7));
     assert_eq!(run.stdout, b"exit\n");
@@ -104,11 +121,10 @@ fn precise_native_pin_retains_a_managed_string_across_collections() {
         ],
     );
     assert!(compile.status.success(), "{compile:?}");
-    let run = Command::new(dir.join("program"))
-        .env("VACA_GC_STRESS", "1")
-        .env("VACA_GC_STATS", "1")
-        .output()
-        .unwrap();
+    let run = run_with_gc_settings(
+        &dir.join("program"),
+        &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")],
+    );
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(helper_directory).unwrap();
     assert!(run.status.success(), "{run:?}");
@@ -126,11 +142,10 @@ fn precise_vector_growth_and_nested_captures_survive_stress() {
         let (dir, compile) =
             run_compiler_with_args(source, &name, &["--gc=precise", level, "-o", "program"]);
         assert!(compile.status.success(), "{compile:?}");
-        let run = Command::new(dir.join("program"))
-            .env("VACA_GC_STRESS", "1")
-            .env("VACA_GC_STATS", "1")
-            .output()
-            .unwrap();
+        let run = run_with_gc_settings(
+            &dir.join("program"),
+            &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")],
+        );
         fs::remove_dir_all(dir).unwrap();
         assert!(run.status.success(), "{run:?}");
         assert_eq!(
@@ -147,12 +162,12 @@ fn run_gc_source(source: &str, name: &str, level: &str, stress: bool) -> std::pr
     let (dir, compile) =
         run_compiler_with_args(source, name, &["--gc=precise", level, "-o", "program"]);
     assert!(compile.status.success(), "{compile:?}");
-    let mut command = Command::new(dir.join("program"));
-    command.env_remove("VACA_GC_STRESS");
-    if stress {
-        command.env("VACA_GC_STRESS", "1");
-    }
-    let run = command.output().unwrap();
+    let settings: &[(&str, &str)] = if stress {
+        &[("VACA_GC_STRESS", "1")]
+    } else {
+        &[]
+    };
+    let run = run_with_gc_settings(&dir.join("program"), settings);
     fs::remove_dir_all(dir).unwrap();
     run
 }
@@ -169,6 +184,83 @@ fn precise_gc_stats_and_explicit_collection_are_observable() {
         assert!(run.status.success(), "{run:?}");
         assert!(run.stdout.is_empty(), "{run:?}");
     }
+}
+
+#[test]
+fn precise_gc_settings_validate_and_shape_pacing() {
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/settings.vca"),
+        "precise-gc-settings",
+        &["--gc=precise", "-O3", "-o", "program"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let program = dir.join("program");
+
+    let low = run_with_gc_settings(
+        &program,
+        &[("VACA_GC_THRESHOLD", "1"), ("VACA_GC_GROWTH", "0")],
+    );
+    let high = run_with_gc_settings(
+        &program,
+        &[("VACA_GC_THRESHOLD", "1"), ("VACA_GC_GROWTH", "10000")],
+    );
+    assert!(low.status.success(), "{low:?}");
+    assert!(high.status.success(), "{high:?}");
+    let low_collections: i64 = std::str::from_utf8(&low.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let high_collections: i64 = std::str::from_utf8(&high.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        low_collections > high_collections,
+        "growth=0 collected {low_collections} times, growth=10000 collected {high_collections} times"
+    );
+
+    let capped = run_with_gc_settings(&program, &[("VACA_GC_MAX_HEAP", "1048576")]);
+    assert!(capped.status.success(), "{capped:?}");
+
+    let limited = run_with_gc_settings(&program, &[("VACA_GC_MAX_HEAP", "1024")]);
+    assert!(!limited.status.success(), "{limited:?}");
+    let stderr = String::from_utf8_lossy(&limited.stderr);
+    assert!(stderr.contains("managed heap limit exceeded"), "{stderr}");
+    assert!(stderr.contains("VACA_GC_MAX_HEAP=1024"), "{stderr}");
+
+    for (name, value) in [
+        ("VACA_GC_THRESHOLD", ""),
+        ("VACA_GC_THRESHOLD", "0"),
+        ("VACA_GC_THRESHOLD", "-1"),
+        ("VACA_GC_THRESHOLD", "12x"),
+        (
+            "VACA_GC_THRESHOLD",
+            "9999999999999999999999999999999999999999",
+        ),
+        ("VACA_GC_GROWTH", ""),
+        ("VACA_GC_GROWTH", "-1"),
+        ("VACA_GC_GROWTH", "2.5"),
+        ("VACA_GC_GROWTH", "9999999999999999999999999999999999999999"),
+        ("VACA_GC_MAX_HEAP", ""),
+        ("VACA_GC_MAX_HEAP", "0"),
+        ("VACA_GC_MAX_HEAP", "1k"),
+        (
+            "VACA_GC_MAX_HEAP",
+            "9999999999999999999999999999999999999999",
+        ),
+    ] {
+        let run = run_with_gc_settings(&program, &[(name, value)]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{name}={value:?}: {run:?}");
+        assert!(
+            stderr.contains("invalid") && stderr.contains(name),
+            "{name}={value:?}: {stderr}"
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -203,10 +295,7 @@ fn precise_gc_api_degrades_safely_without_precise_gc() {
         &["--gc=off", "-O3", "-o", "program"],
     );
     assert!(compile.status.success(), "{compile:?}");
-    let run = Command::new(dir.join("program"))
-        .env_remove("VACA_GC_STRESS")
-        .output()
-        .unwrap();
+    let run = run_with_gc_settings(&dir.join("program"), &[]);
     fs::remove_dir_all(dir).unwrap();
     assert!(run.status.success(), "{run:?}");
 }
@@ -228,12 +317,12 @@ fn precise_native_pin_sees_allocations_after_the_index_is_built() {
     );
     assert!(compile.status.success(), "{compile:?}");
     for stress in [false, true] {
-        let mut command = Command::new(dir.join("program"));
-        command.env_remove("VACA_GC_STRESS");
-        if stress {
-            command.env("VACA_GC_STRESS", "1");
-        }
-        let run = command.output().unwrap();
+        let settings: &[(&str, &str)] = if stress {
+            &[("VACA_GC_STRESS", "1")]
+        } else {
+            &[]
+        };
+        let run = run_with_gc_settings(&dir.join("program"), settings);
         assert!(run.status.success(), "stress={stress}: {run:?}");
     }
     fs::remove_dir_all(&dir).unwrap();
