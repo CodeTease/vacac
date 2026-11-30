@@ -64,10 +64,11 @@ mark/sweep heap: allocations keep fixed addresses, and only allocation and
 vector growth trigger collection. Small objects are rounded to aligned size
 classes, carved from slabs, and recycled through per-class free lists; the mark
 worklist is a reusable metadata buffer rather than an intrusive object field.
-Opt-in `VACA_GC_GENERATIONAL=1` adds a logical nursery (`young_objects`) with
-in-place promotion and slot-level remembered edges. Opt-in
-`VACA_GC_INCREMENTAL=1` splits major mark/sweep work into bounded allocation
-safepoints, resuming large vector-buffer scans at element boundaries. Write
+`VACA_GC_GENERATIONAL=1` (the default) adds a logical nursery
+(`young_objects`) with in-place promotion and slot-level remembered edges.
+`VACA_GC_INCREMENTAL=1` (the default) splits major mark/sweep work into bounded
+allocation safepoints, resuming large vector-buffer scans at element
+boundaries. Setting either variable to `0` selects the legacy path. Write
 barriers are emitted from `src/codegen/places.rs` and closure initialization;
 vector push/growth barriers live in the runtime. `src/codegen/gc.rs` generates
 the typed scanners and root metadata that the C runtime walks, and

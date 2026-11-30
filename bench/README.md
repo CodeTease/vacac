@@ -16,8 +16,9 @@ python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench
 ```
 
 The default matrix measures every case at `-O0` and `-O3` with
-`--gc=precise`. Use `--opt` or `--case` to narrow it, and `--quick` for a
-single warmup plus three measured runs:
+`--gc=precise --collector legacy`, which explicitly selects the full-major
+fallback. Use `--opt` or `--case` to narrow it, and `--quick` for a single
+warmup plus three measured runs:
 
 ```sh
 python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --quick --opt O0 --opt O3

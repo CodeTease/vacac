@@ -245,13 +245,21 @@ def validate_bookkeeping(optimization, case, stats, trace):
         )
 
 
+def collector_flags(collector):
+    if collector == "legacy":
+        return {"VACA_GC_GENERATIONAL": "0", "VACA_GC_INCREMENTAL": "0"}
+    return {
+        "VACA_GC_GENERATIONAL": "1",
+        "VACA_GC_INCREMENTAL": "1" if collector == "incremental" else "0",
+    }
+
+
 def collector_settings(collector):
-    settings = {"VACA_GC_STATS": "1", "VACA_GC_TRACE": "1"}
-    if collector != "legacy":
-        settings["VACA_GC_GENERATIONAL"] = "1"
-    if collector == "incremental":
-        settings["VACA_GC_INCREMENTAL"] = "1"
-    return settings
+    return {
+        **collector_flags(collector),
+        "VACA_GC_STATS": "1",
+        "VACA_GC_TRACE": "1",
+    }
 
 
 def measure_case(compiler, output, optimization, case, warmup, runs, collector="legacy"):
@@ -270,10 +278,22 @@ def measure_case(compiler, output, optimization, case, warmup, runs, collector="
     trace = parse_trace(traced["stderr"])
     validate_bookkeeping(optimization, case, stats, trace)
 
+    timed_settings = collector_flags(collector)
     for _ in range(warmup):
-        run_checked([executable], stdin_data=stdin_data, expected=expected)
+        run_checked(
+            [executable],
+            stdin_data=stdin_data,
+            expected=expected,
+            settings=timed_settings,
+        )
     samples = [
-        run_checked([executable], stdin_data=stdin_data, expected=expected, collect_rss=True)
+        run_checked(
+            [executable],
+            stdin_data=stdin_data,
+            expected=expected,
+            settings=timed_settings,
+            collect_rss=True,
+        )
         for _ in range(runs)
     ]
     wall_ms = [sample["seconds"] * 1000.0 for sample in samples]

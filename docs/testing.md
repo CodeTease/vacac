@@ -44,8 +44,8 @@ The precise tracing collector is covered by its dedicated integration tests, and
 | `VACA_GC_STRESS=1` | Compiled programs | Collect a complete major before every allocation and growth. CI sets it for the whole test process, so spawned programs inherit it. |
 | `VACA_GC_STRESS_MINOR=1` | Compiled programs | Run a minor before every allocation while the nursery is enabled. |
 | `VACA_GC_STRESS_SLICE=1` | Compiled programs | Run one bounded incremental slice before every allocation while a major is active. |
-| `VACA_GC_GENERATIONAL=1` | Compiled programs | Enable the nursery for a generational stress run. |
-| `VACA_GC_INCREMENTAL=1` | Compiled programs | Enable sliced major cycles, usually with a small `VACA_GC_NURSERY`, `VACA_GC_THRESHOLD`, and `VACA_GC_SLICE_OBJECTS`. |
+| `VACA_GC_GENERATIONAL=0/1` | Compiled programs | Select the nursery (default on) or the legacy single-generation allocation path. |
+| `VACA_GC_INCREMENTAL=0/1` | Compiled programs | Select sliced major cycles (default on) or stop-the-world majors. Use a small `VACA_GC_NURSERY`, `VACA_GC_THRESHOLD`, and `VACA_GC_SLICE_OBJECTS` for stress runs. |
 | `VACA_GC_VERIFY=1` | Compiled programs | Verify that no old object points at an unmarked young object before a minor sweep. |
 
 The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. It also runs the vector-growth and long-input runtime-helper fixtures under Valgrind with `VACA_GC_STRESS=1`, and repeats the GC integration fixtures with the generational and incremental stress modes. The helper fixture reads a 20,000-byte line and a 50,000-byte file so that `read_line`, `read_to_string`, `slice`, and `to_string` all grow managed buffers, then verifies that the grown buffers are reclaimed under both full-major and tiny-slice incremental cycles. The equivalent local commands are:

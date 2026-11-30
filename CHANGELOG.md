@@ -29,15 +29,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pause-time counters to stderr at exit, and `VACA_GC_TRACE` writes one line per
   collection with its reason, live before/after sizes, reclaimed objects, next
   budget, effective growth percentage, and pause time.
-- An opt-in generational nursery (`VACA_GC_GENERATIONAL=1`) keeps short-lived
-  strings, vectors, and aggregates young; minors trace the nursery plus
-  remembered old-to-young slots, then promote survivors in place. A slot-level
-  write barrier covers heap assignments, closure capture initialization, and
-  vector push/growth while preserving pins, raw pointers, and the non-moving
-  heap contract. `VACA_GC_NURSERY` and `VACA_GC_LARGE` tune the nursery and the
-  scan-expensive large-object threshold.
-- An opt-in incremental major cycle (`VACA_GC_INCREMENTAL=1`) splits marking
-  and sweeping across bounded allocation safepoints. Vector buffers resume at
+- A default-on generational nursery (`VACA_GC_GENERATIONAL=1`, fallback `0`)
+  keeps short-lived strings, vectors, and aggregates young; minors trace the
+  nursery plus remembered old-to-young slots, then promote survivors in place.
+  A slot-level write barrier covers heap assignments, closure capture
+  initialization, and vector push/growth while preserving pins, raw pointers,
+  and the non-moving heap contract. `VACA_GC_NURSERY` and `VACA_GC_LARGE` tune
+  the nursery and the scan-expensive large-object threshold.
+- A default-on incremental major cycle (`VACA_GC_INCREMENTAL=1`, fallback `0`)
+  splits marking and sweeping across bounded allocation safepoints. Vector buffers resume at
   element boundaries, and `VACA_GC_SLICE_OBJECTS`/`VACA_GC_SLICE_US` bound each
   slice. `VACA_GC_STRESS_MINOR`, `VACA_GC_STRESS_SLICE`, and `VACA_GC_VERIFY`
   exercise minor, slice, and barrier verification paths, and

@@ -59,7 +59,7 @@ Opt into the non-moving mark/sweep garbage collector with `--gc=precise` (the de
 target/release/vacac examples/factorial.vca --gc=precise -O3 -o factorial
 ```
 
-Opt-in `VACA_GC_GENERATIONAL=1` and `VACA_GC_INCREMENTAL=1` settings add a non-moving nursery and sliced major cycles while preserving pins and raw-pointer addresses. See [Precise garbage collection](docs/usage.md#precise-garbage-collection) for thresholds, generation and slice controls, stress testing, `std::gc` statistics, and native pinning.
+The precise collector uses a non-moving generational nursery and sliced major cycles by default while preserving pins and raw-pointer addresses; `VACA_GC_GENERATIONAL=0` and `VACA_GC_INCREMENTAL=0` select the legacy full-major fallback. See [Precise garbage collection](docs/usage.md#precise-garbage-collection) for thresholds, generation and slice controls, stress testing, `std::gc` statistics, and native pinning.
 
 ## Documentation
 

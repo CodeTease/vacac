@@ -61,13 +61,13 @@ Use `--gc=precise` to enable the opt-in non-moving mark/sweep collector.
 The default, `--gc=off`, keeps the legacy allocation behavior. The mode works
 with executable builds, `--run`, `--check`, and `--emit-llvm`.
 
-The precise collector also contains an opt-in generational nursery and an
-incremental major cycle. Set `VACA_GC_GENERATIONAL=1` to allocate small,
-cheap-to-scan objects young and promote survivors in place on a minor
-collection. Set `VACA_GC_INCREMENTAL=1` to split major marking and sweeping
-across bounded allocation safepoints. Both settings default to `0` while the
-feature is being validated; the same non-moving heap, pin, raw-pointer, and C
-FFI contracts apply in every combination.
+The precise collector also contains a generational nursery and an incremental
+major cycle. It allocates small, cheap-to-scan objects young and promotes
+survivors in place on a minor collection. Major marking and sweeping are split
+across bounded allocation safepoints. Both are enabled by default for
+`--gc=precise`; set `VACA_GC_GENERATIONAL=0` and/or `VACA_GC_INCREMENTAL=0` to
+use the legacy full-major path as a fallback. The same non-moving heap, pin,
+raw-pointer, and C FFI contracts apply in every combination.
 
 ```sh
 target/release/vacac app.vca --gc=precise -O3 -o app
@@ -130,10 +130,10 @@ The program reads these settings at startup:
 | `VACA_GC_ADAPTIVE` | `0` or `1`, default `1`. When enabled, the effective growth percentage is multiplied by a factor that rises after collections reclaim at least a third of the heap and decays toward the configured value when they reclaim at most an eighth, up to four times the base percentage. This avoids collecting once per live-heap byte on churn-heavy workloads. Stress and hard-limit collections do not change the factor. Set `0` for fixed growth. |
 | `VACA_GC_SOFT_HEAP` | Positive decimal early collection trigger in managed bytes. Defaults to off. When the next allocation would cross it, the collector runs with reason `soft`; the limit re-arms after a collection only if the surviving heap is below it. The hard limit still wins, and a soft limit larger than the hard cap is clamped to the cap. |
 | `VACA_GC_MAX_HEAP` | Positive decimal hard cap on live managed bytes, including object headers, size-class rounding, and vector buffers. Defaults to unlimited. An allocation that still cannot fit after a collection terminates the process with a diagnostic. Free slots retained by size-class slabs and other allocator slack are not live bytes. |
-| `VACA_GC_GENERATIONAL` | `0` or `1`, default `0`. Enables the non-moving nursery. Normal objects allocate young; scan-expensive objects at or above `VACA_GC_LARGE` allocate directly old. A minor traces the nursery and recorded old-to-young slots, then promotes every survivor in place. |
+| `VACA_GC_GENERATIONAL` | `0` or `1`, default `1`. Enables the non-moving nursery. Normal objects allocate young; scan-expensive objects at or above `VACA_GC_LARGE` allocate directly old. A minor traces the nursery and recorded old-to-young slots, then promotes every survivor in place. Set `0` for the legacy single-generation allocation path. |
 | `VACA_GC_NURSERY` | Positive decimal nursery byte budget. Defaults to 1,048,576. A value of `1` collects a minor before every young allocation. |
 | `VACA_GC_LARGE` | Positive decimal threshold for allocating scan-expensive objects directly into the old generation. Defaults to 32,768. Raw byte buffers with no scanner may stay young because scanning them is constant time. |
-| `VACA_GC_INCREMENTAL` | `0` or `1`, default `0`. Splits automatic major collections into bounded mark and sweep slices. Explicit `std::gc::collect()` still completes synchronously, and `VACA_GC_STRESS` still performs a complete major before each allocation. |
+| `VACA_GC_INCREMENTAL` | `0` or `1`, default `1`. Splits automatic major collections into bounded mark and sweep slices. Explicit `std::gc::collect()` still completes synchronously, and `VACA_GC_STRESS` still performs a complete major before each allocation. Set `0` to keep automatic majors stop-the-world. |
 | `VACA_GC_SLICE_OBJECTS` | Positive decimal object/work budget for one incremental mark or sweep slice. Defaults to 256. Vector buffers resume at an element boundary, so a large buffer does not force one huge slice. |
 | `VACA_GC_SLICE_US` | Positive decimal wall-clock soft deadline in microseconds for one incremental slice. Defaults to 250. The object budget remains the deterministic primary limit. |
 | `VACA_GC_STATS` | When present, write collection, allocation, generation, and pause-time counters to stderr at exit. |
