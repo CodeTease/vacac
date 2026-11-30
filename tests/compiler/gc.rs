@@ -15,6 +15,8 @@ fn clear_gc_environment(command: &mut Command) {
         "VACA_GC_THRESHOLD",
         "VACA_GC_GROWTH",
         "VACA_GC_MAX_HEAP",
+        "VACA_GC_ADAPTIVE",
+        "VACA_GC_SOFT_HEAP",
     ] {
         command.env_remove(name);
     }
@@ -525,6 +527,14 @@ fn precise_gc_settings_validate_and_shape_pacing() {
             "VACA_GC_MAX_HEAP",
             "9999999999999999999999999999999999999999",
         ),
+        ("VACA_GC_ADAPTIVE", ""),
+        ("VACA_GC_ADAPTIVE", "2"),
+        ("VACA_GC_ADAPTIVE", "-1"),
+        ("VACA_GC_ADAPTIVE", "yes"),
+        ("VACA_GC_SOFT_HEAP", ""),
+        ("VACA_GC_SOFT_HEAP", "0"),
+        ("VACA_GC_SOFT_HEAP", "-1"),
+        ("VACA_GC_SOFT_HEAP", "1m"),
     ] {
         let run = run_with_gc_settings(&program, &[(name, value)]);
         let stderr = String::from_utf8_lossy(&run.stderr);
@@ -536,6 +546,91 @@ fn precise_gc_settings_validate_and_shape_pacing() {
     }
 
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn pacing_counts(output: &Output) -> (i64, i64) {
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let first = lines.next().unwrap().parse().unwrap();
+    let second = lines.next().unwrap().parse().unwrap();
+    assert!(lines.next().is_none(), "unexpected pacing output: {text}");
+    (first, second)
+}
+
+#[test]
+fn precise_gc_adaptive_pacing_reduces_churn_collections() {
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-gc-pacing-{level}");
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/pacing.vca"),
+            &name,
+            &["--gc=precise", level, "-o", "program"],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        let program = dir.join("program");
+        let fixed = run_with_gc_settings(
+            &program,
+            &[
+                ("VACA_GC_THRESHOLD", "1"),
+                ("VACA_GC_GROWTH", "100"),
+                ("VACA_GC_ADAPTIVE", "0"),
+            ],
+        );
+        let adaptive = run_with_gc_settings(
+            &program,
+            &[
+                ("VACA_GC_THRESHOLD", "1"),
+                ("VACA_GC_GROWTH", "100"),
+                ("VACA_GC_ADAPTIVE", "1"),
+            ],
+        );
+        fs::remove_dir_all(dir).unwrap();
+        assert!(fixed.status.success(), "{level}: {fixed:?}");
+        assert!(adaptive.status.success(), "{level}: {adaptive:?}");
+        let fixed_counts = pacing_counts(&fixed);
+        let adaptive_counts = pacing_counts(&adaptive);
+        assert!(
+            fixed_counts.0 > 0 && fixed_counts.1 > 0,
+            "{level}: fixture did not collect: {fixed_counts:?}"
+        );
+        assert!(
+            adaptive_counts.0 < fixed_counts.0,
+            "{level}: adaptive pacing should reduce first-churn collections: fixed={fixed_counts:?} adaptive={adaptive_counts:?}"
+        );
+        assert!(
+            adaptive_counts.1 < fixed_counts.1,
+            "{level}: adaptive pacing should reduce second-churn collections: fixed={fixed_counts:?} adaptive={adaptive_counts:?}"
+        );
+    }
+}
+
+#[test]
+fn precise_gc_soft_limit_triggers_early_collections() {
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/settings.vca"),
+        "precise-gc-soft-limit",
+        &["--gc=precise", "-O3", "-o", "program"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let run = run_with_gc_settings(
+        &dir.join("program"),
+        &[("VACA_GC_SOFT_HEAP", "4096"), ("VACA_GC_TRACE", "1")],
+    );
+    fs::remove_dir_all(dir).unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let lines = trace_lines(&stderr);
+    assert!(
+        lines.iter().any(|line| line.contains(" reason=soft ")),
+        "{stderr}"
+    );
+    for line in &lines {
+        assert_trace_fields(line);
+        assert!(
+            line.contains(" budget_bytes=") && line.contains(" growth_percent="),
+            "missing pacing fields: {line}"
+        );
+    }
 }
 
 #[test]
