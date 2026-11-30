@@ -79,9 +79,10 @@ Compare a later run on the same machine and compiler:
 python3 bench/run.py target/release/vacac /tmp/gc-current-run --baseline /tmp/gc-baseline.json
 ```
 
-Wall time, peak RSS, allocation throughput, and pause metrics may grow or shrink
-by `--tolerance` (25% by default). Managed peak/live heap may move by half that,
-and allocation, collection, and live-object counts must match exactly. A
+Wall time, peak RSS, allocation throughput, total pause, and p95/p99 pause may
+grow or shrink by `--tolerance` (25% by default); the single-run maximum pause
+is still reported but is not a gate. Managed peak/live heap may move by half
+that, and allocation, collection, and live-object counts must match exactly. A
 regression prints the old and new values and exits with status 1. Baselines
 depend on the compiler revision, CPU, kernel, allocator, and build flags, so
 generate one per measurement environment rather than checking a shared absolute

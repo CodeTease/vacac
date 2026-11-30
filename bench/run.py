@@ -46,7 +46,7 @@ COMPARISONS = [
     ("allocations_per_second", "allocation throughput", -1, "noise"),
     ("pause_total_ms", "total pause", 1, "noise"),
     ("pause_p95_ms", "p95 pause", 1, "noise"),
-    ("pause_max_ms", "max pause", 1, "noise"),
+    ("pause_p99_ms", "p99 pause", 1, "noise"),
     ("managed_peak_bytes", "managed peak heap", 1, "heap"),
     ("max_live_after_bytes", "max live heap", 1, "heap"),
     ("allocations", "allocation count", 0, "exact"),
@@ -298,7 +298,7 @@ def flat_metrics(row):
         "collections": row["collections"],
         "pause_total_ms": row["pause_ms"]["total"],
         "pause_p95_ms": row["pause_ms"]["p95"],
-        "pause_max_ms": row["pause_ms"]["max"],
+        "pause_p99_ms": row["pause_ms"]["p99"],
     }
 
 
