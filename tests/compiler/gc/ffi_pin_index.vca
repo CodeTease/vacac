@@ -3,13 +3,13 @@ extern "C" fn native_held() -> str;
 extern "C" fn native_unpin() -> unit;
 
 fn main() -> i64 {
-    // The first interior pin builds the lazy sorted address index without
+    // The first interior pin builds the lazy interior-address index without
     // matching the base-address hash.
     const first = "first:" + "value";
     native_pin_at(first, 1);
     native_unpin();
 
-    // This allocation must invalidate that index. Otherwise the second
+    // This allocation must insert into that index. Otherwise the second
     // interior pin silently misses the newer allocation.
     let second = "second:" + "value";
     native_pin_at(second, 1);

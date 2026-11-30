@@ -49,7 +49,7 @@ typedef struct {
 } Vector;
 
 /* Base-address hash table: most string and raw-pointer marks point at the
- * start of an allocation, so exact lookups avoid the sorted interior index. */
+ * start of an allocation, so exact lookups avoid the interior-address index. */
 #define BASE_TOMBSTONE ((Object *)(uintptr_t)1)
 
 static Frame *frames;
