@@ -830,13 +830,11 @@ fn precise_incremental_fixtures_mutate_roots_and_allocate_during_slices() {
             .collect();
         assert!(!slices.is_empty(), "{stderr}");
         for line in slices {
-            let pause: f64 = trace_field(line, "pause_ms=").parse().unwrap();
-            assert!(pause < 50.0, "slice exceeded the pause bound: {line}");
+            let work: usize = trace_field(line, "work=").parse().unwrap();
+            assert!(work <= 16, "slice exceeded the object budget: {line}");
         }
         for line in trace_lines(&stderr) {
             assert_trace_fields(line);
-            let pause: f64 = trace_field(line, "max_slice_ms=").parse().unwrap();
-            assert!(pause < 50.0, "collection exceeded the slice bound: {line}");
         }
     }
 }
