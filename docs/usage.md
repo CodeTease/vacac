@@ -118,16 +118,19 @@ The program reads these settings at startup:
 | Environment variable | Effect |
 | --- | --- |
 | `VACA_GC_THRESHOLD` | Positive decimal minimum allocation headroom in bytes. Defaults to 262,144. After each collection the next budget is at least this large, unless the hard heap limit is smaller. |
-| `VACA_GC_GROWTH` | Non-negative decimal percentage of the surviving managed heap added as allocation headroom. Defaults to 100, preserving the historical behavior where the heap may approach twice its live size. `0` removes growth-derived headroom; `VACA_GC_THRESHOLD` still provides a floor. |
+| `VACA_GC_GROWTH` | Non-negative decimal base percentage of the surviving managed heap added as allocation headroom. Defaults to 100. `0` removes growth-derived headroom; `VACA_GC_THRESHOLD` still provides a floor. |
+| `VACA_GC_ADAPTIVE` | `0` or `1`, default `1`. When enabled, the effective growth percentage is multiplied by a factor that rises after collections reclaim at least a third of the heap and decays toward the configured value when they reclaim at most an eighth, up to four times the base percentage. This avoids collecting once per live-heap byte on churn-heavy workloads. Stress and hard-limit collections do not change the factor. Set `0` for fixed growth. |
+| `VACA_GC_SOFT_HEAP` | Positive decimal early collection trigger in managed bytes. Defaults to off. When the next allocation would cross it, the collector runs with reason `soft`; the limit re-arms after a collection only if the surviving heap is below it. The hard limit still wins, and a soft limit larger than the hard cap is clamped to the cap. |
 | `VACA_GC_MAX_HEAP` | Positive decimal hard cap on live managed bytes, including object headers, size-class rounding, and vector buffers. Defaults to unlimited. An allocation that still cannot fit after a collection terminates the process with a diagnostic. Free slots retained by size-class slabs and other allocator slack are not live bytes. |
 | `VACA_GC_STATS` | When present, write collection, allocation, and pause-time counters to stderr at exit. |
-| `VACA_GC_TRACE` | When present, write one line per collection to stderr with its reason, live bytes and objects before and after, reclaimed objects, and pause time. This is independent of the one-line `VACA_GC_STATS` exit summary. |
+| `VACA_GC_TRACE` | When present, write one line per collection to stderr with its reason, live bytes and objects before and after, reclaimed objects, next budget, effective growth percentage, and pause time. This is independent of the one-line `VACA_GC_STATS` exit summary. |
 | `VACA_GC_STRESS` | When present, collect before every allocation and growth. Useful for exercising roots in small programs. |
 
 The numeric settings are parsed strictly at startup. Empty values, signs,
 non-decimal characters, overflow, and zero where a positive byte count is
 required are rejected with a diagnostic rather than ignored. The hard limit
-wins when it is smaller than the threshold or growth-derived budget.
+wins when it is smaller than the threshold, soft limit, or growth-derived
+budget.
 
 Allocator and metadata failures identify the failing operation with `site`,
 the allocation size with `requested_bytes`, and the heap state at failure with
@@ -143,14 +146,15 @@ wall-clock durations, not CPU time or mutator time.
 With `VACA_GC_TRACE=1`, each collection writes a line such as:
 
 ```
-vaca_gc collection=3 reason=budget live_bytes_before=52464 live_bytes_after=1280 objects_before=64 objects_after=2 reclaimed=62 pause_ms=0.041
+vaca_gc collection=3 reason=budget live_bytes_before=52464 live_bytes_after=1280 objects_before=64 objects_after=2 reclaimed=62 budget_bytes=5120 growth_percent=400 pause_ms=0.041
 ```
 
 The reason is `stress` when `VACA_GC_STRESS` forced the collection, `limit`
-when the next allocation would exceed `VACA_GC_MAX_HEAP`, `budget` when normal
-allocation headroom ran out, and `explicit` for `std::gc::collect` or a native
-`vaca_gc_collect` call. Only the final `VACA_GC_STATS` summary is written at
-exit; enabling tracing alone leaves the process quiet after the last collection.
+when the next allocation would exceed `VACA_GC_MAX_HEAP`, `soft` when it would
+cross `VACA_GC_SOFT_HEAP`, `budget` when normal allocation headroom ran out,
+and `explicit` for `std::gc::collect` or a native `vaca_gc_collect` call. Only
+the final `VACA_GC_STATS` summary is written at exit; enabling tracing alone
+leaves the process quiet after the last collection.
 
 The shipped [`runtime/vaca_gc.h`](../runtime/vaca_gc.h) header declares the
 native `vaca_gc_pin`, `vaca_gc_unpin`, `vaca_gc_collect`, and `vaca_gc_stat`
