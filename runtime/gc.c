@@ -60,6 +60,26 @@ typedef struct {
     Scanner scan_element;
 } Vector;
 
+/* Small managed objects are rounded up to a size class, carved from aligned
+ * slabs, and recycled through per-class free lists. Larger objects continue to
+ * use malloc/free directly. Class sizes are multiples of the maximum object
+ * alignment so every payload stays correctly aligned. */
+static const size_t size_classes[] = {
+    64,  80,  96,  112, 128, 160, 192, 224, 256, 320, 384, 448, 512,
+    640, 768, 896, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096,
+};
+#define SIZE_CLASS_COUNT (sizeof(size_classes) / sizeof(size_classes[0]))
+#define SIZE_CLASS_NONE SIZE_MAX
+#define SLAB_BYTES (32 * 1024)
+
+typedef struct Slab {
+    struct Slab *next;
+    size_t class_index;
+} Slab;
+
+_Static_assert(sizeof(Slab) % _Alignof(max_align_t) == 0,
+               "GC slab header must preserve object alignment");
+
 /* Base-address hash table: most string and raw-pointer marks point at the
  * start of an allocation, so exact lookups avoid the interior-address index. */
 #define BASE_TOMBSTONE ((Object *)(uintptr_t)1)
@@ -70,6 +90,8 @@ static Scanner scan_globals;
 static Object *objects;
 static Object **base_index;
 static size_t base_capacity, base_count, base_tombstones;
+static Slab *slabs;
+static Object *free_lists[SIZE_CLASS_COUNT];
 
 /* The mark worklist is a reusable metadata buffer rather than an intrusive
  * object field, which keeps the per-object header small. No managed allocation
@@ -188,6 +210,52 @@ static _Noreturn void heap_limit_exceeded(size_t requested) {
                     " live_bytes=%zu objects=%zu\n",
             maximum_heap, requested, live_bytes, object_count);
     vaca_gc_exit(1);
+}
+
+/* Round a total object footprint (header plus payload) up to a size class. */
+static size_t size_class_index(size_t bytes) {
+    size_t low = 0, high = SIZE_CLASS_COUNT;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (bytes <= size_classes[middle]) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    return low < SIZE_CLASS_COUNT ? low : SIZE_CLASS_NONE;
+}
+
+static Object *allocate_small(size_t class_index) {
+    Object *object = free_lists[class_index];
+    if (object) {
+        free_lists[class_index] = object->next;
+        return object;
+    }
+    size_t block = size_classes[class_index];
+    size_t count = SLAB_BYTES / block;
+    if (count < 1) {
+        count = 1;
+    }
+    if (count > (SIZE_MAX - sizeof(Slab)) / block) {
+        gc_fatal("allocate", "managed slab size overflow");
+    }
+    size_t bytes = sizeof(Slab) + count * block;
+    Slab *slab = malloc(bytes);
+    if (!slab) {
+        gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
+    }
+    slab->next = slabs;
+    slab->class_index = class_index;
+    slabs = slab;
+    unsigned char *blocks = (unsigned char *)(slab + 1);
+    for (size_t i = 0; i < count; ++i) {
+        Object *item = (Object *)(blocks + i * block);
+        item->next = i + 1 < count ? (Object *)(blocks + (i + 1) * block) : NULL;
+    }
+    object = (Object *)blocks;
+    free_lists[class_index] = object->next;
+    return object;
 }
 
 static size_t base_hash(uintptr_t address) {
@@ -448,14 +516,23 @@ void vaca_gc_root_unregister(vaca_gc_root *root) {
 }
 
 static void destroy(Object *object) {
-    live_bytes -= offsetof(Object, data) + object->size;
+    size_t bytes = offsetof(Object, data) + object->size;
+    size_t class_index = size_class_index(bytes);
+    size_t footprint = class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
+    live_bytes -= footprint;
     --object_count;
     ++reclaimed;
     base_remove(object);
     if (address_ready) {
         address_root = address_erase(address_root, object);
     }
-    free(object);
+    object->pins_and_flags = 0;
+    if (class_index == SIZE_CLASS_NONE) {
+        free(object);
+    } else {
+        object->next = free_lists[class_index];
+        free_lists[class_index] = object;
+    }
 }
 
 void vaca_gc_finish(void) {
@@ -468,6 +545,14 @@ void vaca_gc_finish(void) {
         Object *object = objects;
         objects = object->next;
         destroy(object);
+    }
+    while (slabs) {
+        Slab *slab = slabs;
+        slabs = slab->next;
+        free(slab);
+    }
+    for (size_t i = 0; i < SIZE_CLASS_COUNT; ++i) {
+        free_lists[i] = NULL;
     }
     while (native_roots) {
         vaca_gc_root *root = native_roots;
@@ -798,8 +883,10 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         gc_alloc_fatal("allocate", "managed allocation size overflow", size);
     }
     size_t bytes = offsetof(Object, data) + (size_t)size;
-    int over_limit = exceeds_heap_limit(bytes);
-    if (stress || debt >= budget || bytes >= budget - debt || over_limit) {
+    size_t class_index = size_class_index(bytes);
+    size_t footprint = class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
+    int over_limit = exceeds_heap_limit(footprint);
+    if (stress || debt >= budget || footprint >= budget - debt || over_limit) {
         CollectionReason reason = GC_REASON_BUDGET;
         if (stress) {
             reason = GC_REASON_STRESS;
@@ -809,14 +896,14 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         collect(reason, protected);
         budget = heap_budget(live_bytes);
         debt = 0;
-        if (exceeds_heap_limit(bytes)) {
-            heap_limit_exceeded(bytes);
+        if (exceeds_heap_limit(footprint)) {
+            heap_limit_exceeded(footprint);
         }
     }
-    if (bytes > SIZE_MAX - live_bytes || bytes > SIZE_MAX - debt) {
-        gc_alloc_fatal("allocate", "managed heap accounting overflow", bytes);
+    if (footprint > SIZE_MAX - live_bytes || footprint > SIZE_MAX - debt) {
+        gc_alloc_fatal("allocate", "managed heap accounting overflow", footprint);
     }
-    Object *object = malloc(bytes);
+    Object *object = class_index == SIZE_CLASS_NONE ? malloc(bytes) : allocate_small(class_index);
     if (!object) {
         gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
     }
@@ -824,8 +911,8 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
     objects = object;
     ++allocations;
     ++object_count;
-    debt += bytes;
-    live_bytes += bytes;
+    debt += footprint;
+    live_bytes += footprint;
     if (live_bytes > peak_bytes) {
         peak_bytes = live_bytes;
     }
