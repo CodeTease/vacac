@@ -147,7 +147,9 @@ resources, must not free or directly resize Vaca-managed storage, and must finis
 using pinned addresses before Vaca exits. Unwinding across Vaca frames (e.g. with
 `longjmp`) and reentry from another thread are unsupported.
 
-The `vaca_gc_stat` field constants are declared in `vaca_gc.h`:
+`VACA_GC_STAT_LIVE_BYTES` reports live object footprints after size-class
+rounding, including object headers; it does not include free slots retained by
+the allocator's slabs. The field constants are declared in `vaca_gc.h`:
 `VACA_GC_STAT_LIVE_BYTES`, `VACA_GC_STAT_OBJECT_COUNT`,
 `VACA_GC_STAT_ALLOCATIONS`, `VACA_GC_STAT_GROWTHS`,
 `VACA_GC_STAT_COLLECTIONS`, `VACA_GC_STAT_RECLAIMED`,

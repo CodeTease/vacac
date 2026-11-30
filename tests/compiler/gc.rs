@@ -84,31 +84,30 @@ fn build_native_pin_helper() -> (PathBuf, PathBuf) {
     build_native_helper("pin", include_str!("gc/ffi_pin_helper.c"))
 }
 
-fn build_gc_failure_probe() -> (PathBuf, PathBuf) {
+fn build_runtime_probe(
+    label: &str,
+    source_text: &str,
+    runtime_defines: &[&str],
+) -> (PathBuf, PathBuf) {
     let unique = NATIVE_GC_HELPERS.fetch_add(1, Ordering::Relaxed);
     let directory = std::env::temp_dir().join(format!(
-        "vacac-gc-failure-probe-{}-{unique}",
+        "vacac-gc-{label}-probe-{}-{unique}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
     let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
-    let probe_source = directory.join("failure_probe.c");
-    fs::write(&probe_source, include_str!("gc/failure_probe.c")).unwrap();
+    let probe_source = directory.join("probe.c");
+    fs::write(&probe_source, source_text).unwrap();
     let runtime_object = directory.join("gc.o");
-    let probe_object = directory.join("failure_probe.o");
-    let probe = directory.join("failure_probe");
+    let probe_object = directory.join("probe.o");
+    let probe = directory.join("probe");
 
     let compile_runtime = Command::new("cc")
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
         .arg("-I")
         .arg(&runtime)
-        .args([
-            "-Dmalloc=test_malloc",
-            "-Dcalloc=test_calloc",
-            "-Drealloc=test_realloc",
-            "-Dfree=test_free",
-        ])
+        .args(runtime_defines)
         .arg("-c")
         .arg(runtime.join("gc.c"))
         .arg("-o")
@@ -133,7 +132,7 @@ fn build_gc_failure_probe() -> (PathBuf, PathBuf) {
         .unwrap();
     assert!(
         compile_probe.status.success(),
-        "failed to build GC failure probe:\n{}",
+        "failed to build GC probe:\n{}",
         String::from_utf8_lossy(&compile_probe.stderr)
     );
 
@@ -146,10 +145,23 @@ fn build_gc_failure_probe() -> (PathBuf, PathBuf) {
         .unwrap();
     assert!(
         link.status.success(),
-        "failed to link GC failure probe:\n{}",
+        "failed to link GC probe:\n{}",
         String::from_utf8_lossy(&link.stderr)
     );
     (directory, probe)
+}
+
+fn build_gc_failure_probe() -> (PathBuf, PathBuf) {
+    build_runtime_probe(
+        "failure",
+        include_str!("gc/failure_probe.c"),
+        &[
+            "-Dmalloc=test_malloc",
+            "-Dcalloc=test_calloc",
+            "-Drealloc=test_realloc",
+            "-Dfree=test_free",
+        ],
+    )
 }
 
 #[test]
@@ -580,6 +592,31 @@ fn precise_gc_failure_diagnostics_identify_the_failed_operation_and_heap_state()
             stderr.contains("vaca_gc allocations="),
             "failure must keep the exit summary: {mode}: {stderr}"
         );
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn precise_gc_recycles_small_objects_within_a_size_class() {
+    let (directory, probe) =
+        build_runtime_probe("size-class", include_str!("gc/size_class_probe.c"), &[]);
+    for stress in [false, true] {
+        let mut command = Command::new(&probe);
+        clear_gc_environment(&mut command);
+        command.env("VACA_GC_STATS", "1");
+        if stress {
+            command.env("VACA_GC_STRESS", "1");
+        }
+        let run = command.output().unwrap();
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "size-class probe failed (stress={stress}): {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stats = String::from_utf8(run.stderr).unwrap();
+        assert!(stats.contains("objects_at_exit=64"), "{stats}");
+        assert!(!stats.contains("collections=0 "), "{stats}");
     }
     fs::remove_dir_all(directory).unwrap();
 }

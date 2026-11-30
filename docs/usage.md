@@ -76,6 +76,14 @@ Standard-library byte buffers, such as those used by `read_line`,
 `read_to_string`, `slice`, and `to_string`, keep their old allocation rooted
 while growing, so long lines and files remain valid across forced collections.
 
+Small managed objects are rounded up to 16-byte-aligned size classes and carved
+from 32 KiB slabs; released slots return to per-class free lists and are reused
+before a new slab is requested. Larger allocations use `malloc`/`free`
+directly. Free slots stay reserved until process exit, so peak RSS can exceed
+the live managed-byte counters after a workload peaks. The `live_bytes` counters
+and the hard heap limit count size-class-rounded object footprints, including
+the object header, not free slots waiting in a slab.
+
 Only compiler-managed allocations are traced. Stack storage, string literals,
 native `malloc` memory, and arbitrary raw pointers are not scanned. A typed
 string or raw pointer into a managed allocation keeps the containing allocation
@@ -111,7 +119,7 @@ The program reads these settings at startup:
 | --- | --- |
 | `VACA_GC_THRESHOLD` | Positive decimal minimum allocation headroom in bytes. Defaults to 262,144. After each collection the next budget is at least this large, unless the hard heap limit is smaller. |
 | `VACA_GC_GROWTH` | Non-negative decimal percentage of the surviving managed heap added as allocation headroom. Defaults to 100, preserving the historical behavior where the heap may approach twice its live size. `0` removes growth-derived headroom; `VACA_GC_THRESHOLD` still provides a floor. |
-| `VACA_GC_MAX_HEAP` | Positive decimal hard cap on managed bytes, including object headers and vector buffers. Defaults to unlimited. An allocation that still cannot fit after a collection terminates the process with a diagnostic. |
+| `VACA_GC_MAX_HEAP` | Positive decimal hard cap on live managed bytes, including object headers, size-class rounding, and vector buffers. Defaults to unlimited. An allocation that still cannot fit after a collection terminates the process with a diagnostic. Free slots retained by size-class slabs and other allocator slack are not live bytes. |
 | `VACA_GC_STATS` | When present, write collection, allocation, and pause-time counters to stderr at exit. |
 | `VACA_GC_TRACE` | When present, write one line per collection to stderr with its reason, live bytes and objects before and after, reclaimed objects, and pause time. This is independent of the one-line `VACA_GC_STATS` exit summary. |
 | `VACA_GC_STRESS` | When present, collect before every allocation and growth. Useful for exercising roots in small programs. |

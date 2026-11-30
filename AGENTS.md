@@ -61,9 +61,12 @@ both layers.
 `include_bytes!` and compiled into `--gc=precise` executables and `--run` builds;
 `--check` and `--emit-llvm` only declare its ABI. The collector is a non-moving
 mark/sweep heap: allocations keep fixed addresses, and only allocation and
-vector growth trigger collection. `src/codegen/gc.rs` generates the typed
-scanners and root metadata that the C runtime walks, and `runtime/vaca_gc.h`
-exposes the native `vaca_gc_pin`/`vaca_gc_unpin` hooks.
+vector growth trigger collection. Small objects are rounded to aligned size
+classes, carved from slabs, and recycled through per-class free lists; the mark
+worklist is a reusable metadata buffer rather than an intrusive object field.
+`src/codegen/gc.rs` generates the typed scanners and root metadata that the C
+runtime walks, and `runtime/vaca_gc.h` exposes the native
+`vaca_gc_pin`/`vaca_gc_unpin` hooks.
 
 ## Compiler usage
 
