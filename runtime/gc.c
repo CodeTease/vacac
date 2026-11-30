@@ -32,14 +32,26 @@ struct vaca_gc_root {
     vaca_gc_scan_fn scan;
 };
 
+/* The mark bit shares the pin word so the header stays 48 bytes: list link,
+ * scanner, payload size, element count, element stride, and pins/flags. */
 typedef struct Object {
-    struct Object *next, *work_next;
+    struct Object *next;
     Scanner scan;
     size_t size, count, stride;
-    size_t pins;
-    int marked;
+    size_t pins_and_flags;
     _Alignas(max_align_t) unsigned char data[];
 } Object;
+
+_Static_assert(offsetof(Object, data) % _Alignof(max_align_t) == 0,
+               "GC object payload must preserve maximum alignment");
+
+#define OBJECT_MARKED ((size_t)1)
+#define OBJECT_PIN_UNIT ((size_t)2)
+#define OBJECT_PIN_MAX (SIZE_MAX / OBJECT_PIN_UNIT)
+
+static size_t object_pin_count(const Object *object) {
+    return object->pins_and_flags >> 1;
+}
 
 /* The first three fields are also read directly by generated LLVM code. */
 typedef struct {
@@ -55,9 +67,15 @@ typedef struct {
 static Frame *frames;
 static vaca_gc_root *native_roots;
 static Scanner scan_globals;
-static Object *objects, *work;
+static Object *objects;
 static Object **base_index;
 static size_t base_capacity, base_count, base_tombstones;
+
+/* The mark worklist is a reusable metadata buffer rather than an intrusive
+ * object field, which keeps the per-object header small. No managed allocation
+ * can happen during marking, so one entry per object is enough. */
+static Object **mark_stack;
+static size_t mark_capacity, mark_count;
 
 /* Interior-address index: a treap keyed by each allocation's base address.
  * It is built lazily on the first interior lookup and then updated on every
@@ -466,6 +484,10 @@ void vaca_gc_finish(void) {
         address_spare = node->right;
         free(node);
     }
+    free(mark_stack);
+    mark_stack = NULL;
+    mark_capacity = 0;
+    mark_count = 0;
     assert(!object_count && !live_bytes);
     if (stats) {
         fprintf(stderr, "vaca_gc allocations=%" PRIu64 " growths=%" PRIu64
@@ -517,11 +539,33 @@ void vaca_gc_init(Scanner globals) {
     budget = heap_budget(0);
 }
 
+static void ensure_mark_capacity(size_t capacity) {
+    if (capacity <= mark_capacity) {
+        return;
+    }
+    if (capacity > SIZE_MAX / sizeof(*mark_stack)) {
+        gc_fatal("mark_stack", "GC mark stack is too large");
+    }
+    size_t bytes = capacity * sizeof(*mark_stack);
+    Object **stack = realloc(mark_stack, bytes);
+    if (!stack) {
+        gc_alloc_fatal("mark_stack", "cannot allocate the GC mark stack", bytes);
+    }
+    mark_stack = stack;
+    mark_capacity = capacity;
+}
+
 static void mark(Object *object) {
-    if (object && !object->marked) {
-        object->marked = 1;
-        object->work_next = work;
-        work = object;
+    if (object && !(object->pins_and_flags & OBJECT_MARKED)) {
+        object->pins_and_flags |= OBJECT_MARKED;
+        if (mark_count == mark_capacity) {
+            size_t capacity = mark_capacity ? mark_capacity * 2 : 64;
+            if (capacity < mark_capacity) {
+                gc_fatal("mark_stack", "GC mark stack is too large");
+            }
+            ensure_mark_capacity(capacity);
+        }
+        mark_stack[mark_count++] = object;
     }
 }
 
@@ -599,22 +643,24 @@ static Object *find_owner(const void *pointer) {
 void vaca_gc_pin(const void *pointer) {
     Object *object = find_owner(pointer);
     if (object) {
-        if (object->pins == SIZE_MAX) {
+        if (object_pin_count(object) == OBJECT_PIN_MAX) {
             gc_fatal("pin", "managed allocation pin count overflow");
         }
-        if (!object->pins++) {
+        if (!object_pin_count(object)) {
             ++pinned_objects;
         }
+        object->pins_and_flags += OBJECT_PIN_UNIT;
     }
 }
 
 void vaca_gc_unpin(const void *pointer) {
     Object *object = find_owner(pointer);
     if (object) {
-        assert(object->pins);
-        if (!--object->pins) {
+        assert(object_pin_count(object));
+        if (object_pin_count(object) == 1) {
             --pinned_objects;
         }
+        object->pins_and_flags -= OBJECT_PIN_UNIT;
     }
 }
 
@@ -645,6 +691,8 @@ static void collect(CollectionReason reason, Object *protected) {
     size_t objects_before = object_count;
     uint64_t reclaimed_before = reclaimed;
     ++collections;
+    ensure_mark_capacity(object_count);
+    mark_count = 0;
     collecting = 1;
     mark(protected);
     if (scan_globals) {
@@ -652,7 +700,7 @@ static void collect(CollectionReason reason, Object *protected) {
     }
     if (pinned_objects) {
         for (Object *object = objects; object; object = object->next) {
-            if (object->pins) {
+            if (object_pin_count(object)) {
                 mark(object);
             }
         }
@@ -667,9 +715,8 @@ static void collect(CollectionReason reason, Object *protected) {
             frame->roots[i].scan(frame->roots[i].address);
         }
     }
-    while (work) {
-        Object *object = work;
-        work = object->work_next;
+    while (mark_count) {
+        Object *object = mark_stack[--mark_count];
         if (object->scan) {
             for (size_t i = 0; i < object->count; ++i) {
                 object->scan(object->data + i * object->stride);
@@ -678,8 +725,8 @@ static void collect(CollectionReason reason, Object *protected) {
     }
     for (Object **link = &objects; *link;) {
         Object *object = *link;
-        if (object->marked) {
-            object->marked = 0;
+        if (object->pins_and_flags & OBJECT_MARKED) {
+            object->pins_and_flags &= ~OBJECT_MARKED;
             link = &object->next;
         } else {
             *link = object->next;
