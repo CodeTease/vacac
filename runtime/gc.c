@@ -80,8 +80,19 @@ static Object *header(const void *data) {
 
 _Noreturn void vaca_gc_exit(int status);
 
-static _Noreturn void gc_fatal(const char *message) {
-    fprintf(stderr, "vaca: %s\n", message);
+/* Collector failures identify the operation that failed and the heap state at
+ * the time so an exhausted heap is distinguishable from an ordinary trap. */
+static _Noreturn void gc_fatal(const char *site, const char *message) {
+    fprintf(stderr, "vaca: %s: site=%s live_bytes=%zu objects=%zu\n",
+            message, site, live_bytes, object_count);
+    vaca_gc_exit(1);
+}
+
+static _Noreturn void gc_alloc_fatal(const char *site, const char *message,
+                                     uint64_t requested) {
+    fprintf(stderr, "vaca: %s: site=%s requested_bytes=%" PRIu64
+                    " live_bytes=%zu objects=%zu\n",
+            message, site, requested, live_bytes, object_count);
     vaca_gc_exit(1);
 }
 
@@ -143,9 +154,10 @@ static int exceeds_heap_limit(size_t bytes) {
 }
 
 static _Noreturn void heap_limit_exceeded(size_t requested) {
-    fprintf(stderr, "vaca: managed heap limit exceeded: VACA_GC_MAX_HEAP=%zu"
-                    " live_bytes=%zu requested_bytes=%zu\n",
-            maximum_heap, live_bytes, requested);
+    fprintf(stderr, "vaca: managed heap limit exceeded: site=allocate"
+                    " VACA_GC_MAX_HEAP=%zu requested_bytes=%zu"
+                    " live_bytes=%zu objects=%zu\n",
+            maximum_heap, requested, live_bytes, object_count);
     vaca_gc_exit(1);
 }
 
@@ -174,11 +186,12 @@ static void base_rehash(size_t capacity) {
         capacity = 64;
     }
     if (capacity > SIZE_MAX / sizeof(*base_index)) {
-        gc_fatal("GC metadata table is too large");
+        gc_fatal("base_rehash", "GC metadata table is too large");
     }
     Object **table = calloc(capacity, sizeof(*table));
     if (!table) {
-        gc_fatal("cannot allocate the GC metadata table");
+        gc_alloc_fatal("base_rehash", "cannot allocate the GC metadata table",
+                       (uint64_t)capacity * sizeof(*table));
     }
     free(base_index);
     base_index = table;
@@ -240,7 +253,7 @@ static void base_insert(Object *object) {
         size_t capacity = base_capacity;
         if ((base_count + base_tombstones + 1) * 4 >= base_capacity * 3) {
             if (base_capacity > SIZE_MAX / 2) {
-                gc_fatal("GC metadata table is too large");
+                gc_fatal("base_insert", "GC metadata table is too large");
             }
             capacity = base_capacity * 2;
         }
@@ -266,17 +279,21 @@ void vaca_gc_leave(Frame *frame) {
  * reachable while the root remains registered. */
 vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan) {
     if (finished) {
-        gc_fatal("cannot register a native GC root after finalization");
+        gc_fatal("root_register",
+                 "cannot register a native GC root after finalization");
     }
     if (collecting) {
-        gc_fatal("cannot register a native GC root during collection");
+        gc_fatal("root_register",
+                 "cannot register a native GC root during collection");
     }
     if (!address || !scan) {
-        gc_fatal("native GC root registration requires an address and scanner");
+        gc_fatal("root_register",
+                 "native GC root registration requires an address and scanner");
     }
     vaca_gc_root *root = calloc(1, sizeof(*root));
     if (!root) {
-        gc_fatal("cannot allocate a native GC root");
+        gc_alloc_fatal("root_register", "cannot allocate a native GC root",
+                       sizeof(*root));
     }
     root->address = address;
     root->scan = scan;
@@ -290,14 +307,15 @@ void vaca_gc_root_unregister(vaca_gc_root *root) {
         return;
     }
     if (collecting) {
-        gc_fatal("cannot unregister a native GC root during collection");
+        gc_fatal("root_unregister",
+                 "cannot unregister a native GC root during collection");
     }
     vaca_gc_root **link = &native_roots;
     while (*link && *link != root) {
         link = &(*link)->next;
     }
     if (!*link) {
-        gc_fatal("native GC root is not registered");
+        gc_fatal("root_unregister", "native GC root is not registered");
     }
     *link = root->next;
     free(root);
@@ -397,7 +415,7 @@ static void mark(Object *object) {
 /* Vectors and closure environments always contain a managed base or NULL. */
 void vaca_gc_mark(const void *base) {
     if (!collecting) {
-        gc_fatal("vaca_gc_mark called outside a collection");
+        gc_fatal("mark", "vaca_gc_mark called outside a collection");
     }
     if (base) {
         mark(header(base));
@@ -413,11 +431,13 @@ static int compare_addresses(const void *left, const void *right) {
 static void build_address_index(void) {
     if (index_capacity < object_count) {
         if (object_count > SIZE_MAX / sizeof(*address_index)) {
-            gc_fatal("GC address index is too large");
+            gc_fatal("build_address_index", "GC address index is too large");
         }
-        Object **index = realloc(address_index, object_count * sizeof(*index));
+        size_t bytes = object_count * sizeof(*address_index);
+        Object **index = realloc(address_index, bytes);
         if (!index) {
-            gc_fatal("cannot allocate the GC address index");
+            gc_alloc_fatal("build_address_index",
+                           "cannot allocate the GC address index", bytes);
         }
         address_index = index;
         index_capacity = object_count;
@@ -465,7 +485,8 @@ static Object *find_indexed(const void *pointer) {
 
 void vaca_gc_mark_address(const void *pointer) {
     if (!collecting) {
-        gc_fatal("vaca_gc_mark_address called outside a collection");
+        gc_fatal("mark_address",
+                 "vaca_gc_mark_address called outside a collection");
     }
     Object *object = find_indexed(pointer);
     if (object) {
@@ -482,7 +503,7 @@ void vaca_gc_pin(const void *pointer) {
     Object *object = find_owner(pointer);
     if (object) {
         if (object->pins == SIZE_MAX) {
-            gc_fatal("managed allocation pin count overflow");
+            gc_fatal("pin", "managed allocation pin count overflow");
         }
         if (!object->pins++) {
             ++pinned_objects;
@@ -627,13 +648,13 @@ int64_t vaca_gc_stat(int64_t field) {
  * that is not otherwise reachable. */
 static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
     if (collecting) {
-        gc_fatal("managed allocation during collection");
+        gc_fatal("allocate", "managed allocation during collection");
     }
     if (!size) {
         size = 1;
     }
     if (size > SIZE_MAX - offsetof(Object, data)) {
-        gc_fatal("managed allocation size overflow");
+        gc_alloc_fatal("allocate", "managed allocation size overflow", size);
     }
     size_t bytes = offsetof(Object, data) + (size_t)size;
     int over_limit = exceeds_heap_limit(bytes);
@@ -652,11 +673,11 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         }
     }
     if (bytes > SIZE_MAX - live_bytes || bytes > SIZE_MAX - debt) {
-        gc_fatal("managed heap accounting overflow");
+        gc_alloc_fatal("allocate", "managed heap accounting overflow", bytes);
     }
     Object *object = malloc(bytes);
     if (!object) {
-        gc_fatal("managed heap allocation failed");
+        gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
     }
     *object = (Object){.next = objects, .scan = scan, .size = (size_t)size, .count = 1};
     objects = object;
@@ -707,7 +728,7 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
         uint64_t capacity = vector->capacity ? vector->capacity * 2 : 4;
         uint64_t width = stride ? stride : 1;
         if (capacity < vector->capacity || capacity > SIZE_MAX / width) {
-            gc_fatal("vector capacity overflow");
+            gc_fatal("vec_push", "vector capacity overflow");
         }
         Object *buffer = allocate(capacity * width, vector->scan_element, header(vector));
         buffer->count = (size_t)vector->length;
@@ -727,7 +748,7 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
 
 void vaca_gc_vec_truncate(Vector *vector, uint64_t length) {
     if (length > vector->length) {
-        gc_fatal("vector truncation length is invalid");
+        gc_fatal("vec_truncate", "vector truncation length is invalid");
     }
     vector->length = length;
     if (vector->data) {

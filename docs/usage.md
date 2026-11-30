@@ -121,6 +121,13 @@ non-decimal characters, overflow, and zero where a positive byte count is
 required are rejected with a diagnostic rather than ignored. The hard limit
 wins when it is smaller than the threshold or growth-derived budget.
 
+Allocator and metadata failures identify the failing operation with `site`,
+the allocation size with `requested_bytes`, and the heap state at failure with
+`live_bytes` and `objects`. A hard-limit failure adds `VACA_GC_MAX_HEAP`.
+These diagnostics still take the normal exit path, so the heap is drained and
+the optional `VACA_GC_STATS` summary is printed before the process exits with
+status 1.
+
 The stats output reports `pause_ms`, the wall-clock time spent inside the
 collector, and `max_pause_ms`, the longest single collection pause. These are
 wall-clock durations, not CPU time or mutator time.
