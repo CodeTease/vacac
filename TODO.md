@@ -54,7 +54,7 @@
 * [x] Add more heap pacing controls alongside `VACA_GC_THRESHOLD`: `VACA_GC_GROWTH` sets allocation headroom as a percentage of the live heap, and `VACA_GC_MAX_HEAP` is a hard managed-byte cap. Invalid numeric GC settings now fail at startup with a diagnostic instead of being silently ignored, with pacing, hard-limit, and validation tests.
 * [ ] Improve OOM and metadata-failure diagnostics with requested size, live bytes, object count, and failure site; keep the exit clean-up path.
 * [x] Publish `vaca_gc_collect()` for explicit native collections.
-* [ ] Add a native root-registration API (scanner callback or root handle) so C code can hold aggregates of managed pointers without pinning every field.
+* [x] Add a native root-registration API (scanner callback or root handle) so C code can hold aggregates of managed pointers without pinning every field. `vaca_gc_root_register` returns a handle whose scanner marks fields with `vaca_gc_mark_address`; a C-held struct of strings and a vector is covered at `-O0`/`-O3` under `VACA_GC_STRESS=1`, and roots cannot be changed or allocated through while a collection is running.
 * [x] Add an optional per-collection stats trace (live bytes/objects, reclaimed objects, reason, pause time) while keeping the one-line exit summary. `VACA_GC_TRACE` now writes a line per collection with `stress`, `budget`, `limit`, or `explicit` as the reason and live/reclaimed counts before and after; `VACA_GC_STATS` remains the single-line exit summary, and tests cover each reason plus line/summary consistency.
 
 ## Performance and scalability

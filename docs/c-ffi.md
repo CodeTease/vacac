@@ -80,14 +80,59 @@ builds the executable, for example:
 cc -std=c11 -I /path/to/vacac/runtime -c support.c -o support.o
 ```
 
+A C-owned struct or array that holds several managed pointers can register a
+root scanner instead of pinning each field:
+
+```c
+#include "vaca_gc.h"
+
+typedef struct {
+    const char *name;
+    const void *vector;
+} Holder;
+
+static Holder holder;
+static vaca_gc_root *holder_root;
+
+static void scan_holder(const void *address) {
+    const Holder *value = address;
+    vaca_gc_mark_address(value->name);
+    vaca_gc_mark_address(value->vector);
+}
+
+void hold(const char *name, const void *vector) {
+    holder.name = name;
+    holder.vector = vector;
+    holder_root = vaca_gc_root_register(&holder, scan_holder);
+}
+
+void release(void) {
+    vaca_gc_root_unregister(holder_root);
+    holder_root = NULL;
+}
+```
+
+The scanner runs during every collection with the address passed to
+`vaca_gc_root_register`. It must mark each managed field with
+`vaca_gc_mark_address`, which accepts either a base or an interior managed
+address, and it must not allocate, trigger a collection, or register or
+unregister roots. Keep the registered address and callback valid until
+`vaca_gc_root_unregister` is called, and unregister before freeing the C
+storage. A registered root keeps its marked allocations reachable while it
+remains registered; it does not pin them permanently. The ordinary single-field
+pin/unpin hooks remain appropriate for short-lived native references.
+
 The header declares `void vaca_gc_pin(const void *address);`,
-`void vaca_gc_unpin(const void *address);`, `void vaca_gc_collect(void);`, and
-`int64_t vaca_gc_stat(int64_t field);`. These symbols exist only in precise-GC
-executables; a default build does not link them. Pin and unpin calls must be
-balanced and must run on the single Vaca mutator thread. `vaca_gc_collect` may
-run while native code holds a pinned address; it obeys the same thread
-restriction. Do not mix headers, object files, or a runtime from different
-compiler versions.
+`void vaca_gc_unpin(const void *address);`, `void vaca_gc_collect(void);`,
+`int64_t vaca_gc_stat(int64_t field);`,
+`vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan);`,
+`void vaca_gc_root_unregister(vaca_gc_root *root);`, and
+`void vaca_gc_mark_address(const void *address);`. These symbols exist only in
+precise-GC executables; a default build does not link them. Pin, unpin, and root
+registration calls must be balanced and must run on the single Vaca mutator
+thread. `vaca_gc_collect` may run while native code holds a pinned address or
+registered root; it obeys the same thread restriction. Do not mix headers,
+object files, or a runtime from different compiler versions.
 
 Pinning keeps the containing managed allocation and its traced contents alive.
 For a vector element it pins the current buffer; later growth can replace the

@@ -139,7 +139,9 @@ exit; enabling tracing alone leaves the process quiet after the last collection.
 
 The shipped [`runtime/vaca_gc.h`](../runtime/vaca_gc.h) header declares the
 native `vaca_gc_pin`, `vaca_gc_unpin`, `vaca_gc_collect`, and `vaca_gc_stat`
-entry points for C code that retains managed addresses after a call; see
+entry points for C code that retains managed addresses after a call, plus
+`vaca_gc_root_register` / `vaca_gc_root_unregister` and
+`vaca_gc_mark_address` for a native scanner that roots a C-owned aggregate; see
 [C FFI](c-ffi.md#precise-gc) for the rules.
 
 `vacac` automatically compiles and links the bundled C runtime for executables
