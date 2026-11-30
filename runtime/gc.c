@@ -1,6 +1,7 @@
 /* Single-mutator tracing. Only allocation and growth can collect. The LLVM
  * backend emits the typed scanners and links this file in --gc=precise mode.
  * The heap is non-moving: generational promotion only relabels objects. */
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <inttypes.h>
 #include <stddef.h>
@@ -201,10 +202,20 @@ static RootScope *root_scopes;
 
 static uint64_t now_nanoseconds(void) {
     struct timespec timestamp;
-    if (timespec_get(&timestamp, TIME_UTC) != TIME_UTC) {
+    if (clock_gettime(CLOCK_MONOTONIC, &timestamp) != 0) {
         return 0;
     }
     return (uint64_t)timestamp.tv_sec * 1000000000u + (uint64_t)timestamp.tv_nsec;
+}
+
+/* A zero start or a failed later read disables elapsed-time accounting; the
+ * object/work budget still bounds incremental slices in that case. */
+static uint64_t elapsed_nanoseconds(uint64_t started) {
+    if (!started) {
+        return 0;
+    }
+    uint64_t now = now_nanoseconds();
+    return now >= started ? now - started : 0;
 }
 
 static Object *header(const void *data) {
@@ -1471,7 +1482,7 @@ static void begin_major(CollectionReason reason, Object *protected,
     minor_marking = 0;
     protect_objects(protected, protected_second);
     collecting = 0;
-    uint64_t elapsed = now_nanoseconds() - started;
+    uint64_t elapsed = elapsed_nanoseconds(started);
     pause_nanoseconds += elapsed;
     if (elapsed > max_pause_nanoseconds) {
         max_pause_nanoseconds = elapsed;
@@ -1484,7 +1495,7 @@ static void begin_major(CollectionReason reason, Object *protected,
 
 static void record_major_slice(uint64_t started, const char *kind, size_t work,
                                int counted) {
-    uint64_t elapsed = now_nanoseconds() - started;
+    uint64_t elapsed = elapsed_nanoseconds(started);
     pause_nanoseconds += elapsed;
     if (elapsed > max_pause_nanoseconds) {
         max_pause_nanoseconds = elapsed;
@@ -1517,7 +1528,7 @@ static void major_mark_slice(size_t budget, int complete) {
         return;
     }
     uint64_t started = now_nanoseconds();
-    uint64_t deadline = complete ? 0
+    uint64_t deadline = complete || !started ? 0
         : started + (uint64_t)slice_microseconds * 1000u;
     size_t work = 0;
     collecting = 1;
@@ -1613,14 +1624,14 @@ static void major_sweep_slice(size_t budget, int complete) {
         return;
     }
     uint64_t started = now_nanoseconds();
-    uint64_t deadline = complete ? 0
+    uint64_t deadline = complete || !started ? 0
         : started + (uint64_t)slice_microseconds * 1000u;
     size_t work = 0;
     while (sweep_old) {
         if (!complete && work >= budget) {
             break;
         }
-        if (deadline && now_nanoseconds() >= deadline) {
+        if (deadline && work && now_nanoseconds() >= deadline) {
             break;
         }
         Object *object = sweep_old;
@@ -1800,7 +1811,7 @@ static void collect_minor(CollectionReason reason, Object *protected,
         debt -= reclaimed_bytes;
     }
     update_soft_arming();
-    uint64_t elapsed = now_nanoseconds() - started;
+    uint64_t elapsed = elapsed_nanoseconds(started);
     pause_nanoseconds += elapsed;
     if (elapsed > max_pause_nanoseconds) {
         max_pause_nanoseconds = elapsed;
