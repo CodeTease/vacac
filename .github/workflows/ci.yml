@@ -161,6 +161,9 @@ jobs:
           python3 -c "from pathlib import Path; Path('/tmp/vacac-gc-helpers.txt').write_bytes(b'x' * 50000); Path('/tmp/vacac-gc-helpers.stdin').write_bytes(b'line:' + b'a' * 19990 + b'end!!\r\n')"
           target/release/vacac tests/compiler/gc/helpers.vca --gc=precise -O1 -o /tmp/vacac-gc-helpers
           VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-helpers /tmp/vacac-gc-helpers.txt < /tmp/vacac-gc-helpers.stdin > /dev/null
+          cc -std=c11 -I runtime -c tests/compiler/gc/ffi_root_helper.c -o /tmp/vacac-gc-root-helper.o
+          target/release/vacac tests/compiler/gc/ffi_roots.vca --gc=precise -O1 --link-object /tmp/vacac-gc-root-helper.o -o /tmp/vacac-gc-root
+          VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-root > /dev/null
 
       - name: Check and run examples with precise GC
         run: VACAC_GC=precise VACA_GC_STRESS=1 scripts/test-examples.sh
