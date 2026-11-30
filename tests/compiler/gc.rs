@@ -2,10 +2,16 @@ use super::common::run_compiler_with_args;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NATIVE_PIN_HELPERS: AtomicUsize = AtomicUsize::new(0);
 
 fn build_native_pin_helper() -> (PathBuf, PathBuf) {
-    let directory =
-        std::env::temp_dir().join(format!("vacac-gc-native-pin-helper-{}", std::process::id()));
+    let unique = NATIVE_PIN_HELPERS.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "vacac-gc-native-pin-helper-{}-{unique}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
     let source = directory.join("ffi_pin_helper.c");
@@ -50,7 +56,9 @@ fn precise_roots_survive_a_collection_at_every_allocation() {
             b"only:global\nfirst:value!\nfirst:value!!\nearly:error\ndone:!\n"
         );
         let stats = String::from_utf8(run.stderr).unwrap();
-        assert!(stats.contains("objects_at_exit=0"), "{stats}");
+        // The exit summary reports the live set before the final drain, not the
+        // post-drain state.
+        assert!(!stats.contains("objects_at_exit=0"), "{stats}");
         assert!(!stats.contains("pre_exit_reclaimed=0 "), "{stats}");
         assert!(stats.contains("pause_ms="), "{stats}");
         assert!(stats.contains("max_pause_ms="), "{stats}");
@@ -76,11 +84,8 @@ fn precise_process_exit_drains_active_frames() {
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(run.status.code(), Some(7));
     assert_eq!(run.stdout, b"exit\n");
-    assert!(
-        String::from_utf8(run.stderr)
-            .unwrap()
-            .contains("objects_at_exit=0")
-    );
+    let stats = String::from_utf8(run.stderr).unwrap();
+    assert!(!stats.contains("objects_at_exit=0"), "{stats}");
 }
 
 #[test]
@@ -109,7 +114,7 @@ fn precise_native_pin_retains_a_managed_string_across_collections() {
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, b"native:held\n");
     let stats = String::from_utf8(run.stderr).unwrap();
-    assert!(stats.contains("objects_at_exit=0"), "{stats}");
+    assert!(!stats.contains("objects_at_exit=0"), "{stats}");
     assert!(!stats.contains("collections=0 "), "{stats}");
 }
 
@@ -133,7 +138,7 @@ fn precise_vector_growth_and_nested_captures_survive_stress() {
             b"local:17|group:9:8\nlarge:123\ngroup:11:11\nlarge:299\n"
         );
         let stats = String::from_utf8(run.stderr).unwrap();
-        assert!(stats.contains("objects_at_exit=0"), "{stats}");
+        assert!(!stats.contains("objects_at_exit=0"), "{stats}");
         assert!(!stats.contains("growths=0 "), "{stats}");
     }
 }
@@ -190,6 +195,35 @@ fn precise_gc_api_degrades_safely_without_precise_gc() {
         .unwrap();
     fs::remove_dir_all(dir).unwrap();
     assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
+fn precise_native_pin_sees_allocations_after_the_index_is_built() {
+    let (helper_directory, object) = build_native_pin_helper();
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/ffi_pin_index.vca"),
+        "precise-native-pin-index",
+        &[
+            "--gc=precise",
+            "-O3",
+            "--link-object",
+            object.to_str().unwrap(),
+            "-o",
+            "program",
+        ],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    for stress in [false, true] {
+        let mut command = Command::new(dir.join("program"));
+        command.env_remove("VACA_GC_STRESS");
+        if stress {
+            command.env("VACA_GC_STRESS", "1");
+        }
+        let run = command.output().unwrap();
+        assert!(run.status.success(), "stress={stress}: {run:?}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(helper_directory).unwrap();
 }
 
 #[test]

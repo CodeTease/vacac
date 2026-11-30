@@ -191,12 +191,15 @@ static void destroy(Object *object) {
     --object_count;
     ++reclaimed;
     base_remove(object);
+    /* Sorted interior-address entries may point at this object. */
+    index_ready = 0;
     free(object);
 }
 
 void vaca_gc_finish(void) {
     assert(!frames);
     uint64_t pre_exit_reclaimed = reclaimed;
+    size_t objects_at_exit = object_count;
     while (objects) {
         Object *object = objects;
         objects = object->next;
@@ -217,7 +220,7 @@ void vaca_gc_finish(void) {
                         " managed_peak_bytes=%zu objects_at_exit=%zu\n",
                 allocations, growths, collections, reclaimed, pre_exit_reclaimed,
                 roots_scanned, (double)pause_nanoseconds / 1000000.0,
-                (double)max_pause_nanoseconds / 1000000.0, peak_bytes, object_count);
+                (double)max_pause_nanoseconds / 1000000.0, peak_bytes, objects_at_exit);
     }
 }
 
@@ -470,6 +473,8 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         peak_bytes = live_bytes;
     }
     base_insert(object);
+    /* A lazy sorted index from before this allocation is now incomplete. */
+    index_ready = 0;
     return object;
 }
 
