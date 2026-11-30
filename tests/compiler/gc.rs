@@ -1601,7 +1601,16 @@ fn precise_runtime_symbols_are_reserved() {
 
 #[test]
 fn precise_runtime_libc_symbols_cannot_be_redefined() {
-    for name in ["calloc", "free", "getenv", "qsort", "fprintf", "stderr"] {
+    for name in [
+        "calloc",
+        "clock_gettime",
+        "free",
+        "getenv",
+        "memset",
+        "qsort",
+        "fprintf",
+        "stderr",
+    ] {
         let source = format!("fn {name}(value: i64) -> i64 {{ value }} fn main() -> i64 {{ 0 }}");
         let (dir, check) = run_compiler_with_args(
             &source,

@@ -13,8 +13,10 @@ impl<'ctx> Codegen<'ctx> {
                 program,
                 &[
                     "calloc",
+                    "clock_gettime",
                     "free",
                     "getenv",
+                    "memset",
                     "qsort",
                     "fprintf",
                     "stderr",
