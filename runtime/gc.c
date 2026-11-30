@@ -1946,7 +1946,11 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
                     request_major(GC_REASON_SOFT, protected, protected_second);
                 }
             }
-            if (debt >= budget || footprint >= budget - debt) {
+            /* A nursery or soft-limit trigger above may already have started a
+             * major cycle. Do not restart or synchronously finish it from the
+             * ordinary budget path; let its bounded slices make progress. */
+            if (phase == GC_IDLE
+                && (debt >= budget || footprint >= budget - debt)) {
                 if (!large && young_objects && minor_work_is_bounded()) {
                     collect_minor(GC_REASON_BUDGET, protected,
                                   protected_second);
