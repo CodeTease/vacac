@@ -23,7 +23,7 @@ Raw pointers may target nested pointers and other legal raw-pointer pointees. Sa
 
 ## Strings
 
-A `str` argument is passed as a pointer to its existing bytes. Vaca does not copy the string or transfer ownership; C must not modify or free it. String literals live until process exit. In the default allocation mode, concatenation results also live until process exit.
+A `str` argument is passed as a pointer to its existing bytes. Vaca does not copy the string or transfer ownership; C must not modify or free it. String literals live until process exit. In legacy `--gc=off` mode, concatenation results also live until process exit.
 
 A `str` result is treated as a borrowed, NUL-terminated C string. The returned buffer must remain readable and unchanged for as long as Vaca uses the string; static immutable storage is the simplest choice. Vaca copies no bytes and cannot validate a foreign pointer beyond a `NULL` check. A `NULL` direct `str` result is a fatal runtime error (process status 1) so a null pointer is never observed as a Vaca `str`. Raw-pointer results may be null and should be compared with typed null.
 
@@ -46,7 +46,8 @@ Dereferencing a raw pointer, including one returned by C, has **no runtime valid
 
 ## Precise GC
 
-With `--gc=precise`, managed allocations stay at fixed addresses. The compiler
+With the default precise collector (also selectable with `--gc=precise`),
+managed allocations stay at fixed addresses. The compiler
 keeps typed string and pointer arguments live for a synchronous C call, even if
 the call synchronously reenters Vaca on the same thread. A typed string or raw
 pointer into the managed heap keeps its containing allocation alive. The collector
@@ -140,7 +141,7 @@ The header declares `void vaca_gc_pin(const void *address);`,
 `void vaca_gc_mark_address(const void *address);`,
 `void vaca_gc_push_root(const void **slot);`, `void vaca_gc_pop_root(void);`, and
 `void vaca_gc_write_barrier(const void *address);`. These symbols exist only in
-precise-GC executables; a default build does not link them. Pin, unpin, and root
+precise-GC executables; a `--gc=off` build does not link them. Pin, unpin, and root
 registration calls must be balanced and must run on the single Vaca mutator
 thread. `vaca_gc_collect` may run while native code holds a pinned address or
 registered root; it obeys the same thread restriction. Do not mix headers,

@@ -57,9 +57,9 @@ vtables. Checkers exist in **both sema.rs and codegen.rs** for immutability,
 place assignment, and overlapping mutable arguments. If you add a rule, update
 both layers.
 
-`runtime/gc.c` implements the opt-in precise collector. It is embedded with
-`include_bytes!` and compiled into `--gc=precise` executables and `--run` builds;
-`--check` and `--emit-llvm` only declare its ABI. The collector is a non-moving
+`runtime/gc.c` implements the precise collector, which is enabled by default. It
+is embedded with `include_bytes!` and compiled into default and `--gc=precise`
+executables and `--run` builds; `--check` and `--emit-llvm` only declare its ABI. The collector is a non-moving
 mark/sweep heap: allocations keep fixed addresses, and only allocation and
 vector growth trigger collection. Small objects are rounded to aligned size
 classes, carved from slabs, and recycled through per-class free lists; the mark
@@ -96,11 +96,11 @@ optimization. `-O1`/`-O2`/`-O3` run `default<O1>`/`default<O2>`/`default<O3>` an
 use the matching machine level; `--emit-llvm` writes the module after those IR
 passes.
 
-`--gc=precise` selects the opt-in precise tracing collector, a non-moving
-mark/sweep heap. `--gc=off` is the default legacy allocation behavior. Executable
-and `--run` builds compile and link the embedded `runtime/gc.c`; `--check` and
-`--emit-llvm` declare the same runtime ABI without linking it. The mode may be
-specified only once.
+Precise tracing collection, a non-moving mark/sweep heap, is the default and can
+also be selected explicitly with `--gc=precise`. `--gc=off` selects the legacy
+leak-until-exit allocation behavior. Executable and `--run` builds compile and
+link the embedded `runtime/gc.c`; `--check` and `--emit-llvm` declare the same
+runtime ABI without linking it. The mode may be specified only once.
 
 The default executable is `a.out`. The object file is derived from the
 executable path unless `--emit-obj` is given (`-o bar` writes `bar.o`).
@@ -146,7 +146,9 @@ directory. Unit tests also live beside sema and CLI code.
 `tests/compiler/gc.rs` covers precise-mode roots under `VACA_GC_STRESS=1` at
 `-O0` and `-O3`, shutdown through `std::process::exit`, native pin/unpin through
 `runtime/vaca_gc.h`, reservation of the whole `vaca_gc_*` runtime-symbol
-prefix, and the opt-in generational/incremental modes. The generational fixtures
+prefix, and the default-on generational/incremental modes with their explicit
+fallbacks. `scripts/test-gc-sanitizers.sh` runs every GC fixture at `-O0`/`-O3`
+under Valgrind and ASan/UBSan. The generational fixtures
 cover nursery reclamation, promotion, old-to-young struct/vector/closure edges,
 vector growth, and large old objects at `-O0`/`-O3` with `VACA_GC_VERIFY` and
 `VACA_GC_STRESS_MINOR`; the incremental fixtures mutate live graphs between

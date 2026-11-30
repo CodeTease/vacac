@@ -22,12 +22,15 @@ corpus:
 python3 tests/fuzz/run.py target/release/vacac -O3
 ```
 
-Set `VACAC_TEST_GC=precise` to append `--gc=precise` to compiler invocations,
-including `--check` cases. The runner does not alter the child environment, so
-compiled programs inherit `VACA_GC_STRESS=1` when it is set:
+The runner uses the compiler's default precise mode. Set `VACAC_TEST_GC=off`
+to append `--gc=off` to compiler invocations, including `--check` cases, for the
+legacy allocation matrix. `VACAC_TEST_GC=precise` remains available as an
+explicit selection. The runner does not alter the child environment, so compiled
+programs inherit `VACA_GC_STRESS=1` when it is set:
 
 ```sh
-VACA_GC_STRESS=1 VACAC_TEST_GC=precise python3 tests/fuzz/run.py target/release/vacac
+VACA_GC_STRESS=1 python3 tests/fuzz/run.py target/release/vacac
+VACAC_TEST_GC=off python3 tests/fuzz/run.py target/release/vacac
 ```
 
 The runner creates a reproducible 48-module-deep project in a temporary

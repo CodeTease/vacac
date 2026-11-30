@@ -124,7 +124,7 @@ explicit calls. See [Resource lifetime and finalizers](usage.md#resource-lifetim
 ## `std::gc`
 
 `std::gc` exposes the precise collector to Vaca code. These functions are safe
-to call in both GC modes; without `--gc=precise` the queries report the legacy
+to call in both GC modes; with `--gc=off` the queries report the legacy
 leak-until-exit mode.
 
 | Function | Behavior |

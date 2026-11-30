@@ -1,4 +1,4 @@
-use super::common::run_compiler_with_args;
+use super::common::{run_compiler_with_args, run_compiler_without_gc_override};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1336,6 +1336,34 @@ fn precise_gc_reclaims_dead_roots_and_cycles_while_running() {
 }
 
 #[test]
+fn precise_gc_is_the_default_mode() {
+    let source = r#"
+        use std::gc::is_precise;
+        fn main() -> i64 { if is_precise() { 0 } else { 1 } }
+    "#;
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-default-{level}");
+        let (dir, compile) =
+            run_compiler_without_gc_override(source, &name, &[level, "-o", "program"]);
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        let run = Command::new(dir.join("program")).output().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(run.status.success(), "{level}: {run:?}");
+    }
+
+    let (dir, compile) = run_compiler_without_gc_override(
+        "fn main() -> i64 { 0 }\n",
+        "precise-default-ir",
+        &["-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(ir.contains("@vaca_gc_alloc"), "{ir}");
+    assert!(ir.contains("@vaca_gc_enter"), "{ir}");
+}
+
+#[test]
 fn precise_gc_api_degrades_safely_without_precise_gc() {
     let (dir, compile) = run_compiler_with_args(
         r#"
@@ -1502,6 +1530,7 @@ fn precise_gc_cli_mode_is_validated() {
             &["--gc=bogus"][..],
             "unsupported GC mode",
         ),
+        ("precise-gc-auto", &["--gc=auto"][..], "unsupported GC mode"),
         (
             "precise-gc-missing-mode",
             &["--gc"][..],

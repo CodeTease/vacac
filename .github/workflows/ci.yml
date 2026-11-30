@@ -171,6 +171,15 @@ jobs:
       - name: Run fuzz tests with precise GC
         run: VACA_GC_STRESS=1 VACAC_TEST_GC=precise python3 tests/fuzz/run.py target/release/vacac
 
+      - name: Run tests with legacy GC
+        run: VACAC_TEST_GC=off cargo test --locked
+
+      - name: Check and run examples with legacy GC
+        run: VACAC_GC=off scripts/test-examples.sh
+
+      - name: Run fuzz tests with legacy GC
+        run: VACAC_TEST_GC=off python3 tests/fuzz/run.py target/release/vacac
+
       - name: Save cargo cache
         uses: actions/cache/save@v6
         with:

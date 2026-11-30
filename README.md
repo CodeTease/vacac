@@ -53,13 +53,14 @@ Select emitted-code optimization with `-O0`, `-O1`, `-O2`, or `-O3`:
 target/release/vacac examples/factorial.vca -O2 -o factorial
 ```
 
-Opt into the non-moving mark/sweep garbage collector with `--gc=precise` (the default is `--gc=off`):
+The precise non-moving mark/sweep garbage collector is enabled by default. Use `--gc=off` for the legacy leak-until-exit allocation mode:
 
 ```sh
-target/release/vacac examples/factorial.vca --gc=precise -O3 -o factorial
+target/release/vacac examples/factorial.vca -O3 -o factorial
+target/release/vacac examples/factorial.vca --gc=off -O3 -o factorial-legacy
 ```
 
-The precise collector uses a non-moving generational nursery and sliced major cycles by default while preserving pins and raw-pointer addresses; `VACA_GC_GENERATIONAL=0` and `VACA_GC_INCREMENTAL=0` select the legacy full-major fallback. See [Precise garbage collection](docs/usage.md#precise-garbage-collection) for thresholds, generation and slice controls, stress testing, `std::gc` statistics, and native pinning.
+The precise collector uses a non-moving generational nursery and sliced major cycles while preserving pins and raw-pointer addresses; `VACA_GC_GENERATIONAL=0` and `VACA_GC_INCREMENTAL=0` select the legacy full-major fallback. See [Precise garbage collection](docs/usage.md#precise-garbage-collection) for thresholds, generation and slice controls, stress testing, `std::gc` statistics, and native pinning.
 
 ## Documentation
 

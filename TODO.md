@@ -69,7 +69,7 @@
 
 ## Semantics and integration
 
-* [ ] Make precise GC the default (or add `--gc=auto`) once correctness and performance targets are met; keep `--gc=off` as an explicit legacy mode and update README/docs/examples.
+* [x] Make precise GC the default; keep `--gc=off` as an explicit legacy mode and update README/docs/examples. The compiler, example runner, Rust test helpers, and fuzz runner all default to precise mode, while `--gc=off` remains the explicit leak-until-exit path. No `--gc=auto` mode was added, and `--gc=auto` is rejected as unsupported. This followed the expanded Valgrind/ASan mixed-workload matrix at `-O0` and `-O3`.
 * [x] Define resource/finalizer semantics or state explicitly that none exist. Vaca has no finalizers, destructors, or automatic close hooks; the collector traces only compiler-managed allocations. `std::fs` opens and closes files within each call, and native resources obtained through C FFI must be released by explicit `close`/`destroy` calls. Cleanup at process exit is left to the operating system and is documented as termination behavior, not a language finalizer guarantee.
 * [ ] Extend scanners when safe references or heap-allocated aggregates become legal: references into managed storage, weak references if added, and tests for references inside closures/globals (references are currently prohibited there).
 * [ ] Prepare for concurrency: thread-local root frames and a mutex or stop-the-world protocol for multiple mutators, or enforce and document the single-thread restriction at runtime. `frames`, `objects`, and pin counts are global statics today.

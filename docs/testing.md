@@ -39,8 +39,8 @@ The precise tracing collector is covered by its dedicated integration tests, and
 
 | Variable | Scope | Effect |
 | --- | --- | --- |
-| `VACAC_TEST_GC=precise` | `cargo test`, `tests/fuzz/run.py` | Add `--gc=precise` to compiler invocations that do not already select a GC mode. The flag is inserted before a `--` program-argument separator. |
-| `VACAC_GC=precise` | `scripts/test-examples.sh` | Add `--gc=precise` to every `--check` and `--run` invocation. |
+| `VACAC_TEST_GC=precise\|off` | `cargo test`, `tests/fuzz/run.py` | Add the matching GC flag to compiler invocations that do not already select a GC mode. The flag is inserted before a `--` program-argument separator. The default is precise; set `off` to run the legacy allocation matrix. |
+| `VACAC_GC=precise\|off` | `scripts/test-examples.sh` | Add the matching GC flag to every `--check` and `--run` invocation. The default is precise; set `off` to run the examples in legacy mode. |
 | `VACA_GC_STRESS=1` | Compiled programs | Collect a complete major before every allocation and growth. CI sets it for the whole test process, so spawned programs inherit it. |
 | `VACA_GC_STRESS_MINOR=1` | Compiled programs | Run a minor before every allocation while the nursery is enabled. |
 | `VACA_GC_STRESS_SLICE=1` | Compiled programs | Run one bounded incremental slice before every allocation while a major is active. |
@@ -69,7 +69,7 @@ The dedicated GC tests also run the generational fixtures with
 `VACA_GC_VERIFY=1` and `VACA_GC_STRESS_MINOR=1`, and the incremental fixtures
 with `VACA_GC_STRESS_SLICE=1`, at `-O0` and `-O3`.
 
-`VACAC_GC` also accepts `off` (the default), and a case that already passes `--gc` keeps its own selection. If a corpus case is incompatible with precise-GC compilation, fix or report it rather than dropping precise-GC coverage for that case.
+Both variables default to `precise`, which is also the compiler default; `off` selects the legacy allocation mode. A case that already passes `--gc` keeps its own selection. If a corpus case is incompatible with precise-GC compilation, fix or report it rather than dropping precise-GC coverage for that case.
 
 ## GC benchmark harness
 

@@ -25,13 +25,14 @@ OPTION_VALUES = (
 )
 COMPILER_PATH = None
 OPT_LEVEL = None
-PRECISE_GC = os.environ.get("VACAC_TEST_GC") == "precise"
+TEST_GC = os.environ.get("VACAC_TEST_GC", "precise")
+if TEST_GC not in ("precise", "off"):
+    raise SystemExit("VACAC_TEST_GC must be 'precise' or 'off'")
+GC_FLAG = {"precise": "--gc=precise", "off": "--gc=off"}[TEST_GC]
 
 
 def add_gc_flag(command):
-    """Append `--gc=precise` unless the case selects a GC mode itself."""
-    if not PRECISE_GC:
-        return command
+    """Append the selected GC mode unless the case selects one itself."""
     # Program arguments after a real `--` separator must not receive compiler
     # flags, and a `--` consumed as an option value is not a separator.
     insert_at = len(command)
@@ -46,7 +47,7 @@ def add_gc_flag(command):
         if argument in OPTION_VALUES:
             index += 1
         index += 1
-    command.insert(insert_at, "--gc=precise")
+    command.insert(insert_at, GC_FLAG)
     return command
 
 

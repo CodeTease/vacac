@@ -6,16 +6,17 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 VACAC="${VACAC:-$ROOT_DIR/target/release/vacac}"
 EXAMPLES_DIR="$ROOT_DIR/examples"
 
-# VACAC_GC=precise selects the precise tracing collector for every example.
-case "${VACAC_GC:-off}" in
-    off) ;;
+# The precise tracing collector is the default. VACAC_GC=off selects the legacy
+# allocation mode for every example.
+case "${VACAC_GC:-precise}" in
     precise) ;;
+    off) ;;
     *)
         printf 'error: unsupported VACAC_GC value: %s (supported: precise, off)\n' "$VACAC_GC" >&2
         exit 2
         ;;
 esac
-VACAC_GC="${VACAC_GC:-off}"
+VACAC_GC="${VACAC_GC:-precise}"
 
 # Use colors only for interactive output, and honor the NO_COLOR convention.
 if [[ -t 1 && "${TERM:-}" != "dumb" && -z "${NO_COLOR:-}" ]]; then
@@ -59,6 +60,8 @@ run_single_test() {
     local -a gc_args=()
     if [[ "$VACAC_GC" == "precise" ]]; then
         gc_args+=("--gc=precise")
+    else
+        gc_args+=("--gc=off")
     fi
 
     printf '%s[CHECK]%s %s\n' "$BLUE" "$RESET" "$name"

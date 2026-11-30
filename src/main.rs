@@ -36,7 +36,7 @@ Options:
   --check              Type-check and verify without writing build artifacts
   --emit-llvm <path>   Write verified LLVM IR to a file
   -O0, -O1, -O2, -O3  Set the emitted-code optimization level (not with --check)
-  --gc=precise|off     Select precise tracing or legacy allocation (default: off)
+  --gc=precise|off     Select precise tracing or legacy allocation (default: precise)
   --json               Output diagnostics as JSON on errors
   -q, --quiet          Suppress successful compiler status messages
   -h, --help           Show this help
@@ -290,7 +290,7 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
         quiet,
         json,
         optimization_level,
-        precise_gc: precise_gc.unwrap_or(false),
+        precise_gc: precise_gc.unwrap_or(true),
         link_objects,
         link_search,
         link_libs,

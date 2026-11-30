@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- An opt-in precise tracing collector selected with `--gc=precise` (the default
-  remains `--gc=off`), implemented as a non-moving mark/sweep heap for managed
+- A precise tracing collector, enabled by default and also selectable with
+  `--gc=precise`, implemented as a non-moving mark/sweep heap for managed
   vectors, strings, closure environments, and values nested in aggregates.
 - Backend-generated typed scanners and per-function root frames cover locals,
   temporaries, globals, structs, tuples, fixed arrays, active enum payloads,
@@ -82,6 +82,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/test-gc-sanitizers.sh`. Native helpers are built in plain and
   instrumented forms, and `gc/mixed_workload.vca` combines strings, vectors,
   closures, enums, aggregates, a closure cycle, and pinned C FFI.
+
+### Changed
+
+- Precise GC is now the compiler default. `--gc=off` remains as an explicit
+  legacy mode that retains allocations until process exit; no `--gc=auto` mode
+  is added. The example runner and test/fuzz matrices default to precise mode
+  and accept `off` for the legacy matrix.
 
 ### Fixed
 

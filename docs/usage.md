@@ -57,21 +57,23 @@ Check mode also builds and verifies the LLVM module, but writes no object or exe
 
 ## Precise garbage collection
 
-Use `--gc=precise` to enable the opt-in non-moving mark/sweep collector.
-The default, `--gc=off`, keeps the legacy allocation behavior. The mode works
-with executable builds, `--run`, `--check`, and `--emit-llvm`.
+The non-moving mark/sweep collector is enabled by default. Use `--gc=off` to
+select the legacy leak-until-exit allocation mode. The mode works with
+executable builds, `--run`, `--check`, and `--emit-llvm`; `--gc=precise` remains
+available as an explicit selection. There is no `--gc=auto` mode.
 
 The precise collector also contains a generational nursery and an incremental
 major cycle. It allocates small, cheap-to-scan objects young and promotes
 survivors in place on a minor collection. Major marking and sweeping are split
-across bounded allocation safepoints. Both are enabled by default for
-`--gc=precise`; set `VACA_GC_GENERATIONAL=0` and/or `VACA_GC_INCREMENTAL=0` to
-use the legacy full-major path as a fallback. The same non-moving heap, pin,
+across bounded allocation safepoints. Both are enabled by default in precise
+mode; set `VACA_GC_GENERATIONAL=0` and/or `VACA_GC_INCREMENTAL=0` to use the
+legacy full-major path as a fallback. The same non-moving heap, pin,
 raw-pointer, and C FFI contracts apply in every combination.
 
 ```sh
-target/release/vacac app.vca --gc=precise -O3 -o app
+target/release/vacac app.vca -O3 -o app
 VACA_GC_STATS=1 ./app
+target/release/vacac app.vca --gc=off -O3 -o app-legacy
 ```
 
 The collector traces reachable vectors and their initialized elements, owned
@@ -194,8 +196,9 @@ and `--run`. When relinking a retained `.o` yourself, include the matching
 same runtime ABI and needs the same support when linked. See [C FFI](c-ffi.md#precise-gc)
 for rules about managed addresses held by native code.
 
-CI runs the full test suite, examples, and adversarial corpus with
-`--gc=precise` and `VACA_GC_STRESS=1`.
+CI runs the default precise mode through the full test suite, examples, and
+adversarial corpus with `VACA_GC_STRESS=1`, and also runs the explicit
+`--gc=off` legacy matrix.
 
 ## Resource lifetime and finalizers
 
