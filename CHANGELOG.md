@@ -53,7 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   promotion, old-to-young struct/vector/closure edges, vector growth, large old
   objects, mutation between tiny slices, allocation during mark/sweep, root
   drops, slice pause fields, and an IR check that heap stores emit a slot
-  barrier while stack stores do not.
+  barrier while stack stores do not. Additional checks verify aggregate
+  retention before replacement, every incremental mutation element, root-drop
+  slice and major progress, and a fresh minor after native write-barrier setup;
+  incremental pause-time bounds are opt-in for performance runs.
 - `std::gc` exposes `is_precise()`, explicit `collect()`, and a `GcStats`
   snapshot backed by `vaca_gc_collect` and `vaca_gc_stat`; with `--gc=off`,
   collection is a no-op and all statistics are zero.
@@ -98,9 +101,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   legacy mode that retains allocations until process exit; no `--gc=auto` mode
   is added. The example runner and test/fuzz matrices default to precise mode
   and accept `off` for the legacy matrix.
+- GC pause accounting and incremental slice deadlines now use a monotonic clock.
+  Slice limits are documented as bounding object processing rather than root
+  scanning or the entire pause, and a budget trigger no longer restarts or
+  synchronously drains an incremental major already started by the nursery.
+  Adaptive pacing uses the bytes actually freed by the sweep instead of the net
+  live-heap change.
+- Documentation now states precise-mode lifetimes for closures and concatenated
+  strings, requires both `VACA_GC_GENERATIONAL=0` and `VACA_GC_INCREMENTAL=0`
+  for the legacy full-major path, and notes that the final drain clears the
+  remembered-slot and generation-size gauges before the exit summary prints.
+  Native integration guidance now requires pins or roots for retained managed
+  pointers and a rebuild when switching to `--gc=off`, because precise-only
+  runtime symbols are not linked in legacy builds.
+- `vacac --run` creates its temporary build directory with owner-only
+  permissions on Unix.
 
 ### Fixed
 
+- The precise-GC write barrier now records each dirty owner at most once and
+  coalesces pending full rescans, while an expired slice deadline can no longer
+  stop a non-complete mark slice before any work is done.
+- Precise-GC builds reject user declarations named `calloc`, matching the other
+  libc symbols used by the runtime.
+- `bench/run.py` reports zero-to-positive regressions for higher-is-worse
+  metrics instead of skipping zero baselines, and rejects `--baseline` and
+  `--save-baseline` paths that identify the same file.
 - The lazy sorted interior-address index is invalidated by allocation and
   sweep, so native pins of newer allocations can no longer miss the object.
 - `objects_at_exit` reports the live managed-object count immediately before the
