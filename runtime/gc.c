@@ -132,6 +132,7 @@ static GcPhase phase;
 static CollectionReason major_reason;
 static int suppress_completion;
 static size_t major_live_before, major_objects_before;
+static size_t major_freed_bytes;
 static size_t major_young_before, major_old_before;
 static uint64_t major_reclaimed_before, major_promoted_before;
 static size_t major_remembered_before;
@@ -1302,14 +1303,13 @@ static const char *reason_name(CollectionReason reason) {
  * allow more headroom next time. One that frees almost nothing is mostly live
  * data; decay back toward the configured growth percentage. Stress and limit
  * collections are artificial and do not tune the factor. */
-static void adapt_pacing(size_t live_before, size_t live_after,
+static void adapt_pacing(size_t live_before, size_t freed_bytes,
                          CollectionReason reason) {
     if (!adaptive_growth || !live_before
         || reason == GC_REASON_STRESS || reason == GC_REASON_LIMIT) {
         return;
     }
-    size_t reclaimed_bytes = live_before - live_after;
-    if (reclaimed_bytes >= live_before / 3) {
+    if (freed_bytes >= live_before / 3) {
         size_t step = growth_scale_percent / 4;
         if (!step) {
             step = 1;
@@ -1318,7 +1318,7 @@ static void adapt_pacing(size_t live_before, size_t live_after,
         if (growth_scale_percent > 400) {
             growth_scale_percent = 400;
         }
-    } else if (reclaimed_bytes <= live_before / 8
+    } else if (freed_bytes <= live_before / 8
                && growth_scale_percent > 100) {
         size_t step = growth_scale_percent / 8;
         if (!step) {
@@ -1450,6 +1450,7 @@ static void begin_major(CollectionReason reason, Object *protected,
     uint64_t started = now_nanoseconds();
     major_live_before = live_bytes;
     major_objects_before = object_count;
+    major_freed_bytes = 0;
     major_young_before = young_bytes;
     major_old_before = old_bytes;
     major_reclaimed_before = reclaimed;
@@ -1580,7 +1581,7 @@ static void major_complete(void) {
     if (!suppress_completion) {
         ++collections;
         ++major_collections;
-        adapt_pacing(major_live_before, live_bytes, major_reason);
+        adapt_pacing(major_live_before, major_freed_bytes, major_reason);
     }
     budget = heap_budget(old_bytes);
     debt = 0;
@@ -1632,6 +1633,7 @@ static void major_sweep_slice(size_t budget, int complete) {
         } else {
             size_t footprint = object_footprint(object);
             old_bytes -= footprint;
+            major_freed_bytes += footprint;
             --old_count;
             destroy(object);
         }
