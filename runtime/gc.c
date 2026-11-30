@@ -111,8 +111,10 @@ typedef struct AddressNode {
 static AddressNode *address_root, *address_spare;
 static size_t pinned_objects;
 static int address_ready, stress, stats, trace, collecting, finished;
+static int adaptive_growth = 1, soft_armed = 1;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
-static size_t growth_percent = 100, maximum_heap = SIZE_MAX;
+static size_t growth_percent = 100, growth_scale_percent = 100;
+static size_t maximum_heap = SIZE_MAX, soft_limit = SIZE_MAX;
 static size_t object_count;
 static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
 static uint64_t pause_nanoseconds, max_pause_nanoseconds;
@@ -173,16 +175,31 @@ static int parse_decimal(const char *text, size_t *result) {
 }
 
 /* Headroom is the number of managed bytes that may be allocated before the
- * next collection. The default 100% preserves the historical budget, which
- * lets the heap approach twice its live size. */
+ * next collection. `VACA_GC_GROWTH` supplies the base percentage of the
+ * surviving heap; adaptive pacing scales it up while collections keep finding
+ * mostly garbage, so a churn-heavy workload does not collect once per live-heap
+ * byte. The scale is bounded so a hard limit or soft limit remains meaningful. */
+static size_t scaled_growth_percent(void) {
+    size_t percent = growth_percent;
+    if (!adaptive_growth || !percent) {
+        return percent;
+    }
+    if (percent > SIZE_MAX / growth_scale_percent) {
+        return SIZE_MAX;
+    }
+    percent = percent * growth_scale_percent / 100;
+    return percent;
+}
+
 static size_t heap_budget(size_t live) {
     size_t headroom;
-    if (!growth_percent) {
+    size_t percent = scaled_growth_percent();
+    if (!percent) {
         headroom = 0;
-    } else if (live > SIZE_MAX / growth_percent) {
+    } else if (live > SIZE_MAX / percent) {
         headroom = SIZE_MAX;
     } else {
-        headroom = live * growth_percent / 100;
+        headroom = live * percent / 100;
     }
     if (headroom < minimum_budget) {
         headroom = minimum_budget;
@@ -202,6 +219,19 @@ static size_t heap_budget(size_t live) {
 static int exceeds_heap_limit(size_t bytes) {
     return maximum_heap != SIZE_MAX
         && (live_bytes > maximum_heap || bytes > maximum_heap - live_bytes);
+}
+
+/* The soft limit is an early collection trigger, not a cap. It re-arms after a
+ * collection only when the surviving heap is below the limit; otherwise later
+ * budget or hard-limit checks remain in control instead of collecting before
+ * every allocation. */
+static int exceeds_soft_limit(size_t bytes) {
+    return soft_limit != SIZE_MAX && soft_armed
+        && (live_bytes >= soft_limit || bytes > soft_limit - live_bytes);
+}
+
+static void update_soft_arming(void) {
+    soft_armed = soft_limit == SIZE_MAX || live_bytes < soft_limit;
 }
 
 static _Noreturn void heap_limit_exceeded(size_t requested) {
@@ -621,7 +651,24 @@ void vaca_gc_init(Scanner globals) {
         }
         maximum_heap = value;
     }
+    if ((setting = getenv("VACA_GC_ADAPTIVE")) != NULL) {
+        if (!parse_decimal(setting, &value) || value > 1) {
+            invalid_setting("VACA_GC_ADAPTIVE", setting, "0 or 1");
+        }
+        adaptive_growth = (int)value;
+    }
+    if ((setting = getenv("VACA_GC_SOFT_HEAP")) != NULL) {
+        if (!parse_decimal(setting, &value) || !value) {
+            invalid_setting("VACA_GC_SOFT_HEAP", setting,
+                            "a positive decimal byte count");
+        }
+        soft_limit = value;
+        if (soft_limit > maximum_heap) {
+            soft_limit = maximum_heap;
+        }
+    }
     budget = heap_budget(0);
+    update_soft_arming();
 }
 
 static void ensure_mark_capacity(size_t capacity) {
@@ -753,7 +800,8 @@ typedef enum {
     GC_REASON_EXPLICIT,
     GC_REASON_BUDGET,
     GC_REASON_STRESS,
-    GC_REASON_LIMIT
+    GC_REASON_LIMIT,
+    GC_REASON_SOFT
 } CollectionReason;
 
 static const char *reason_name(CollectionReason reason) {
@@ -764,9 +812,42 @@ static const char *reason_name(CollectionReason reason) {
         return "stress";
     case GC_REASON_LIMIT:
         return "limit";
+    case GC_REASON_SOFT:
+        return "soft";
     case GC_REASON_BUDGET:
     default:
         return "budget";
+    }
+}
+
+/* A collection that frees at least a third of the heap was mostly garbage, so
+ * allow more headroom next time. One that frees almost nothing is mostly live
+ * data; decay back toward the configured growth percentage. Stress and limit
+ * collections are artificial and do not tune the factor. */
+static void adapt_pacing(size_t live_before, size_t live_after,
+                         CollectionReason reason) {
+    if (!adaptive_growth || !live_before
+        || reason == GC_REASON_STRESS || reason == GC_REASON_LIMIT) {
+        return;
+    }
+    size_t reclaimed_bytes = live_before - live_after;
+    if (reclaimed_bytes >= live_before / 3) {
+        size_t step = growth_scale_percent / 4;
+        if (!step) {
+            step = 1;
+        }
+        growth_scale_percent += step;
+        if (growth_scale_percent > 400) {
+            growth_scale_percent = 400;
+        }
+    } else if (reclaimed_bytes <= live_before / 8
+               && growth_scale_percent > 100) {
+        size_t step = growth_scale_percent / 8;
+        if (!step) {
+            step = 1;
+        }
+        growth_scale_percent = growth_scale_percent > 100 + step
+            ? growth_scale_percent - step : 100;
     }
 }
 
@@ -819,6 +900,10 @@ static void collect(CollectionReason reason, Object *protected) {
         }
     }
     collecting = 0;
+    adapt_pacing(live_before, live_bytes, reason);
+    budget = heap_budget(live_bytes);
+    debt = 0;
+    update_soft_arming();
     uint64_t elapsed = now_nanoseconds() - started;
     pause_nanoseconds += elapsed;
     if (elapsed > max_pause_nanoseconds) {
@@ -828,10 +913,11 @@ static void collect(CollectionReason reason, Object *protected) {
         fprintf(stderr, "vaca_gc collection=%" PRIu64 " reason=%s"
                         " live_bytes_before=%zu live_bytes_after=%zu"
                         " objects_before=%zu objects_after=%zu"
-                        " reclaimed=%" PRIu64 " pause_ms=%.3f\n",
+                        " reclaimed=%" PRIu64 " budget_bytes=%zu"
+                        " growth_percent=%zu pause_ms=%.3f\n",
                 collections, reason_name(reason), live_before, live_bytes,
                 objects_before, object_count, reclaimed - reclaimed_before,
-                (double)elapsed / 1000000.0);
+                budget, scaled_growth_percent(), (double)elapsed / 1000000.0);
     }
 }
 
@@ -839,8 +925,6 @@ static void collect(CollectionReason reason, Object *protected) {
  * on the single mutator thread while a root frame is active. */
 void vaca_gc_collect(void) {
     collect(GC_REASON_EXPLICIT, NULL);
-    budget = heap_budget(live_bytes);
-    debt = 0;
 }
 
 int64_t vaca_gc_stat(int64_t field) {
@@ -886,16 +970,18 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
     size_t class_index = size_class_index(bytes);
     size_t footprint = class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
     int over_limit = exceeds_heap_limit(footprint);
-    if (stress || debt >= budget || footprint >= budget - debt || over_limit) {
+    int over_soft = exceeds_soft_limit(footprint);
+    if (stress || debt >= budget || footprint >= budget - debt
+        || over_limit || over_soft) {
         CollectionReason reason = GC_REASON_BUDGET;
         if (stress) {
             reason = GC_REASON_STRESS;
         } else if (over_limit) {
             reason = GC_REASON_LIMIT;
+        } else if (over_soft) {
+            reason = GC_REASON_SOFT;
         }
         collect(reason, protected);
-        budget = heap_budget(live_bytes);
-        debt = 0;
         if (exceeds_heap_limit(footprint)) {
             heap_limit_exceeded(footprint);
         }
