@@ -113,7 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remembered-slot and generation-size gauges before the exit summary prints.
   Native integration guidance now requires pins or roots for retained managed
   pointers and a rebuild when switching to `--gc=off`, because precise-only
-  runtime symbols are not linked in legacy builds.
+  runtime symbols are not linked in legacy builds. It also lists explicit
+  `std::gc::collect()` and native `vaca_gc_collect()` calls alongside allocation
+  and vector growth as collection triggers.
 - `vacac --run` creates its temporary build directory with owner-only
   permissions on Unix.
 
