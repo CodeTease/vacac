@@ -64,8 +64,8 @@
 * [ ] Avoid rebuilding the sorted interior-address index with `qsort` whenever it is needed; maintain it incrementally or use a structure with cheaper updates.
 * [ ] Improve pacing. After a collection `budget = max(live, minimum)` with no growth factor, so the heap can approach 2x live and collect frequently; add an adaptive factor and soft/hard limits.
 * [ ] Evaluate a generational or incremental collector for short-lived strings and vectors, with the non-moving heap retained for pinned/raw-pointer allocations. Bound worst-case pause as a function of live-heap size.
-* [ ] Reduce root-frame bookkeeping: every GC-capable temporary creates a permanent entry alloca and root descriptor for the whole function. Reuse temp slots only after tests prove no stale roots remain.
-* [ ] Avoid redundant root slots: `emit_expression` followed by `emit_indirect_call` roots the same callee twice; deduplicate roots where it is safe.
+* [x] Reduce root-frame bookkeeping: every GC-capable temporary creates a permanent entry alloca and root descriptor for the whole function. Released temporary slots now return to a per-type/per-scanner spare pool at statement and loop boundaries, and the store that reuses a slot happens before any later allocation can collect. `gc/root_reuse.vca` covers 32 sequential temporaries and a loop while asserting the live set, and the IR test pins the resulting frame shape at two temporary slots.
+* [x] Avoid redundant root slots: `emit_expression` followed by `emit_indirect_call` roots the same callee twice; deduplicate roots where it is safe. `emit_indirect_call` now requires the caller to root the callee; the local-call shortcut roots its directly loaded closure, while call-value expressions rely on the existing `emit_expression` root. `gc/call_value.vca` and its IR test cover the callee-as-call-result case.
 
 ## Semantics and integration
 
