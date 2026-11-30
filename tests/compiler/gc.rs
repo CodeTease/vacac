@@ -1,7 +1,8 @@
 use super::common::run_compiler_with_args;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NATIVE_PIN_HELPERS: AtomicUsize = AtomicUsize::new(0);
@@ -25,6 +26,27 @@ fn run_with_gc_settings(program: &Path, settings: &[(&str, &str)]) -> Output {
         command.env(name, value);
     }
     command.output().unwrap()
+}
+
+fn run_with_gc_settings_and_input(
+    program: &Path,
+    settings: &[(&str, &str)],
+    input: &[u8],
+    args: &[&Path],
+) -> Output {
+    let mut command = Command::new(program);
+    clear_gc_environment(&mut command);
+    for &(name, value) in settings {
+        command.env(name, value);
+    }
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
 }
 
 fn build_native_pin_helper() -> (PathBuf, PathBuf) {
@@ -132,6 +154,44 @@ fn precise_native_pin_retains_a_managed_string_across_collections() {
     let stats = String::from_utf8(run.stderr).unwrap();
     assert!(!stats.contains("objects_at_exit=0"), "{stats}");
     assert!(!stats.contains("collections=0 "), "{stats}");
+}
+
+#[test]
+fn precise_runtime_helper_growth_survives_long_inputs() {
+    let input_directory =
+        std::env::temp_dir().join(format!("vacac-gc-helpers-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&input_directory);
+    fs::create_dir_all(&input_directory).unwrap();
+    let long_file = input_directory.join("long.txt");
+    fs::write(&long_file, vec![b'x'; 50_000]).unwrap();
+    let mut long_line = b"line:".to_vec();
+    long_line.extend(std::iter::repeat_n(b'a', 19_990));
+    long_line.extend_from_slice(b"end!!\r\n");
+
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-helpers-{level}");
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/helpers.vca"),
+            &name,
+            &["--gc=precise", level, "-o", "program"],
+        );
+        assert!(compile.status.success(), "{compile:?}");
+        let run = run_with_gc_settings_and_input(
+            &dir.join("program"),
+            &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")],
+            &long_line,
+            &[&long_file],
+        );
+        fs::remove_dir_all(dir).unwrap();
+        assert!(run.status.success(), "{level}: {run:?}");
+        assert_eq!(run.stdout, b"helpers:ok\n", "{level}: {run:?}");
+        let stats = String::from_utf8(run.stderr).unwrap();
+        assert!(!stats.contains("growths=0 "), "{level}: {stats}");
+        assert!(!stats.contains("pre_exit_reclaimed=0 "), "{level}: {stats}");
+        assert!(stats.contains("objects_at_exit=0"), "{level}: {stats}");
+    }
+
+    fs::remove_dir_all(input_directory).unwrap();
 }
 
 #[test]
