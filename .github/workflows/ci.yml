@@ -153,6 +153,11 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      - name: Smoke-test the GC benchmark harness
+        run: |
+          sudo apt-get install -y time
+          python3 bench/run.py target/release/vacac /tmp/vacac-gc-bench --quick --opt O0 --opt O3
+
       - name: Run precise-GC stress fixtures under Valgrind
         run: |
           sudo apt-get install -y valgrind
