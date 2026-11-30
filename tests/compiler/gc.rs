@@ -663,6 +663,12 @@ fn precise_generational_fixtures_reclaim_promote_and_barrier_old_to_young_edges(
         ),
     ] {
         for level in ["-O0", "-O3"] {
+            let (dir, compile) = run_compiler_with_args(
+                fixture,
+                &format!("{name}-{level}"),
+                &["--gc=precise", level, "-o", "program"],
+            );
+            assert!(compile.status.success(), "{name} {level}: {compile:?}");
             let mut settings = vec![
                 ("VACA_GC_GENERATIONAL", "1"),
                 ("VACA_GC_NURSERY", "2048"),
@@ -679,12 +685,7 @@ fn precise_generational_fixtures_reclaim_promote_and_barrier_old_to_young_edges(
                     if stress_minor {
                         settings.push(("VACA_GC_STRESS_MINOR", "1"));
                     }
-                    let run = run_gc_fixture(
-                        fixture,
-                        &format!("{name}-{level}-{verify}-{stress_minor}"),
-                        level,
-                        &settings,
-                    );
+                    let run = run_with_gc_settings(&dir.join("program"), &settings);
                     assert!(
                         run.status.success(),
                         "{name} {level} verify={verify} stress_minor={stress_minor}: {run:?}"
@@ -693,6 +694,7 @@ fn precise_generational_fixtures_reclaim_promote_and_barrier_old_to_young_edges(
                     assert_gc_summary(&stderr);
                 }
             }
+            fs::remove_dir_all(dir).unwrap();
         }
     }
 }
