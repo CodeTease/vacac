@@ -1,0 +1,53 @@
+use std::gc::collect;
+
+extern "C" fn native_pin_at(text: str, offset: i64) -> unit;
+extern "C" fn native_held() -> str;
+extern "C" fn native_unpin() -> unit;
+
+fn main() -> i64 {
+    // Build the interior-address index before the allocation churn below.
+    const seed = "seed:" + "value";
+    native_pin_at(seed, 1);
+    native_unpin();
+
+    const values: Vec<str> = vec_new();
+    let round = 0;
+    while round < 256 {
+        const text = "churn:" + "value";
+        vec_push(values, text);
+        const garbage = "garbage:" + "value";
+        if garbage != "garbage:value" { return 1; }
+        if round % 16 == 0 {
+            collect();
+        }
+        round = round + 1;
+    }
+
+    // Every allocation since the index was built must have been inserted.
+    // Clearing the local leaves the pinned interior address as the only root.
+    let target = "target:" + "value";
+    native_pin_at(target, 3);
+    target = "";
+
+    let more = 0;
+    while more < 256 {
+        const text = "more:" + "value";
+        vec_push(values, text);
+        more = more + 1;
+    }
+    collect();
+
+    // Overwrite freed storage so a missed index insertion is visible instead
+    // of accidentally reading untouched bytes from the old allocation.
+    const padding: Vec<str> = vec_new();
+    let pad = 0;
+    while pad < 64 {
+        vec_push(padding, "padding:" + "value");
+        pad = pad + 1;
+    }
+
+    const held = native_held();
+    if held != "get:value" { return 2; }
+    native_unpin();
+    0
+}

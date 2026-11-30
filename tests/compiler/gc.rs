@@ -768,6 +768,47 @@ fn precise_native_pin_sees_allocations_after_the_index_is_built() {
 }
 
 #[test]
+fn precise_native_interior_pins_survive_allocation_churn() {
+    let (helper_directory, object) = build_native_pin_helper();
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-native-pin-churn-{level}");
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/ffi_pin_churn.vca"),
+            &name,
+            &[
+                "--gc=precise",
+                level,
+                "--link-object",
+                object.to_str().unwrap(),
+                "-o",
+                "program",
+            ],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        for stress in [false, true] {
+            let settings: &[(&str, &str)] = if stress {
+                &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")]
+            } else {
+                &[("VACA_GC_STATS", "1")]
+            };
+            let run = run_with_gc_settings(&dir.join("program"), settings);
+            assert!(run.status.success(), "{level} stress={stress}: {run:?}");
+            let stats = String::from_utf8(run.stderr).unwrap();
+            assert!(
+                !stats.contains("collections=0 "),
+                "{level} stress={stress}: {stats}"
+            );
+            assert!(
+                !stats.contains("pre_exit_reclaimed=0 "),
+                "{level} stress={stress}: {stats}"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    fs::remove_dir_all(helper_directory).unwrap();
+}
+
+#[test]
 fn precise_gc_roots_an_indirect_callee_once() {
     let (dir, compile) = run_compiler_with_args(
         include_str!("gc/call_value.vca"),
