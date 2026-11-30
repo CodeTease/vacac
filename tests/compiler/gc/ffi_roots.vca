@@ -1,0 +1,41 @@
+extern "C" fn native_root_hold(label: str, vector_slot: *const Vec<str>) -> unit;
+extern "C" fn native_root_label() -> str;
+extern "C" fn native_root_vector_slot() -> *const Vec<str>;
+extern "C" fn native_root_release() -> unit;
+
+fn pressure(n: i64) -> unit {
+    for i in 0..n {
+        const data: Vec<str> = vec_new();
+        vec_push(data, "temporary:" + "data");
+        if i % 4 == 0 { continue; }
+    }
+}
+
+fn main() -> i64 {
+    let label = "rooted:" + "label";
+    let vector: Vec<str> = vec_new();
+    vec_push(vector, "first:" + "element");
+    vec_push(vector, "second:" + "element");
+
+    // The C aggregate stores copies of both managed handles. The registered
+    // scanner, not these Vaca locals, must keep them alive from here on.
+    native_root_hold(label, &raw const vector);
+    label = "";
+    vector = vec_new();
+    pressure(128);
+    std::gc::collect();
+
+    const held_label = native_root_label();
+    if held_label != "rooted:label" { return 1; }
+
+    const recovered = *native_root_vector_slot();
+    if len(recovered) != 2 { return 2; }
+    if recovered[0] != "first:element" { return 3; }
+    if recovered[1] != "second:element" { return 4; }
+    println(held_label + ":" + recovered[0] + ":" + recovered[1]);
+
+    native_root_release();
+    pressure(128);
+    std::gc::collect();
+    0
+}

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-static NATIVE_PIN_HELPERS: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_GC_HELPERS: AtomicUsize = AtomicUsize::new(0);
 
 fn clear_gc_environment(command: &mut Command) {
     for name in [
@@ -50,17 +50,17 @@ fn run_with_gc_settings_and_input(
     child.wait_with_output().unwrap()
 }
 
-fn build_native_pin_helper() -> (PathBuf, PathBuf) {
-    let unique = NATIVE_PIN_HELPERS.fetch_add(1, Ordering::Relaxed);
+fn build_native_helper(label: &str, source_text: &str) -> (PathBuf, PathBuf) {
+    let unique = NATIVE_GC_HELPERS.fetch_add(1, Ordering::Relaxed);
     let directory = std::env::temp_dir().join(format!(
-        "vacac-gc-native-pin-helper-{}-{unique}",
+        "vacac-gc-native-{label}-{}-{unique}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("ffi_pin_helper.c");
-    fs::write(&source, include_str!("gc/ffi_pin_helper.c")).unwrap();
-    let object = directory.join("ffi_pin_helper.o");
+    let source = directory.join(format!("{label}.c"));
+    fs::write(&source, source_text).unwrap();
+    let object = directory.join(format!("{label}.o"));
     let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
     let result = Command::new("cc")
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
@@ -78,6 +78,10 @@ fn build_native_pin_helper() -> (PathBuf, PathBuf) {
         String::from_utf8_lossy(&result.stderr)
     );
     (directory, object)
+}
+
+fn build_native_pin_helper() -> (PathBuf, PathBuf) {
+    build_native_helper("pin", include_str!("gc/ffi_pin_helper.c"))
 }
 
 #[test]
@@ -155,6 +159,42 @@ fn precise_native_pin_retains_a_managed_string_across_collections() {
     let stats = String::from_utf8(run.stderr).unwrap();
     assert!(!stats.contains("objects_at_exit=0"), "{stats}");
     assert!(!stats.contains("collections=0 "), "{stats}");
+}
+
+#[test]
+fn precise_native_root_scanner_tracks_managed_aggregates() {
+    let (helper_directory, object) =
+        build_native_helper("root", include_str!("gc/ffi_root_helper.c"));
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-native-roots-{level}");
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/ffi_roots.vca"),
+            &name,
+            &[
+                "--gc=precise",
+                level,
+                "--link-object",
+                object.to_str().unwrap(),
+                "-o",
+                "program",
+            ],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        let run = run_with_gc_settings(
+            &dir.join("program"),
+            &[("VACA_GC_STRESS", "1"), ("VACA_GC_STATS", "1")],
+        );
+        fs::remove_dir_all(dir).unwrap();
+        assert!(run.status.success(), "{level}: {run:?}");
+        assert_eq!(
+            run.stdout, b"rooted:label:first:element:second:element\n",
+            "{level}: {run:?}"
+        );
+        let stats = String::from_utf8(run.stderr).unwrap();
+        assert!(!stats.contains("collections=0 "), "{level}: {stats}");
+        assert!(!stats.contains("pre_exit_reclaimed=0 "), "{level}: {stats}");
+    }
+    fs::remove_dir_all(helper_directory).unwrap();
 }
 
 #[test]
