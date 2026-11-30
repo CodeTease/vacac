@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   boundaries, aggregate and inactive-payload reclamation, interior-pointer
   native pins after later allocations, and heap-pacing settings including
   invalid-value rejection and the hard heap limit.
+- Standard-library byte-buffer growth is audited and documented: runtime
+  helpers pass their previous allocation to `vaca_gc_bytes`, which roots and
+  copies it across a forced collection, and a long-line/long-file fixture
+  exercises `read_line`, `read_to_string`, `slice`, and `to_string` under stress
+  and Valgrind.
 
 ### Fixed
 

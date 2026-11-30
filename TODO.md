@@ -40,7 +40,7 @@
 ## Correctness and root coverage
 
 * [x] Fix the stale sorted address index. `address_index` is built lazily and `index_ready` is not invalidated by `allocate`/`destroy`, so `vaca_gc_pin`/`vaca_gc_unpin` on an interior pointer into a newer allocation can silently miss it (normal marking rebuilds the index at collection start). The index is now invalidated by allocation and sweep, with a native interior-pin regression test that runs both with and without `VACA_GC_STRESS=1`.
-* [ ] Audit generated runtime helpers that keep managed buffers only in native stack slots across possible allocation (`vaca_std_read_line`, `vaca_std_fs_read`, `vaca_std_str_slice`, `vaca_std_i64_to_str`). Growth currently protects the old buffer explicitly; make that invariant explicit and cover long lines/files with stress and Valgrind/ASan.
+* [x] Audit generated runtime helpers that keep managed buffers only in native stack slots across possible allocation (`vaca_std_read_line`, `vaca_std_fs_read`, `vaca_std_str_slice`, `vaca_std_i64_to_str`). The allocator contract now documents that growth passes and protects the previous allocation, and long lines/files are covered under stress at `-O0`/`-O3` and under Valgrind.
 * [x] Lambda callees now root their environment parameter, so capture storage stays reachable independently of the caller's temporary roots and self-referential closures are safe.
 * [x] Add root-liveness tests for statement, branch, match-arm, loop back-edge, and `break`/`continue` boundaries; assert dead objects are reclaimed while the program is still running, not only during the final drain.
 * [x] Add a cycle test (for example a `Vec<fn() -> str>` whose closure captures that vector) and assert the cycle is reclaimed.

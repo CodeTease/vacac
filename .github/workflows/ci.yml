@@ -153,11 +153,14 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Run a precise-GC stress fixture under Valgrind
+      - name: Run precise-GC stress fixtures under Valgrind
         run: |
           sudo apt-get install -y valgrind
           target/release/vacac tests/compiler/gc/growth.vca --gc=precise -O1 -o /tmp/vacac-gc-growth
           VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-growth > /dev/null
+          python3 -c "from pathlib import Path; Path('/tmp/vacac-gc-helpers.txt').write_bytes(b'x' * 50000); Path('/tmp/vacac-gc-helpers.stdin').write_bytes(b'line:' + b'a' * 19990 + b'end!!\r\n')"
+          target/release/vacac tests/compiler/gc/helpers.vca --gc=precise -O1 -o /tmp/vacac-gc-helpers
+          VACA_GC_STRESS=1 valgrind --quiet --error-exitcode=99 --leak-check=full /tmp/vacac-gc-helpers /tmp/vacac-gc-helpers.txt < /tmp/vacac-gc-helpers.stdin > /dev/null
 
       - name: Check and run examples with precise GC
         run: VACAC_GC=precise VACA_GC_STRESS=1 scripts/test-examples.sh
