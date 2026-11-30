@@ -1,0 +1,37 @@
+use std::gc::stats;
+
+extern "C" fn native_store(slot: *mut str, value: str) -> unit;
+
+fn churn(rounds: i64) -> i64 {
+    let index = 0;
+    while index < rounds {
+        const text = "barrier:native:" + "scratch";
+        if text != "barrier:native:scratch" {
+            return 1;
+        }
+        index = index + 1;
+    }
+    0
+}
+
+fn main() -> i64 {
+    let values: Vec<str> = vec_new();
+    for index in 0..5000 {
+        vec_push(values, "barrier:native:" + "value");
+    }
+    const slot = &raw mut values[0];
+    native_store(slot, "barrier:native:" + "young");
+    if churn(3000) != 0 {
+        return 2;
+    }
+    if stats().minor_collections == 0 {
+        return 3;
+    }
+    if values[0] != "barrier:native:young" {
+        return 4;
+    }
+    if values[4999] != "barrier:native:value" {
+        return 5;
+    }
+    0
+}

@@ -371,6 +371,55 @@ fn precise_native_root_scanner_tracks_managed_aggregates() {
 }
 
 #[test]
+fn precise_native_write_barrier_retains_a_young_vector_element() {
+    let (helper_directory, object) = build_native_helper(
+        "write-barrier",
+        include_str!("gc/ffi_write_barrier_helper.c"),
+    );
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-native-write-barrier-{level}");
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/ffi_write_barrier.vca"),
+            &name,
+            &[
+                "--gc=precise",
+                level,
+                "--link-object",
+                object.to_str().unwrap(),
+                "-o",
+                "program",
+            ],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        for (mode, settings) in [
+            (
+                "plain",
+                &[
+                    ("VACA_GC_GENERATIONAL", "1"),
+                    ("VACA_GC_NURSERY", "2048"),
+                    ("VACA_GC_THRESHOLD", "4194304"),
+                    ("VACA_GC_GROWTH", "10000"),
+                ][..],
+            ),
+            (
+                "verify-minor-stress",
+                &[
+                    ("VACA_GC_GENERATIONAL", "1"),
+                    ("VACA_GC_NURSERY", "2048"),
+                    ("VACA_GC_VERIFY", "1"),
+                    ("VACA_GC_STRESS_MINOR", "1"),
+                ][..],
+            ),
+        ] {
+            let run = run_with_gc_settings(&dir.join("program"), settings);
+            assert!(run.status.success(), "{level} {mode}: {run:?}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    fs::remove_dir_all(helper_directory).unwrap();
+}
+
+#[test]
 fn precise_runtime_helper_growth_survives_long_inputs() {
     let input_directory =
         std::env::temp_dir().join(format!("vacac-gc-helpers-{}", std::process::id()));
@@ -629,6 +678,8 @@ fn precise_incremental_fixtures_mutate_roots_and_allocate_during_slices() {
             ("VACA_GC_THRESHOLD", "1024"),
             ("VACA_GC_GROWTH", "0"),
             ("VACA_GC_SLICE_OBJECTS", "16"),
+            ("VACA_GC_STRESS_SLICE", "1"),
+            ("VACA_GC_VERIFY", "1"),
             ("VACA_GC_TRACE", "1"),
             ("VACA_GC_TRACE_SLICES", "1"),
             ("VACA_GC_STATS", "1"),
