@@ -4,11 +4,13 @@
  * A precise-GC build moves neither managed allocations nor their addresses.
  * Native code may keep a managed address after a synchronous Vaca call only
  * after pinning the allocation that contains it, and must unpin it when done.
+ * Native code that owns a struct or array of managed pointers can instead
+ * register a root scanner and mark each field with vaca_gc_mark_address().
  *
- * These functions exist only in precise-GC binaries. Pin and unpin calls are
- * balanced and must run on the single Vaca mutator thread. Pinning has no
- * effect on stack addresses, literals, or native allocations. The header is
- * C11 and C++ compatible.
+ * These functions exist only in precise-GC binaries. Pin, unpin, and root
+ * registration calls are balanced and must run on the single Vaca mutator
+ * thread. Pinning has no effect on stack addresses, literals, or native
+ * allocations. The header is C11 and C++ compatible.
  */
 #ifndef VACA_GC_H
 #define VACA_GC_H
@@ -18,6 +20,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Opaque handle returned by vaca_gc_root_register(). */
+typedef struct vaca_gc_root vaca_gc_root;
+
+/* Called during each collection with the address passed to
+ * vaca_gc_root_register(). The scanner must mark every managed pointer field
+ * with vaca_gc_mark_address(). It must not allocate, collect, or change roots. */
+typedef void (*vaca_gc_scan_fn)(const void *address);
 
 /* Fields accepted by vaca_gc_stat(). Values are process-lifetime counters
  * except for the live size and object count. */
@@ -37,6 +47,17 @@ void vaca_gc_pin(const void *address);
 void vaca_gc_unpin(const void *address);
 void vaca_gc_collect(void);
 int64_t vaca_gc_stat(int64_t field);
+
+/* Register a C-owned aggregate as a GC root. The address and scanner must stay
+ * valid until vaca_gc_root_unregister() is called, and the scanner must mark the
+ * aggregate's managed fields with vaca_gc_mark_address(). Returns a handle used
+ * to unregister the root; registration does not pin the marked allocations. */
+vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan);
+void vaca_gc_root_unregister(vaca_gc_root *root);
+
+/* Mark the managed allocation containing address, if any, as reachable for the
+ * current collection. This is only valid inside a root scanner. */
+void vaca_gc_mark_address(const void *address);
 
 #ifdef __cplusplus
 }

@@ -24,6 +24,14 @@ typedef struct Frame {
     uint64_t count;
 } Frame;
 
+/* Native code may register C-owned aggregates whose fields point into the
+ * managed heap. The scanner callback marks each managed field. */
+struct vaca_gc_root {
+    struct vaca_gc_root *next;
+    const void *address;
+    vaca_gc_scan_fn scan;
+};
+
 typedef struct Object {
     struct Object *next, *work_next;
     Scanner scan;
@@ -45,12 +53,13 @@ typedef struct {
 #define BASE_TOMBSTONE ((Object *)(uintptr_t)1)
 
 static Frame *frames;
+static vaca_gc_root *native_roots;
 static Scanner scan_globals;
 static Object *objects, *work;
 static Object **address_index, **base_index;
 static size_t index_capacity, base_capacity, base_count, base_tombstones;
 static size_t pinned_objects;
-static int index_ready, stress, stats, trace;
+static int index_ready, stress, stats, trace, collecting, finished;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
 static size_t growth_percent = 100, maximum_heap = SIZE_MAX;
 static size_t object_count;
@@ -251,6 +260,49 @@ void vaca_gc_leave(Frame *frame) {
     frames = frame->previous;
 }
 
+/* Register a C-owned aggregate. The scanner runs at every collection with the
+ * same address and must mark each managed field with vaca_gc_mark_address.
+ * Registration itself does not pin the contents; the callback keeps them
+ * reachable while the root remains registered. */
+vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan) {
+    if (finished) {
+        gc_fatal("cannot register a native GC root after finalization");
+    }
+    if (collecting) {
+        gc_fatal("cannot register a native GC root during collection");
+    }
+    if (!address || !scan) {
+        gc_fatal("native GC root registration requires an address and scanner");
+    }
+    vaca_gc_root *root = calloc(1, sizeof(*root));
+    if (!root) {
+        gc_fatal("cannot allocate a native GC root");
+    }
+    root->address = address;
+    root->scan = scan;
+    root->next = native_roots;
+    native_roots = root;
+    return root;
+}
+
+void vaca_gc_root_unregister(vaca_gc_root *root) {
+    if (!root || finished) {
+        return;
+    }
+    if (collecting) {
+        gc_fatal("cannot unregister a native GC root during collection");
+    }
+    vaca_gc_root **link = &native_roots;
+    while (*link && *link != root) {
+        link = &(*link)->next;
+    }
+    if (!*link) {
+        gc_fatal("native GC root is not registered");
+    }
+    *link = root->next;
+    free(root);
+}
+
 static void destroy(Object *object) {
     live_bytes -= offsetof(Object, data) + object->size;
     --object_count;
@@ -263,12 +315,19 @@ static void destroy(Object *object) {
 
 void vaca_gc_finish(void) {
     assert(!frames);
+    finished = 1;
+    collecting = 0;
     uint64_t pre_exit_reclaimed = reclaimed;
     size_t objects_at_exit = object_count;
     while (objects) {
         Object *object = objects;
         objects = object->next;
         destroy(object);
+    }
+    while (native_roots) {
+        vaca_gc_root *root = native_roots;
+        native_roots = root->next;
+        free(root);
     }
     free(address_index);
     free(base_index);
@@ -337,6 +396,9 @@ static void mark(Object *object) {
 
 /* Vectors and closure environments always contain a managed base or NULL. */
 void vaca_gc_mark(const void *base) {
+    if (!collecting) {
+        gc_fatal("vaca_gc_mark called outside a collection");
+    }
     if (base) {
         mark(header(base));
     }
@@ -402,6 +464,9 @@ static Object *find_indexed(const void *pointer) {
 }
 
 void vaca_gc_mark_address(const void *pointer) {
+    if (!collecting) {
+        gc_fatal("vaca_gc_mark_address called outside a collection");
+    }
     Object *object = find_indexed(pointer);
     if (object) {
         mark(object);
@@ -463,6 +528,7 @@ static void collect(CollectionReason reason, Object *protected) {
     uint64_t reclaimed_before = reclaimed;
     ++collections;
     index_ready = 0;
+    collecting = 1;
     mark(protected);
     if (scan_globals) {
         scan_globals(NULL);
@@ -473,6 +539,10 @@ static void collect(CollectionReason reason, Object *protected) {
                 mark(object);
             }
         }
+    }
+    for (vaca_gc_root *root = native_roots; root; root = root->next) {
+        ++roots_scanned;
+        root->scan(root->address);
     }
     for (const Frame *frame = frames; frame; frame = frame->previous) {
         roots_scanned += frame->count;
@@ -499,6 +569,7 @@ static void collect(CollectionReason reason, Object *protected) {
             destroy(object);
         }
     }
+    collecting = 0;
     /* The index contains addresses of objects that may just have been swept. */
     index_ready = 0;
     uint64_t elapsed = now_nanoseconds() - started;
@@ -555,6 +626,9 @@ int64_t vaca_gc_stat(int64_t field) {
  * arguments in a frame; C runtime helpers use this hook when growing a buffer
  * that is not otherwise reachable. */
 static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
+    if (collecting) {
+        gc_fatal("managed allocation during collection");
+    }
     if (!size) {
         size = 1;
     }
