@@ -52,6 +52,7 @@ static size_t index_capacity, base_capacity, base_count, base_tombstones;
 static size_t pinned_objects;
 static int index_ready, stress, stats;
 static size_t minimum_budget = 256 * 1024, budget, debt, live_bytes, peak_bytes;
+static size_t growth_percent = 100, maximum_heap = SIZE_MAX;
 static size_t object_count;
 static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
 static uint64_t pause_nanoseconds, max_pause_nanoseconds;
@@ -72,6 +73,70 @@ _Noreturn void vaca_gc_exit(int status);
 
 static _Noreturn void gc_fatal(const char *message) {
     fprintf(stderr, "vaca: %s\n", message);
+    vaca_gc_exit(1);
+}
+
+static _Noreturn void invalid_setting(const char *name, const char *value, const char *expected) {
+    fprintf(stderr, "vaca: invalid %s value '%s': expected %s\n",
+            name, value ? value : "", expected);
+    vaca_gc_exit(1);
+}
+
+static int parse_decimal(const char *text, size_t *result) {
+    if (!text || !*text) {
+        return 0;
+    }
+    size_t value = 0;
+    for (const char *cursor = text; *cursor; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') {
+            return 0;
+        }
+        unsigned digit = (unsigned)(*cursor - '0');
+        if (value > (SIZE_MAX - digit) / 10) {
+            return 0;
+        }
+        value = value * 10 + digit;
+    }
+    *result = value;
+    return 1;
+}
+
+/* Headroom is the number of managed bytes that may be allocated before the
+ * next collection. The default 100% preserves the historical budget, which
+ * lets the heap approach twice its live size. */
+static size_t heap_budget(size_t live) {
+    size_t headroom;
+    if (!growth_percent) {
+        headroom = 0;
+    } else if (live > SIZE_MAX / growth_percent) {
+        headroom = SIZE_MAX;
+    } else {
+        headroom = live * growth_percent / 100;
+    }
+    if (headroom < minimum_budget) {
+        headroom = minimum_budget;
+    }
+    if (maximum_heap != SIZE_MAX) {
+        if (live >= maximum_heap) {
+            return 0;
+        }
+        size_t remaining = maximum_heap - live;
+        if (headroom > remaining) {
+            headroom = remaining;
+        }
+    }
+    return headroom;
+}
+
+static int exceeds_heap_limit(size_t bytes) {
+    return maximum_heap != SIZE_MAX
+        && (live_bytes > maximum_heap || bytes > maximum_heap - live_bytes);
+}
+
+static _Noreturn void heap_limit_exceeded(size_t requested) {
+    fprintf(stderr, "vaca: managed heap limit exceeded: VACA_GC_MAX_HEAP=%zu"
+                    " live_bytes=%zu requested_bytes=%zu\n",
+            maximum_heap, live_bytes, requested);
     vaca_gc_exit(1);
 }
 
@@ -235,20 +300,30 @@ void vaca_gc_init(Scanner globals) {
     scan_globals = globals;
     stats = getenv("VACA_GC_STATS") != NULL;
     stress = getenv("VACA_GC_STRESS") != NULL;
-    const char *setting = getenv("VACA_GC_THRESHOLD");
-    if (setting && *setting) {
-        size_t value = 0;
-        for (; *setting; ++setting) {
-            if (*setting < '0' || *setting > '9' || value > (SIZE_MAX - 9) / 10) {
-                break;
-            }
-            value = value * 10 + (size_t)(*setting - '0');
+    const char *setting;
+    size_t value;
+    if ((setting = getenv("VACA_GC_THRESHOLD")) != NULL) {
+        if (!parse_decimal(setting, &value) || !value) {
+            invalid_setting("VACA_GC_THRESHOLD", setting,
+                            "a positive decimal byte count");
         }
-        if (!*setting && value) {
-            minimum_budget = value;
-        }
+        minimum_budget = value;
     }
-    budget = minimum_budget;
+    if ((setting = getenv("VACA_GC_GROWTH")) != NULL) {
+        if (!parse_decimal(setting, &value)) {
+            invalid_setting("VACA_GC_GROWTH", setting,
+                            "a non-negative decimal percentage");
+        }
+        growth_percent = value;
+    }
+    if ((setting = getenv("VACA_GC_MAX_HEAP")) != NULL) {
+        if (!parse_decimal(setting, &value) || !value) {
+            invalid_setting("VACA_GC_MAX_HEAP", setting,
+                            "a positive decimal byte count");
+        }
+        maximum_heap = value;
+    }
+    budget = heap_budget(0);
 }
 
 static void mark(Object *object) {
@@ -414,7 +489,7 @@ static void collect(Object *protected) {
  * on the single mutator thread while a root frame is active. */
 void vaca_gc_collect(void) {
     collect(NULL);
-    budget = live_bytes > minimum_budget ? live_bytes : minimum_budget;
+    budget = heap_budget(live_bytes);
     debt = 0;
 }
 
@@ -451,10 +526,13 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected) {
         gc_fatal("managed allocation size overflow");
     }
     size_t bytes = offsetof(Object, data) + (size_t)size;
-    if (stress || debt >= budget || bytes >= budget - debt) {
+    if (stress || debt >= budget || bytes >= budget - debt || exceeds_heap_limit(bytes)) {
         collect(protected);
-        budget = live_bytes > minimum_budget ? live_bytes : minimum_budget;
+        budget = heap_budget(live_bytes);
         debt = 0;
+        if (exceeds_heap_limit(bytes)) {
+            heap_limit_exceeded(bytes);
+        }
     }
     if (bytes > SIZE_MAX - live_bytes || bytes > SIZE_MAX - debt) {
         gc_fatal("managed heap accounting overflow");
