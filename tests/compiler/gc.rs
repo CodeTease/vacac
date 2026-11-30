@@ -221,7 +221,9 @@ fn precise_process_exit_drains_active_frames() {
     assert_eq!(run.status.code(), Some(7));
     assert_eq!(run.stdout, b"exit\n");
     let stats = String::from_utf8(run.stderr).unwrap();
-    assert!(!stats.contains("objects_at_exit=0"), "{stats}");
+    let summary = assert_gc_summary(&stats);
+    let objects_at_exit: u64 = trace_field(summary, "objects_at_exit=").parse().unwrap();
+    assert!(objects_at_exit > 0, "{summary}");
 }
 
 #[test]
@@ -1155,9 +1157,11 @@ fn precise_gc_failure_diagnostics_identify_the_failed_operation_and_heap_state()
             stderr.contains(&format!("objects_at_exit={objects}")),
             "failure must still drain the heap: {mode}: {stderr}"
         );
-        assert!(
-            stderr.contains("vaca_gc allocations="),
-            "failure must keep the exit summary: {mode}: {stderr}"
+        let summary = assert_gc_summary(&stderr);
+        assert_eq!(
+            trace_field(summary, "objects_at_exit="),
+            objects,
+            "{mode}: {summary}"
         );
     }
     fs::remove_dir_all(directory).unwrap();
