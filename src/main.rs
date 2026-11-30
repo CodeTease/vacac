@@ -550,6 +550,9 @@ fn link_object(
         let source = runtime.path().join("gc.c");
         std::fs::write(&source, include_bytes!("../runtime/gc.c"))
             .map_err(|e| Diagnostic::new(format!("could not write GC runtime source: {e}")))?;
+        let header = runtime.path().join("vaca_gc.h");
+        std::fs::write(&header, include_bytes!("../runtime/vaca_gc.h"))
+            .map_err(|e| Diagnostic::new(format!("could not write GC runtime header: {e}")))?;
         command.args(["-std=c11", "-O2"]).arg(source);
     }
     for path in link_search {

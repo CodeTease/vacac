@@ -138,6 +138,60 @@ fn precise_vector_growth_and_nested_captures_survive_stress() {
     }
 }
 
+fn run_gc_source(source: &str, name: &str, level: &str, stress: bool) -> std::process::Output {
+    let (dir, compile) =
+        run_compiler_with_args(source, name, &["--gc=precise", level, "-o", "program"]);
+    assert!(compile.status.success(), "{compile:?}");
+    let mut command = Command::new(dir.join("program"));
+    command.env_remove("VACA_GC_STRESS");
+    if stress {
+        command.env("VACA_GC_STRESS", "1");
+    }
+    let run = command.output().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    run
+}
+
+#[test]
+fn precise_gc_stats_and_explicit_collection_are_observable() {
+    for level in ["-O0", "-O3"] {
+        let run = run_gc_source(
+            include_str!("gc/stats.vca"),
+            &format!("precise-stats-{level}"),
+            level,
+            false,
+        );
+        assert!(run.status.success(), "{run:?}");
+        assert!(run.stdout.is_empty(), "{run:?}");
+    }
+}
+
+#[test]
+fn precise_gc_api_degrades_safely_without_precise_gc() {
+    let (dir, compile) = run_compiler_with_args(
+        r#"
+            use std::gc::{collect, is_precise, stats};
+            fn main() -> i64 {
+                if is_precise() { return 1; }
+                collect();
+                let snapshot = stats();
+                if snapshot.live_bytes != 0 || snapshot.object_count != 0 { return 2; }
+                if snapshot.collections != 0 || snapshot.reclaimed != 0 { return 3; }
+                0
+            }
+        "#,
+        "precise-gc-api-off",
+        &["--gc=off", "-O3", "-o", "program"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let run = Command::new(dir.join("program"))
+        .env_remove("VACA_GC_STRESS")
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(run.status.success(), "{run:?}");
+}
+
 #[test]
 fn precise_gc_cli_mode_is_validated() {
     for (name, args, diagnostic) in [

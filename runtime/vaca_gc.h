@@ -13,12 +13,30 @@
 #ifndef VACA_GC_H
 #define VACA_GC_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* Fields accepted by vaca_gc_stat(). Values are process-lifetime counters
+ * except for the live size and object count. */
+enum {
+    VACA_GC_STAT_LIVE_BYTES = 0,
+    VACA_GC_STAT_OBJECT_COUNT = 1,
+    VACA_GC_STAT_ALLOCATIONS = 2,
+    VACA_GC_STAT_GROWTHS = 3,
+    VACA_GC_STAT_COLLECTIONS = 4,
+    VACA_GC_STAT_RECLAIMED = 5,
+    VACA_GC_STAT_PEAK_BYTES = 6,
+    VACA_GC_STAT_PAUSE_NANOSECONDS = 7,
+    VACA_GC_STAT_MAX_PAUSE_NANOSECONDS = 8
+};
+
 void vaca_gc_pin(const void *address);
 void vaca_gc_unpin(const void *address);
+void vaca_gc_collect(void);
+int64_t vaca_gc_stat(int64_t field);
 
 #ifdef __cplusplus
 }

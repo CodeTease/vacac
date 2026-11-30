@@ -1,0 +1,18 @@
+use std::gc::{collect, is_precise, stats};
+
+fn main() -> i64 {
+    if !is_precise() { return 1; }
+    collect();
+    let before = stats();
+    let text = "stats:" + "value";
+    let live = stats();
+    if live.object_count <= before.object_count { return 2; }
+    text = "";
+    collect();
+    let after = stats();
+    if after.object_count != before.object_count { return 3; }
+    if after.collections != before.collections + 1 { return 4; }
+    if after.reclaimed <= before.reclaimed { return 5; }
+    if after.live_bytes > live.live_bytes { return 6; }
+    0
+}

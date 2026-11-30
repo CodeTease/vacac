@@ -46,6 +46,8 @@ impl<'ctx> Codegen<'ctx> {
             ("vaca_gc_leave", void.fn_type(&[ptr.into()], false)),
             ("vaca_gc_init", void.fn_type(&[ptr.into()], false)),
             ("vaca_gc_finish", void.fn_type(&[], false)),
+            ("vaca_gc_collect", void.fn_type(&[], false)),
+            ("vaca_gc_stat", int.fn_type(&[int.into()], false)),
             ("vaca_gc_mark", void.fn_type(&[ptr.into()], false)),
             ("vaca_gc_mark_address", void.fn_type(&[ptr.into()], false)),
         ] {

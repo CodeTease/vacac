@@ -19,6 +19,7 @@ pub(super) fn files() -> Vec<(PathBuf, &'static str)> {
             "collections.vca",
             include_str!("../../stdlib/std/collections.vca"),
         ),
+        ("gc.vca", include_str!("../../stdlib/std/gc.vca")),
         ("mod.vca", include_str!("../../stdlib/std/mod.vca")),
     ]
     .into_iter()

@@ -64,6 +64,9 @@ impl<'ctx> Codegen<'ctx> {
         if uses_std_module("std::fs") {
             codegen.emit_std_fs_builtins(program)?;
         }
+        if uses_std_module("std::gc") {
+            codegen.emit_std_gc_builtins()?;
+        }
         if !precise_gc {
             codegen.emit_vector_runtime()?;
         }

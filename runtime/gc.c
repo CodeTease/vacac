@@ -9,6 +9,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "vaca_gc.h"
+
 typedef void (*Scanner)(const void *);
 
 typedef struct {
@@ -402,6 +404,39 @@ static void collect(Object *protected) {
     pause_nanoseconds += elapsed;
     if (elapsed > max_pause_nanoseconds) {
         max_pause_nanoseconds = elapsed;
+    }
+}
+
+/* Explicit collection is safe from generated code and native code that runs
+ * on the single mutator thread while a root frame is active. */
+void vaca_gc_collect(void) {
+    collect(NULL);
+    budget = live_bytes > minimum_budget ? live_bytes : minimum_budget;
+    debt = 0;
+}
+
+int64_t vaca_gc_stat(int64_t field) {
+    switch (field) {
+    case VACA_GC_STAT_LIVE_BYTES:
+        return (int64_t)live_bytes;
+    case VACA_GC_STAT_OBJECT_COUNT:
+        return (int64_t)object_count;
+    case VACA_GC_STAT_ALLOCATIONS:
+        return (int64_t)allocations;
+    case VACA_GC_STAT_GROWTHS:
+        return (int64_t)growths;
+    case VACA_GC_STAT_COLLECTIONS:
+        return (int64_t)collections;
+    case VACA_GC_STAT_RECLAIMED:
+        return (int64_t)reclaimed;
+    case VACA_GC_STAT_PEAK_BYTES:
+        return (int64_t)peak_bytes;
+    case VACA_GC_STAT_PAUSE_NANOSECONDS:
+        return (int64_t)pause_nanoseconds;
+    case VACA_GC_STAT_MAX_PAUSE_NANOSECONDS:
+        return (int64_t)max_pause_nanoseconds;
+    default:
+        return 0;
     }
 }
 

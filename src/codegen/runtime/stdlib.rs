@@ -1638,4 +1638,68 @@ impl<'ctx> Codegen<'ctx> {
         );
         Ok(())
     }
+
+    pub(in crate::codegen) fn emit_std_gc_builtins(&mut self) -> Result<(), Diagnostic> {
+        let void_type = self.context.void_type();
+        let i64_type = self.i64_type();
+
+        let collect =
+            self.module
+                .add_function("vaca_std_gc_collect", void_type.fn_type(&[], false), None);
+        let entry = self.context.append_basic_block(collect, "entry");
+        self.builder.position_at_end(entry);
+        if self.precise_gc {
+            self.builder
+                .build_call(self.gc_runtime("vaca_gc_collect"), &[], "gc.collect")
+                .map_err(|error| error.to_string())?;
+        }
+        self.builder
+            .build_return(None)
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_gc_collect".into(), collect);
+        self.signatures
+            .insert("__std_gc_collect".into(), (vec![], ValueType::Unit));
+
+        let is_precise =
+            self.module
+                .add_function("vaca_std_gc_is_precise", i64_type.fn_type(&[], false), None);
+        let entry = self.context.append_basic_block(is_precise, "entry");
+        self.builder.position_at_end(entry);
+        let precise = i64_type.const_int(u64::from(self.precise_gc), false);
+        self.builder
+            .build_return(Some(&precise))
+            .map_err(|error| error.to_string())?;
+        self.functions
+            .insert("__std_gc_is_precise".into(), is_precise);
+        self.signatures
+            .insert("__std_gc_is_precise".into(), (vec![], ValueType::I64));
+
+        let stat = self.module.add_function(
+            "vaca_std_gc_stat",
+            i64_type.fn_type(&[i64_type.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(stat, "entry");
+        self.builder.position_at_end(entry);
+        let field = stat.get_nth_param(0).ok_or("missing GC statistic field")?;
+        let value = if self.precise_gc {
+            self.builder
+                .build_call(self.gc_runtime("vaca_gc_stat"), &[field.into()], "gc.stat")
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("vaca_gc_stat returned void")?
+        } else {
+            i64_type.const_zero().into()
+        };
+        self.builder
+            .build_return(Some(&value))
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_gc_stat".into(), stat);
+        self.signatures.insert(
+            "__std_gc_stat".into(),
+            (vec![ValueType::I64], ValueType::I64),
+        );
+        Ok(())
+    }
 }

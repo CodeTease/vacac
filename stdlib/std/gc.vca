@@ -1,0 +1,36 @@
+pub struct GcStats {
+    live_bytes: i64,
+    object_count: i64,
+    allocations: i64,
+    growths: i64,
+    collections: i64,
+    reclaimed: i64,
+    peak_bytes: i64,
+    pause_nanoseconds: i64,
+    max_pause_nanoseconds: i64,
+}
+
+/// True when the program was built with `--gc=precise`.
+pub fn is_precise() -> bool {
+    __std_gc_is_precise() != 0
+}
+
+/// Run a collection now. This is a no-op when `is_precise()` is false.
+pub fn collect() -> unit {
+    __std_gc_collect()
+}
+
+/// Snapshot the collector counters. All fields are zero without precise GC.
+pub fn stats() -> GcStats {
+    GcStats {
+        live_bytes: __std_gc_stat(0),
+        object_count: __std_gc_stat(1),
+        allocations: __std_gc_stat(2),
+        growths: __std_gc_stat(3),
+        collections: __std_gc_stat(4),
+        reclaimed: __std_gc_stat(5),
+        peak_bytes: __std_gc_stat(6),
+        pause_nanoseconds: __std_gc_stat(7),
+        max_pause_nanoseconds: __std_gc_stat(8),
+    }
+}
