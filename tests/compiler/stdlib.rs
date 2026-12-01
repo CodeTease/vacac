@@ -469,6 +469,18 @@ fn math_float_transcendentals_and_special_operations_work() {
             if !close_f32(atan2_f32(1.0f32, 1.0f32), 0.7853982f32) { return 18; }
             if !close_f32(hypot_f32(3.0f32, 4.0f32), 5.0f32) { return 19; }
             if copysign_f32(2.0f32, -0.0f32) != -2.0f32 { return 20; }
+            let infinity = 1.0 / 0.0;
+            let nan = 0.0 / 0.0;
+            if hypot(-infinity, 3.0) != infinity { return 21; }
+            if hypot(infinity, nan) != infinity || hypot(nan, infinity) != infinity { return 22; }
+            if hypot(nan, 0.0) == hypot(nan, 0.0) { return 23; }
+            if hypot(0.0, nan) == hypot(0.0, nan) { return 24; }
+            let infinity_f32 = 1.0f32 / 0.0f32;
+            let nan_f32 = 0.0f32 / 0.0f32;
+            if hypot_f32(-infinity_f32, 3.0f32) != infinity_f32 { return 25; }
+            if hypot_f32(infinity_f32, nan_f32) != infinity_f32 || hypot_f32(nan_f32, infinity_f32) != infinity_f32 { return 26; }
+            if hypot_f32(nan_f32, 0.0f32) == hypot_f32(nan_f32, 0.0f32) { return 27; }
+            if hypot_f32(0.0f32, nan_f32) == hypot_f32(0.0f32, nan_f32) { return 28; }
             0
         }
         "#,

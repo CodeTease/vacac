@@ -220,6 +220,13 @@ pub fn atan2_f32(y: f32, x: f32) -> f32 {
 pub fn hypot(x: f64, y: f64) -> f64 {
     let first = abs_f64(x);
     let second = abs_f64(y);
+    let infinity = 1.0 / 0.0;
+    if first == infinity || second == infinity {
+        return infinity;
+    }
+    if first != first || second != second {
+        return first + second;
+    }
     let large = if first > second { first } else { second };
     let small = if first > second { second } else { first };
     if large == 0.0 {
@@ -232,6 +239,13 @@ pub fn hypot(x: f64, y: f64) -> f64 {
 pub fn hypot_f32(x: f32, y: f32) -> f32 {
     let first = abs_f32(x);
     let second = abs_f32(y);
+    let infinity = 1.0f32 / 0.0f32;
+    if first == infinity || second == infinity {
+        return infinity;
+    }
+    if first != first || second != second {
+        return first + second;
+    }
     let large = if first > second { first } else { second };
     let small = if first > second { second } else { first };
     if large == 0.0f32 {
