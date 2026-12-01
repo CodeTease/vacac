@@ -443,12 +443,20 @@ fn reject_output_collisions(
     Ok(())
 }
 
+/// C library symbols checked by the precise GC runtime before this table.
+const PRECISE_GC_LIBC_SYMBOLS: &[&str] = &["clock_gettime", "getenv"];
+
 /// The native standard-library runtime is linked into every executable, so a
 /// root Vaca function with one of its C dependency names would replace the
 /// libc symbol that the runtime calls.
-fn reject_native_runtime_collisions(program: &parser::Program) -> Result<(), Diagnostic> {
+fn reject_native_runtime_collisions(
+    program: &parser::Program,
+    precise_gc: bool,
+) -> Result<(), Diagnostic> {
     for function in &program.functions {
-        if NATIVE_STDLIB_LIBC_SYMBOLS.contains(&function.name.as_str()) {
+        if NATIVE_STDLIB_LIBC_SYMBOLS.contains(&function.name.as_str())
+            && (!precise_gc || !PRECISE_GC_LIBC_SYMBOLS.contains(&function.name.as_str()))
+        {
             return Err(Diagnostic::at(
                 function.span.into(),
                 format!(
@@ -507,7 +515,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
             e.with_file(file.clone())
         }
     })?;
-    reject_native_runtime_collisions(&program)?;
+    reject_native_runtime_collisions(&program, precise_gc)?;
 
     match mode {
         OutputMode::Check => {
