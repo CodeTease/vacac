@@ -112,7 +112,7 @@ fn string_text_helpers_cover_trim_split_join_replace_and_unicode() {
             let parsed_true = parse_bool("true");
             let parsed_false = parse_bool("false");
             if match parsed_true { Some(value) => { !value }, None => { true } } { return 20; }
-            if match parsed_false { Some(value) => { value }, None => { false } } { return 21; }
+            if match parsed_false { Some(value) => { value }, None => { true } } { return 21; }
             if match parse_bool("TRUE") { Some(_) => { true }, None => { false } } { return 22; }
             0
         }
