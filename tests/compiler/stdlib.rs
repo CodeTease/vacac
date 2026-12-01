@@ -76,6 +76,53 @@ fn string_helpers_validate_ranges_and_convert_integers() {
 }
 
 #[test]
+fn string_text_helpers_cover_trim_split_join_replace_and_unicode() {
+    let result = compile_and_run(
+        r#"
+        use std::str::{char_count, find_all, is_empty, join, parse_bool, repeat, replace, reverse, rfind, split, split_whitespace, strip_prefix, strip_suffix, to_ascii_lower, to_ascii_upper, trim, trim_end, trim_start};
+
+        fn main() -> i64 {
+            if trim("  hi \n") != "hi" { return 1; }
+            if trim_start("  hi ") != "hi " { return 2; }
+            if trim_end(" hi  ") != " hi" { return 3; }
+            if !is_empty("") || is_empty("x") { return 4; }
+            let pref = match strip_prefix("hello", "he") { Some(v) => { v }, None => { "?" } };
+            let suff = match strip_suffix("hello", "lo") { Some(v) => { v }, None => { "?" } };
+            if pref != "llo" || suff != "hel" { return 5; }
+            if match strip_prefix("hello", "xx") { Some(_) => { true }, None => { false } } { return 6; }
+            let parts = split("a,b,c", ",");
+            if len(parts) != 3 || parts[0] != "a" || parts[1] != "b" || parts[2] != "c" { return 7; }
+            let chars = split("hé", "");
+            if len(chars) != 2 || chars[0] != "h" || chars[1] != "é" { return 8; }
+            let words = split_whitespace("  a\tb\n c ");
+            if len(words) != 3 || words[0] != "a" || words[2] != "c" { return 9; }
+            if join(words, "-") != "a-b-c" { return 10; }
+            if replace("a-b-a", "a", "x") != "x-b-x" { return 11; }
+            let last = match rfind("abcabc", "bc") { Some(v) => { v }, None => { -1 } };
+            if last != 4 { return 12; }
+            let all = find_all("aaaa", "aa");
+            if len(all) != 2 || all[0] != 0 || all[1] != 2 { return 13; }
+            let rep = match repeat("ab", 3) { Some(v) => { v }, None => { "" } };
+            if rep != "ababab" { return 14; }
+            if match repeat("x", -1) { Some(_) => { true }, None => { false } } { return 15; }
+            if to_ascii_upper("héllo") != "HéLLO" { return 16; }
+            if to_ascii_lower("HÉLLO") != "hÉllo" { return 17; }
+            if reverse("héllo") != "olléh" { return 18; }
+            if char_count("héllo") != 5 { return 19; }
+            let parsed_true = parse_bool("true");
+            let parsed_false = parse_bool("false");
+            if match parsed_true { Some(value) => { !value }, None => { true } } { return 20; }
+            if match parsed_false { Some(value) => { value }, None => { false } } { return 21; }
+            if match parse_bool("TRUE") { Some(_) => { true }, None => { false } } { return 22; }
+            0
+        }
+        "#,
+        "stdlib-string-text-helpers",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn vector_helpers_mutate_grow_shrink_and_sort() {
     let result = compile_and_run(
         r#"

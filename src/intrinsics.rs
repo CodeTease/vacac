@@ -307,6 +307,24 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         IntrinsicType::Str,
     ),
     fixed(
+        "__std_str_ascii_upper",
+        "std::str",
+        &[IntrinsicType::Str],
+        IntrinsicType::Str,
+    ),
+    fixed(
+        "__std_str_ascii_lower",
+        "std::str",
+        &[IntrinsicType::Str],
+        IntrinsicType::Str,
+    ),
+    fixed(
+        "__std_str_reverse",
+        "std::str",
+        &[IntrinsicType::Str],
+        IntrinsicType::Str,
+    ),
+    fixed(
         "__std_exit",
         "std::process",
         &[IntrinsicType::I64],

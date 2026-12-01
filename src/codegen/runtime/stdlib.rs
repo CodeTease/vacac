@@ -40,6 +40,7 @@ impl<'ctx> Codegen<'ctx> {
         )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i8_type = self.context.i8_type();
+        let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
         let str_type = pointer.fn_type(&[pointer.into()], false);
         let strlen = self
@@ -437,6 +438,414 @@ impl<'ctx> Codegen<'ctx> {
                 ),
             );
         }
+
+        let strlen = self
+            .module
+            .get_function("strlen")
+            .ok_or("missing strlen runtime function")?;
+        let memcpy = self
+            .module
+            .get_function("memcpy")
+            .ok_or("missing memcpy runtime function")?;
+        let allocate = self.byte_allocator()?;
+        for (name, symbol, upper) in [
+            ("__std_str_ascii_upper", "vaca_std_str_ascii_upper", true),
+            ("__std_str_ascii_lower", "vaca_std_str_ascii_lower", false),
+        ] {
+            let function =
+                self.module
+                    .add_function(symbol, pointer.fn_type(&[pointer.into()], false), None);
+            let entry = self.context.append_basic_block(function, "entry");
+            let condition = self.context.append_basic_block(function, "case.condition");
+            let body = self.context.append_basic_block(function, "case.body");
+            let finish = self.context.append_basic_block(function, "case.finish");
+            self.builder.position_at_end(entry);
+            let value = function
+                .get_nth_param(0)
+                .ok_or("missing string")?
+                .into_pointer_value();
+            let length = self
+                .builder
+                .build_call(strlen, &[value.into()], "case.length")
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("strlen returned void")?
+                .into_int_value();
+            let allocation_size = self
+                .builder
+                .build_int_add(length, i64_type.const_int(1, false), "case.size")
+                .map_err(|error| error.to_string())?;
+            let result = self
+                .builder
+                .build_call(
+                    allocate,
+                    &[pointer.const_null().into(), allocation_size.into()],
+                    "case.buffer",
+                )
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("allocator returned void")?
+                .into_pointer_value();
+            let index_slot = self
+                .builder
+                .build_alloca(i64_type, "case.index")
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(index_slot, i64_type.const_zero())
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_unconditional_branch(condition)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(condition);
+            let index = self
+                .builder
+                .build_load(i64_type, index_slot, "case.current")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let done = self
+                .builder
+                .build_int_compare(IntPredicate::SGE, index, length, "case.done")
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_conditional_branch(done, finish, body)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(body);
+            let source = unsafe {
+                self.builder
+                    .build_gep(i8_type, value, &[index], "case.source")
+            }
+            .map_err(|error| error.to_string())?;
+            let byte = self
+                .builder
+                .build_load(i8_type, source, "case.byte")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let wide = self
+                .builder
+                .build_int_z_extend(byte, i32_type, "case.wide")
+                .map_err(|error| error.to_string())?;
+            let lower = if upper {
+                i32_type.const_int(u64::from(b'a'), false)
+            } else {
+                i32_type.const_int(u64::from(b'A'), false)
+            };
+            let upper_bound = if upper {
+                i32_type.const_int(u64::from(b'z'), false)
+            } else {
+                i32_type.const_int(u64::from(b'Z'), false)
+            };
+            let at_least = self
+                .builder
+                .build_int_compare(IntPredicate::SGE, wide, lower, "case.at.least")
+                .map_err(|error| error.to_string())?;
+            let at_most = self
+                .builder
+                .build_int_compare(IntPredicate::SLE, wide, upper_bound, "case.at.most")
+                .map_err(|error| error.to_string())?;
+            let in_range = self
+                .builder
+                .build_and(at_least, at_most, "case.in.range")
+                .map_err(|error| error.to_string())?;
+            let delta = i32_type.const_int(32, false);
+            let shifted = if upper {
+                self.builder
+                    .build_int_sub(wide, delta, "case.shifted")
+                    .map_err(|error| error.to_string())?
+            } else {
+                self.builder
+                    .build_int_add(wide, delta, "case.shifted")
+                    .map_err(|error| error.to_string())?
+            };
+            let converted = self
+                .builder
+                .build_select(in_range, shifted, wide, "case.converted")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let narrowed = self
+                .builder
+                .build_int_truncate(converted, i8_type, "case.narrowed")
+                .map_err(|error| error.to_string())?;
+            let destination = unsafe {
+                self.builder
+                    .build_gep(i8_type, result, &[index], "case.destination")
+            }
+            .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(destination, narrowed)
+                .map_err(|error| error.to_string())?;
+            let next = self
+                .builder
+                .build_int_add(index, i64_type.const_int(1, false), "case.next")
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(index_slot, next)
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_unconditional_branch(condition)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(finish);
+            let terminator = unsafe {
+                self.builder
+                    .build_gep(i8_type, result, &[length], "case.terminator")
+            }
+            .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(terminator, i8_type.const_zero())
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_return(Some(&result))
+                .map_err(|error| error.to_string())?;
+            self.functions.insert(name.into(), function);
+            self.signatures
+                .insert(name.into(), (vec![ValueType::Str], ValueType::Str));
+        }
+
+        let reverse = self.module.add_function(
+            "vaca_std_str_reverse",
+            pointer.fn_type(&[pointer.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(reverse, "entry");
+        let outer = self.context.append_basic_block(reverse, "reverse.outer");
+        let scan = self.context.append_basic_block(reverse, "reverse.scan");
+        let previous = self.context.append_basic_block(reverse, "reverse.previous");
+        let copy = self.context.append_basic_block(reverse, "reverse.copy");
+        let finish = self.context.append_basic_block(reverse, "reverse.finish");
+        self.builder.position_at_end(entry);
+        let value = reverse
+            .get_nth_param(0)
+            .ok_or("missing string")?
+            .into_pointer_value();
+        let length = self
+            .builder
+            .build_call(strlen, &[value.into()], "reverse.length")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("strlen returned void")?
+            .into_int_value();
+        let allocation_size = self
+            .builder
+            .build_int_add(length, i64_type.const_int(1, false), "reverse.size")
+            .map_err(|error| error.to_string())?;
+        let result = self
+            .builder
+            .build_call(
+                allocate,
+                &[pointer.const_null().into(), allocation_size.into()],
+                "reverse.buffer",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("allocator returned void")?
+            .into_pointer_value();
+        let source_slot = self
+            .builder
+            .build_alloca(i64_type, "reverse.source")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(source_slot, length)
+            .map_err(|error| error.to_string())?;
+        let destination_slot = self
+            .builder
+            .build_alloca(i64_type, "reverse.destination")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(destination_slot, i64_type.const_zero())
+            .map_err(|error| error.to_string())?;
+        let start_slot = self
+            .builder
+            .build_alloca(i64_type, "reverse.start")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(outer)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(outer);
+        let source_index = self
+            .builder
+            .build_load(i64_type, source_slot, "reverse.source.value")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let empty = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLE,
+                source_index,
+                i64_type.const_zero(),
+                "reverse.empty",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(empty, finish, scan)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(scan);
+        let start = self
+            .builder
+            .build_int_sub(
+                source_index,
+                i64_type.const_int(1, false),
+                "reverse.start.value",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(start_slot, start)
+            .map_err(|error| error.to_string())?;
+        let scan_condition = self
+            .context
+            .append_basic_block(reverse, "reverse.scan.condition");
+        self.builder
+            .build_unconditional_branch(scan_condition)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(scan_condition);
+        let start = self
+            .builder
+            .build_load(i64_type, start_slot, "reverse.scan.start")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let at_start = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLE,
+                start,
+                i64_type.const_zero(),
+                "reverse.at.start",
+            )
+            .map_err(|error| error.to_string())?;
+        let start_address = unsafe {
+            self.builder
+                .build_gep(i8_type, value, &[start], "reverse.scan.address")
+        }
+        .map_err(|error| error.to_string())?;
+        let start_byte = self
+            .builder
+            .build_load(i8_type, start_address, "reverse.scan.byte")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let continuation_mask = i8_type.const_int(0xC0, false);
+        let masked = self
+            .builder
+            .build_and(start_byte, continuation_mask, "reverse.scan.masked")
+            .map_err(|error| error.to_string())?;
+        let is_continuation = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                masked,
+                i8_type.const_int(0x80, false),
+                "reverse.scan.continuation",
+            )
+            .map_err(|error| error.to_string())?;
+        let scan_done = self
+            .builder
+            .build_or(
+                at_start,
+                self.builder
+                    .build_not(is_continuation, "reverse.scan.not")
+                    .map_err(|error| error.to_string())?,
+                "reverse.scan.done",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(scan_done, copy, previous)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(previous);
+        let start = self
+            .builder
+            .build_load(i64_type, start_slot, "reverse.previous.start")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let previous_start = self
+            .builder
+            .build_int_sub(
+                start,
+                i64_type.const_int(1, false),
+                "reverse.previous.value",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(start_slot, previous_start)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(scan_condition)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(copy);
+        let start = self
+            .builder
+            .build_load(i64_type, start_slot, "reverse.copy.start")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let segment = self
+            .builder
+            .build_int_sub(source_index, start, "reverse.segment")
+            .map_err(|error| error.to_string())?;
+        let destination_index = self
+            .builder
+            .build_load(i64_type, destination_slot, "reverse.copy.destination")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let destination = unsafe {
+            self.builder.build_gep(
+                i8_type,
+                result,
+                &[destination_index],
+                "reverse.copy.address",
+            )
+        }
+        .map_err(|error| error.to_string())?;
+        let segment_source = unsafe {
+            self.builder
+                .build_gep(i8_type, value, &[start], "reverse.copy.source")
+        }
+        .map_err(|error| error.to_string())?;
+        self.builder
+            .build_call(
+                memcpy,
+                &[destination.into(), segment_source.into(), segment.into()],
+                "reverse.copy",
+            )
+            .map_err(|error| error.to_string())?;
+        let next_destination = self
+            .builder
+            .build_int_add(destination_index, segment, "reverse.next.destination")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(destination_slot, next_destination)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(source_slot, start)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(outer)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(finish);
+        let terminator = unsafe {
+            self.builder
+                .build_gep(i8_type, result, &[length], "reverse.terminator")
+        }
+        .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(terminator, i8_type.const_zero())
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_return(Some(&result))
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_str_reverse".into(), reverse);
+        self.signatures.insert(
+            "__std_str_reverse".into(),
+            (vec![ValueType::Str], ValueType::Str),
+        );
         Ok(())
     }
 
