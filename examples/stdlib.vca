@@ -1,5 +1,6 @@
-use std::collections::{HashMap, hash_map_get, hash_map_insert, hash_map_new};
-use std::str::{parse_i64, to_string};
+use std::collections::{Deque, HashMap, HashSet, deque_new, deque_pop_front, deque_push_back, hash_map_get, hash_map_insert, hash_map_new, hash_set_insert, hash_set_len, hash_set_new};
+use std::math::{max, sqrt};
+use std::str::{join, parse_i64, split, to_string, to_string_f64, trim};
 use std::vec::vec_sort;
 
 fn main() -> i64 {
@@ -9,10 +10,14 @@ fn main() -> i64 {
     vec_push(words, "library");
     vec_sort(words);
     for word in words {
-        println(word);
+        print(word);
+        print(" ");
     }
+    println("");
+    println(join(split(trim("  a, b, c  "), ", "), "-"));
+    println(to_string_f64(sqrt(81.0)));
 
-    let numbers: HashMap<i64, i64> = hash_map_new::<i64, i64>();
+    let numbers: HashMap<i64, i64> = hash_map_new();
     hash_map_insert(numbers, 1, 40);
     hash_map_insert(numbers, 2, 2);
     let first = match hash_map_get(numbers, 1) {
@@ -24,5 +29,18 @@ fn main() -> i64 {
         None => { -1 },
     };
     println(to_string(first + second));
+
+    let seen: HashSet<str> = hash_set_new();
+    hash_set_insert(seen, "vaca");
+    hash_set_insert(seen, "vaca");
+    println(to_string(hash_set_len(seen)));
+
+    let queue: Deque<i64> = deque_new();
+    deque_push_back(queue, max(3, 4));
+    let front = match deque_pop_front(queue) {
+        Some(value) => { value },
+        None => { -1 },
+    };
+    println(to_string(front));
     0
 }

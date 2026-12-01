@@ -43,7 +43,7 @@ target/release/vacac examples/factorial.vca --run
 target/release/vacac app.vca --run -- alpha "two words"
 ```
 
-`std::env::args()` returns the running program's argument vector: its own program name (`argv[0]`) followed by the forwarded arguments after `--`. Compiler flags and the source path are not included. It returns `Err(ArgsError::NotUnicode(index))` if any argument is not valid UTF-8, where `index` identifies the first such argument. Program arguments are rejected outside `--run`.
+`std::env::args()` returns the running program's argument vector: its own program name (`argv[0]`) followed by the forwarded arguments after `--`. Compiler flags and the source path are not included. It returns `Err(ArgsError { index })` if any argument is not valid UTF-8, where `index` identifies the first such argument. Program arguments are rejected outside `--run`.
 
 ## Checking a program
 
@@ -239,12 +239,20 @@ entry points for C code that retains managed addresses after a call, plus
 `vaca_gc_mark_address` for a native scanner that roots a C-owned aggregate; see
 [C FFI](c-ffi.md#precise-gc) for the rules.
 
-`vacac` automatically compiles and links the bundled C runtime for executables
-and `--run`. When relinking a retained `.o` yourself, include the matching
-[`runtime/gc.c`](../runtime/gc.c), for example
-`cc -std=c11 -O2 app.o runtime/gc.c -lm -o app`. Emitted LLVM IR declares the
-same runtime ABI and needs the same support when linked. See [C FFI](c-ffi.md#precise-gc)
-for rules about managed addresses held by native code.
+`vacac` automatically compiles and links the bundled C runtimes for executables
+and `--run`. Every build links [`runtime/stdlib.c`](../runtime/stdlib.c) for
+directory, clock, random, and path helpers. Precise builds also link
+[`runtime/gc.c`](../runtime/gc.c). When relinking a retained `.o` yourself,
+include the matching sources, for example:
+
+```sh
+cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c -lm -o app
+cc -std=c11 -O2 app.o runtime/stdlib.c -lm -o app   # --gc=off
+```
+
+Emitted LLVM IR declares the same runtime ABI and needs the same support when
+linked. See [C FFI](c-ffi.md#precise-gc) for rules about managed addresses held
+by native code.
 
 CI runs the default precise mode through the full test suite, examples, and
 adversarial corpus with `VACA_GC_STRESS=1`, and also runs the explicit
@@ -258,9 +266,9 @@ with it and are not released when their last managed reference becomes
 unreachable or when a collection runs.
 
 The standard library does not expose long-lived file handles.
-`std::fs::read_to_string` and `std::fs::write_string` open and close the file
-inside the call, and report an open, read, write, or close failure through
-`IoError`. Any native resource obtained through C FFI must be released by an
+`std::fs::read_to_string`, `std::fs::write_string`, `std::fs::append_string`,
+and `std::fs::read_dir` open and close their files or directories inside the
+call, and report an open, read, write, or path failure through `IoError`. Any native resource obtained through C FFI must be released by an
 explicit native call, such as a `close` or `destroy` function, before the
 program exits. If a program exits without releasing such a resource, cleanup is
 left to the operating system during process termination; that is process
