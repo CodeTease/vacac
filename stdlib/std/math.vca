@@ -61,6 +61,102 @@ pub fn sqrt_f32(value: f32) -> f32 {
     __std_sqrt_f32(value)
 }
 
+pub fn exp(value: f64) -> f64 {
+    __std_exp_f64(value)
+}
+
+pub fn exp_f32(value: f32) -> f32 {
+    __std_exp_f32(value)
+}
+
+pub fn ln(value: f64) -> f64 {
+    __std_ln_f64(value)
+}
+
+pub fn ln_f32(value: f32) -> f32 {
+    __std_ln_f32(value)
+}
+
+pub fn log2(value: f64) -> f64 {
+    __std_log2_f64(value)
+}
+
+pub fn log2_f32(value: f32) -> f32 {
+    __std_log2_f32(value)
+}
+
+pub fn log10(value: f64) -> f64 {
+    __std_log10_f64(value)
+}
+
+pub fn log10_f32(value: f32) -> f32 {
+    __std_log10_f32(value)
+}
+
+pub fn sin(value: f64) -> f64 {
+    __std_sin_f64(value)
+}
+
+pub fn sin_f32(value: f32) -> f32 {
+    __std_sin_f32(value)
+}
+
+pub fn cos(value: f64) -> f64 {
+    __std_cos_f64(value)
+}
+
+pub fn cos_f32(value: f32) -> f32 {
+    __std_cos_f32(value)
+}
+
+pub fn tan(value: f64) -> f64 {
+    __std_tan_f64(value)
+}
+
+pub fn tan_f32(value: f32) -> f32 {
+    __std_tan_f32(value)
+}
+
+pub fn atan2(y: f64, x: f64) -> f64 {
+    __std_atan2_f64(y, x)
+}
+
+pub fn atan2_f32(y: f32, x: f32) -> f32 {
+    __std_atan2_f32(y, x)
+}
+
+pub fn hypot(x: f64, y: f64) -> f64 {
+    let first = abs_f64(x);
+    let second = abs_f64(y);
+    let large = if first > second { first } else { second };
+    let small = if first > second { second } else { first };
+    if large == 0.0 {
+        return 0.0;
+    }
+    let ratio = small / large;
+    large * sqrt(1.0 + ratio * ratio)
+}
+
+pub fn hypot_f32(x: f32, y: f32) -> f32 {
+    let first = abs_f32(x);
+    let second = abs_f32(y);
+    let large = if first > second { first } else { second };
+    let small = if first > second { second } else { first };
+    if large == 0.0f32 {
+        return 0.0f32;
+    }
+    let ratio = small / large;
+    large * sqrt_f32(1.0f32 + ratio * ratio)
+}
+
+pub fn copysign(magnitude: f64, sign: f64) -> f64 {
+    __std_copysign_f64(magnitude, sign)
+}
+
+pub fn copysign_f32(magnitude: f32, sign: f32) -> f32 {
+    __std_copysign_f32(magnitude, sign)
+}
+
 pub fn pow(base: f64, exponent: f64) -> f64 {
     __std_pow_f64(base, exponent)
 }

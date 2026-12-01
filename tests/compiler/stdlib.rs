@@ -261,6 +261,49 @@ fn math_helpers_wrap_llvm_floating_point_intrinsics() {
 }
 
 #[test]
+fn math_float_transcendentals_and_special_operations_work() {
+    let result = compile_and_run(
+        r#"
+        use std::math::{abs_f64, abs_f32, atan2, atan2_f32, copysign, copysign_f32, cos, cos_f32, exp, exp_f32, hypot, hypot_f32, ln, ln_f32, log10, log10_f32, log2, log2_f32, sin, sin_f32, tan, tan_f32};
+
+        fn close(value: f64, expected: f64) -> bool {
+            abs_f64(value - expected) <= 1.0e-12
+        }
+
+        fn close_f32(value: f32, expected: f32) -> bool {
+            abs_f32(value - expected) <= 1.0e-5f32
+        }
+
+        fn main() -> i64 {
+            if !close(exp(0.0), 1.0) { return 1; }
+            if !close(ln(1.0), 0.0) { return 2; }
+            if !close(log2(8.0), 3.0) { return 3; }
+            if !close(log10(1000.0), 3.0) { return 4; }
+            if !close(sin(0.0), 0.0) { return 5; }
+            if !close(cos(0.0), 1.0) { return 6; }
+            if !close(tan(0.0), 0.0) { return 7; }
+            if !close(atan2(1.0, 1.0), 0.7853981633974483) { return 8; }
+            if !close(hypot(3.0, 4.0), 5.0) { return 9; }
+            if copysign(2.0, -0.0) != -2.0 { return 10; }
+            if !close_f32(exp_f32(0.0f32), 1.0f32) { return 11; }
+            if !close_f32(ln_f32(1.0f32), 0.0f32) { return 12; }
+            if !close_f32(log2_f32(8.0f32), 3.0f32) { return 13; }
+            if !close_f32(log10_f32(1000.0f32), 3.0f32) { return 14; }
+            if !close_f32(sin_f32(0.0f32), 0.0f32) { return 15; }
+            if !close_f32(cos_f32(0.0f32), 1.0f32) { return 16; }
+            if !close_f32(tan_f32(0.0f32), 0.0f32) { return 17; }
+            if !close_f32(atan2_f32(1.0f32, 1.0f32), 0.7853982f32) { return 18; }
+            if !close_f32(hypot_f32(3.0f32, 4.0f32), 5.0f32) { return 19; }
+            if copysign_f32(2.0f32, -0.0f32) != -2.0f32 { return 20; }
+            0
+        }
+        "#,
+        "stdlib-math-floats",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn std_io_read_line_handles_crlf_blank_lines_eof_and_nul() {
     let result = compile_and_run_with_stdin(
         r#"
