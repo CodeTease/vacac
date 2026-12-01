@@ -99,7 +99,7 @@ int64_t vaca_std_fs_remove(const char *path) {
     if (path == NULL) {
         return 1;
     }
-    return remove(path) == 0 ? 0 : 1;
+    return unlink(path) == 0 ? 0 : 1;
 }
 
 int64_t vaca_std_fs_rename(const char *from, const char *to) {

@@ -774,6 +774,48 @@ fn std_fs_supports_paths_directories_append_and_rename() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+#[cfg(unix)]
+#[test]
+fn std_fs_remove_file_removes_links_but_not_directories() {
+    use std::os::unix::fs::symlink;
+
+    let directory = std::env::temp_dir().join(format!(
+        "vacac-stdlib-fs-{}-{}",
+        std::process::id(),
+        "remove-file"
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let target = directory.join("target.txt");
+    let link = directory.join("link.txt");
+    let empty = directory.join("empty");
+    std::fs::write(&target, "target").unwrap();
+    symlink(&target, &link).unwrap();
+    std::fs::create_dir(&empty).unwrap();
+    let target_text = target.to_string_lossy();
+    let link_text = link.to_string_lossy();
+    let empty_text = empty.to_string_lossy();
+    let source = format!(
+        r#"
+        use std::fs::{{exists, read_to_string, remove_file}};
+
+        fn main() -> i64 {{
+            if match remove_file("{empty_text}") {{ Ok(_) => {{ true }}, Err(_) => {{ false }} }} {{ return 1; }}
+            if !exists("{empty_text}") {{ return 2; }}
+            if match remove_file("{link_text}") {{ Ok(_) => {{ false }}, Err(_) => {{ true }} }} {{ return 3; }}
+            if exists("{link_text}") {{ return 4; }}
+            match read_to_string("{target_text}") {{
+                Ok(value) => {{ if value == "target" {{ 0 }} else {{ 5 }} }},
+                Err(_) => {{ 6 }},
+            }}
+        }}
+        "#
+    );
+    let result = compile_and_run(&source, "stdlib-fs-remove-file");
+    assert_eq!(result.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 #[test]
 fn std_env_args_and_process_exit_are_available() {
     let (directory, result) = run_compiler_with_args(

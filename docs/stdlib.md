@@ -193,7 +193,7 @@ variants.
 | `fs::write_string(path, contents) -> Result<unit, IoError>` | Replaces the destination. A write or close failure can leave partial output. |
 | `fs::append_string(path, contents) -> Result<unit, IoError>` | Appends, creating the file if needed. |
 | `fs::exists(path) -> bool` | Whether the path is accessible for existence checking. |
-| `fs::remove_file(path) -> Result<unit, IoError>` | Removes a file. |
+| `fs::remove_file(path) -> Result<unit, IoError>` | Removes a file or symbolic link; use `remove_dir` for directories. |
 | `fs::rename(from, to) -> Result<unit, IoError>` | Renames or moves a path. |
 | `fs::create_dir(path) -> Result<unit, IoError>` | Creates one directory, non-recursively. |
 | `fs::remove_dir(path) -> Result<unit, IoError>` | Removes an empty directory. |
