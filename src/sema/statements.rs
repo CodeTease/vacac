@@ -386,6 +386,7 @@ impl Checker {
                         span_of_expr(value),
                         "vector element assignment",
                     )?;
+                    self.nll_record_local_use(root);
                     return Ok(false);
                 }
                 let is_global = self.lookup_local(root).is_none();
@@ -408,6 +409,7 @@ impl Checker {
                     _ => format!("assignment to `{root}`"),
                 };
                 self.expect_type(value_type, target_type, span_of_expr(value), &context)?;
+                self.nll_record_local_use(root);
                 Ok(false)
             }
             Stmt::If {

@@ -288,6 +288,42 @@ fn loops_keep_loans_live_across_the_back_edge() {
     assert_eq!(result.status.code(), Some(0));
 }
 
+/// A branching RHS must not hide the target reference's use when the result is
+/// stored, so a write to the borrowed place inside the RHS still conflicts.
+#[test]
+fn assignment_target_stays_live_through_a_branching_rhs() {
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            *reference = if true {
+                value = 2;
+                3
+            } else {
+                3
+            };
+            0
+        }
+        "#,
+        "nll-assignment-target-after-rhs",
+        "cannot access `value` while it is mutably borrowed",
+    );
+
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            *reference = 3;
+            value - 3
+        }
+        "#,
+        "nll-assignment-target-straight-line",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
 /// Range bounds are evaluated once before the loop, so their uses must not be
 /// reachable through the loop body's back edge.
 #[test]
