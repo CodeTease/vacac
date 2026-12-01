@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Call-scoped borrows, parameter loans, named lifetimes, reference storage
   rules, and the one-call overlap check are unchanged. `examples/nll.vca`,
   `tests/compiler/nll.rs`, and `tests/fuzz/nll_*.vca` cover the new behavior.
+- CI now only run on push to `main` and on pull requests, instead of on every branch push.
 
 ### Fixed
 

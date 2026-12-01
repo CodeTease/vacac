@@ -8,6 +8,8 @@ on:
       - 'LICENSE'
       - '.gitignore'
       - '.gitattributes'
+    branches:
+      - main
   pull_request:
     paths-ignore:
       - '**.md'
