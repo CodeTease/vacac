@@ -185,7 +185,7 @@ run_asan() {
     fi
     if ! "$CC" -std=c11 -O1 -g -fsanitize=address,undefined \
         -fno-omit-frame-pointer -I "$RUNTIME_DIR" "${inputs[@]}" \
-        "$RUNTIME_DIR/gc.c" -lm -o "$executable"; then
+        "$RUNTIME_DIR/gc.c" "$RUNTIME_DIR/stdlib.c" -lm -o "$executable"; then
         printf 'error: failed to link %s for ASan\n' "$name" >&2
         return 1
     fi

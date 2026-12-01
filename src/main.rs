@@ -546,15 +546,19 @@ fn link_object(
         .args(link_objects.iter().map(|path| linker_argument(path)))
         .arg("-o")
         .arg(linker_argument(output));
-    let runtime = precise_gc.then(TempBuildDir::new).transpose()?;
-    if let Some(runtime) = &runtime {
+    let runtime = TempBuildDir::new()?;
+    let stdlib_source = runtime.path().join("stdlib.c");
+    std::fs::write(&stdlib_source, include_bytes!("../runtime/stdlib.c"))
+        .map_err(|e| Diagnostic::new(format!("could not write standard-library runtime: {e}")))?;
+    command.args(["-std=c11", "-O2"]).arg(stdlib_source);
+    if precise_gc {
         let source = runtime.path().join("gc.c");
         std::fs::write(&source, include_bytes!("../runtime/gc.c"))
             .map_err(|e| Diagnostic::new(format!("could not write GC runtime source: {e}")))?;
         let header = runtime.path().join("vaca_gc.h");
         std::fs::write(&header, include_bytes!("../runtime/vaca_gc.h"))
             .map_err(|e| Diagnostic::new(format!("could not write GC runtime header: {e}")))?;
-        command.args(["-std=c11", "-O2"]).arg(source);
+        command.arg(source);
     }
     for path in link_search {
         command.arg("-L").arg(linker_argument(path));
