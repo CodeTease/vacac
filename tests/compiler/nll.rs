@@ -324,6 +324,44 @@ fn assignment_target_stays_live_through_a_branching_rhs() {
     assert_eq!(result.status.code(), Some(0));
 }
 
+/// An index expression is a target read too, so a reference used to compute
+/// the index must stay live through the right-hand side.
+#[test]
+fn assignment_index_reads_stay_live_through_the_rhs() {
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let index = 0;
+            const reference: &mut i64 = &mut index;
+            let numbers = [1, 2, 3];
+            numbers[*reference] = if true {
+                index = 2;
+                4
+            } else {
+                4
+            };
+            0
+        }
+        "#,
+        "nll-assignment-index-after-rhs",
+        "cannot access `index` while it is mutably borrowed",
+    );
+
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let index = 1;
+            const reference: &mut i64 = &mut index;
+            let numbers = [1, 2, 3];
+            numbers[*reference] = 9;
+            numbers[1] - 9
+        }
+        "#,
+        "nll-assignment-index-straight-line",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
 /// The array expression is evaluated once before the loop, so its reference
 /// uses are not reachable through the back edge; body uses still keep the loan
 /// live across it.

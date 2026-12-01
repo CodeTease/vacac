@@ -386,7 +386,7 @@ impl Checker {
                         span_of_expr(value),
                         "vector element assignment",
                     )?;
-                    self.nll_record_local_use(root);
+                    self.nll_record_target_uses(target);
                     return Ok(false);
                 }
                 let is_global = self.lookup_local(root).is_none();
@@ -409,7 +409,7 @@ impl Checker {
                     _ => format!("assignment to `{root}`"),
                 };
                 self.expect_type(value_type, target_type, span_of_expr(value), &context)?;
-                self.nll_record_local_use(root);
+                self.nll_record_target_uses(target);
                 Ok(false)
             }
             Stmt::If {
@@ -669,6 +669,130 @@ impl Checker {
             Stmt::Expr(expr) => {
                 self.check_expr(expr, false)?;
                 Ok(false)
+            }
+        }
+    }
+
+    /// Record every local read an assignment target performs at the current
+    /// program point. The target is evaluated before the value, but its uses
+    /// must stay live through the right-hand side because the result is stored
+    /// into it; index expressions can read references too.
+    fn nll_record_target_uses(&mut self, target: &Expr) {
+        self.nll_record_expr_uses(target);
+    }
+
+    fn nll_record_expr_uses(&mut self, expr: &Expr) {
+        let mut pending = vec![expr];
+        while let Some(expr) = pending.pop() {
+            match expr {
+                Expr::Variable(name, _) => self.nll_record_local_use(name),
+                Expr::Tuple(elements, _) | Expr::Array(elements, _) => pending.extend(elements),
+                Expr::Index { array, index, .. } => {
+                    pending.push(array);
+                    pending.push(index);
+                }
+                Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
+                    pending.push(value)
+                }
+                Expr::Binary { left, right, .. } => {
+                    pending.push(left);
+                    pending.push(right);
+                }
+                Expr::Call { name, args, .. } => {
+                    self.nll_record_local_use(name);
+                    pending.extend(args);
+                }
+                Expr::TraitCall { args, .. } => pending.extend(args),
+                Expr::CallValue { callee, args, .. } => {
+                    pending.push(callee);
+                    pending.extend(args);
+                }
+                Expr::Struct { fields, .. } => {
+                    pending.extend(fields.iter().map(|(_, value, _)| value));
+                }
+                Expr::Variant { payload, .. } => {
+                    if let Some(payload) = payload {
+                        pending.extend(payload);
+                    }
+                }
+                Expr::If {
+                    condition,
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    pending.push(condition);
+                    self.nll_record_block_uses(then_block);
+                    self.nll_record_block_uses(else_block);
+                }
+                Expr::Match { value, arms, .. } => {
+                    pending.push(value);
+                    for arm in arms {
+                        self.nll_record_block_uses(&arm.body);
+                    }
+                }
+                Expr::Loop { body, .. } => self.nll_record_block_uses(body),
+                Expr::Integer(_, _)
+                | Expr::Float32(_, _)
+                | Expr::Float(_, _)
+                | Expr::Bool(_, _)
+                | Expr::String(_, _)
+                | Expr::Null { .. }
+                | Expr::Unit(_)
+                | Expr::Lambda { .. } => {}
+            }
+        }
+    }
+
+    fn nll_record_block_uses(&mut self, block: &Block) {
+        for statement in &block.statements {
+            self.nll_record_statement_uses(statement);
+        }
+        if let Some(tail) = &block.tail {
+            self.nll_record_expr_uses(tail);
+        }
+    }
+
+    fn nll_record_statement_uses(&mut self, statement: &Stmt) {
+        match statement {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                self.nll_record_expr_uses(value);
+            }
+            Stmt::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                self.nll_record_expr_uses(condition);
+                self.nll_record_block_uses(then_block);
+                if let Some(else_block) = else_block {
+                    self.nll_record_block_uses(else_block);
+                }
+            }
+            Stmt::While { condition, body } => {
+                self.nll_record_expr_uses(condition);
+                self.nll_record_block_uses(body);
+            }
+            Stmt::For {
+                start, end, body, ..
+            } => {
+                self.nll_record_expr_uses(start);
+                self.nll_record_expr_uses(end);
+                self.nll_record_block_uses(body);
+            }
+            Stmt::ForArray { array, body, .. } => {
+                self.nll_record_expr_uses(array);
+                self.nll_record_block_uses(body);
+            }
+            Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    self.nll_record_expr_uses(value);
+                }
+            }
+            Stmt::Continue { .. } => {}
+            Stmt::AssignPlace { target, value, .. } => {
+                self.nll_record_target_uses(target);
+                self.nll_record_expr_uses(value);
             }
         }
     }
