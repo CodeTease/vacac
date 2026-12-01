@@ -338,6 +338,31 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         IntrinsicType::Str,
     ),
     fixed(
+        "__std_env_var",
+        "std::env",
+        &[IntrinsicType::Str, IntrinsicType::StrSlot],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_current_dir",
+        "std::env",
+        &[IntrinsicType::StrSlot],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_write_err",
+        "std::io",
+        &[IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed("__std_flush", "std::io", &[], IntrinsicType::I64),
+    fixed(
+        "__std_read_to_string",
+        "std::io",
+        &[IntrinsicType::StrSlot],
+        IntrinsicType::I64,
+    ),
+    fixed(
         "__std_read_line",
         "std::io",
         &[IntrinsicType::StrSlot],

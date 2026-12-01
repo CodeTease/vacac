@@ -9,6 +9,40 @@ pub enum IoError {
     Closed,
 }
 
+pub fn write_err(value: str) -> Result<unit, IoError> {
+    if __std_write_err(value) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Write)
+    }
+}
+
+pub fn flush() -> Result<unit, IoError> {
+    if __std_flush() == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Write)
+    }
+}
+
+pub fn read_to_string() -> Result<str, IoError> {
+    let contents: str = "";
+    let status = __std_read_to_string(&raw mut contents);
+    if status == 0 {
+        if is_valid_utf8(contents) {
+            Ok(contents)
+        } else {
+            Err(IoError::InvalidText)
+        }
+    } else {
+        if status == 1 {
+            Err(IoError::InvalidText)
+        } else {
+            Err(IoError::Read)
+        }
+    }
+}
+
 pub fn read_line() -> Result<Option<str>, IoError> {
     let line: str = "";
     let status = __std_read_line(&raw mut line);

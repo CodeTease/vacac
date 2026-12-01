@@ -524,6 +524,77 @@ fn std_io_read_line_handles_crlf_blank_lines_eof_and_nul() {
 }
 
 #[test]
+fn std_env_exposes_variables_and_current_directory() {
+    let expected = std::env::current_dir().unwrap();
+    let result = compile_and_run(
+        r#"
+        use std::env::{current_dir, var};
+
+        fn main() -> i64 {
+            let path = var("PATH");
+            if match path { Some(_) => { false }, None => { true } } { return 1; }
+            let missing = var("VACAC_STDLIB_MISSING_6B0F0F2C");
+            if match missing { Some(_) => { true }, None => { false } } { return 2; }
+            match current_dir() {
+                Ok(value) => { println(value); 0 },
+                Err(_) => { 3 },
+            }
+        }
+        "#,
+        "stdlib-env-var-current-dir",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout).trim_end(),
+        expected.to_string_lossy()
+    );
+}
+
+#[test]
+fn std_io_reads_all_stdin_and_writes_stderr() {
+    let result = compile_and_run_with_stdin(
+        r#"
+        use std::io::{flush, read_to_string, write_err, IoError};
+
+        fn main() -> i64 {
+            if match write_err("stderr-ok") { Ok(_) => { false }, Err(_) => { true } } { return 1; }
+            if match flush() { Ok(_) => { false }, Err(_) => { true } } { return 2; }
+            match read_to_string() {
+                Ok(contents) => { print(contents); 0 },
+                Err(IoError::InvalidText) => { 3 },
+                Err(_) => { 4 },
+            }
+        }
+        "#,
+        "stdlib-io-read-to-string",
+        b"first\nsecond\n",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "first\nsecond\n");
+    assert_eq!(String::from_utf8_lossy(&result.stderr), "stderr-ok");
+}
+
+#[test]
+fn std_io_read_to_string_rejects_embedded_nul() {
+    let result = compile_and_run_with_stdin(
+        r#"
+        use std::io::{read_to_string, IoError};
+
+        fn main() -> i64 {
+            match read_to_string() {
+                Ok(_) => { 1 },
+                Err(IoError::InvalidText) => { 0 },
+                Err(_) => { 2 },
+            }
+        }
+        "#,
+        "stdlib-io-read-to-string-nul",
+        b"a\0b",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn std_fs_reads_writes_and_reports_text_errors() {
     let directory = std::env::temp_dir().join(format!(
         "vacac-stdlib-fs-{}-{}",

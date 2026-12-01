@@ -1660,6 +1660,342 @@ impl<'ctx> Codegen<'ctx> {
         )?;
         self.signatures
             .insert("__std_read_line".into(), (vec![slot_type], ValueType::I64));
+
+        let write_err = self.module.add_function(
+            "vaca_std_write_err",
+            i64_type.fn_type(&[pointer.into()], false),
+            None,
+        );
+        self.functions.insert("__std_write_err".into(), write_err);
+        self.signatures.insert(
+            "__std_write_err".into(),
+            (vec![ValueType::Str], ValueType::I64),
+        );
+
+        let flush = self
+            .module
+            .add_function("vaca_std_flush", i64_type.fn_type(&[], false), None);
+        self.functions.insert("__std_flush".into(), flush);
+        self.signatures
+            .insert("__std_flush".into(), (vec![], ValueType::I64));
+
+        let read_to_string = self.module.add_function(
+            "vaca_std_read_to_string",
+            i64_type.fn_type(&[pointer.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(read_to_string, "entry");
+        let loop_block = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.loop");
+        let check = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.check");
+        let full = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.full");
+        let grow = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.grow");
+        let store = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.store");
+        let eof = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.eof");
+        let invalid = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.invalid");
+        let read_error = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.error");
+        let success = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.success");
+        self.builder.position_at_end(entry);
+        let out_slot = read_to_string
+            .get_nth_param(0)
+            .ok_or("missing read output slot")?
+            .into_pointer_value();
+        let buffer_slot = self
+            .builder
+            .build_alloca(pointer, "read.to.string.buffer")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(buffer_slot, pointer.const_null())
+            .map_err(|error| error.to_string())?;
+        if self.precise_gc {
+            self.builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_push_root"),
+                    &[buffer_slot.into()],
+                    "read.to.string.root",
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        let length_slot = self
+            .builder
+            .build_alloca(i64_type, "read.to.string.length")
+            .map_err(|error| error.to_string())?;
+        let capacity_slot = self
+            .builder
+            .build_alloca(i64_type, "read.to.string.capacity")
+            .map_err(|error| error.to_string())?;
+        let character_slot = self
+            .builder
+            .build_alloca(i32_type, "read.to.string.character")
+            .map_err(|error| error.to_string())?;
+        let initial = self
+            .builder
+            .build_call(
+                allocate,
+                &[
+                    pointer.const_null().into(),
+                    i64_type.const_int(4096, false).into(),
+                ],
+                "read.to.string.initial",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("allocator returned void")?;
+        self.builder
+            .build_store(buffer_slot, initial)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(length_slot, i64_type.const_zero())
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(capacity_slot, i64_type.const_int(4096, false))
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(loop_block)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(loop_block);
+        let character = self
+            .builder
+            .build_call(getchar, &[], "read.to.string.getchar")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("getchar returned void")?
+            .into_int_value();
+        self.builder
+            .build_store(character_slot, character)
+            .map_err(|error| error.to_string())?;
+        let at_eof = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                character,
+                i32_type.const_all_ones(),
+                "read.to.string.eof",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(at_eof, eof, check)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(check);
+        let at_nul = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                character,
+                i32_type.const_zero(),
+                "read.to.string.nul",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(at_nul, invalid, full)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(full);
+        let length = self
+            .builder
+            .build_load(i64_type, length_slot, "read.to.string.current.length")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let capacity = self
+            .builder
+            .build_load(i64_type, capacity_slot, "read.to.string.current.capacity")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let is_full = self
+            .builder
+            .build_int_compare(IntPredicate::SGE, length, capacity, "read.to.string.full")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(is_full, grow, store)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(grow);
+        let capacity = self
+            .builder
+            .build_load(i64_type, capacity_slot, "read.to.string.grow.capacity")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let new_capacity = self
+            .builder
+            .build_int_mul(
+                capacity,
+                i64_type.const_int(2, false),
+                "read.to.string.new.capacity",
+            )
+            .map_err(|error| error.to_string())?;
+        let old_buffer = self
+            .builder
+            .build_load(pointer, buffer_slot, "read.to.string.old.buffer")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let new_buffer = self
+            .builder
+            .build_call(
+                allocate,
+                &[old_buffer.into(), new_capacity.into()],
+                "read.to.string.grow.allocation",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("allocator returned void")?;
+        self.builder
+            .build_store(buffer_slot, new_buffer)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(capacity_slot, new_capacity)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(store)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(store);
+        let character = self
+            .builder
+            .build_load(i32_type, character_slot, "read.to.string.store.character")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let byte = self
+            .builder
+            .build_int_truncate(character, i8_type, "read.to.string.byte")
+            .map_err(|error| error.to_string())?;
+        let length = self
+            .builder
+            .build_load(i64_type, length_slot, "read.to.string.store.length")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let buffer = self
+            .builder
+            .build_load(pointer, buffer_slot, "read.to.string.store.buffer")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let address = unsafe {
+            self.builder
+                .build_gep(i8_type, buffer, &[length], "read.to.string.address")
+        }
+        .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(address, byte)
+            .map_err(|error| error.to_string())?;
+        let next = self
+            .builder
+            .build_int_add(length, i64_type.const_int(1, false), "read.to.string.next")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(length_slot, next)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(loop_block)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(eof);
+        let stdin_stream = self
+            .builder
+            .build_load(pointer, stdin.as_pointer_value(), "read.to.string.stdin")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let error = self
+            .builder
+            .build_call(ferror, &[stdin_stream.into()], "read.to.string.ferror")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("ferror returned void")?
+            .into_int_value();
+        let failed = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                error,
+                i32_type.const_zero(),
+                "read.to.string.failed",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(failed, read_error, success)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(success);
+        let length = self
+            .builder
+            .build_load(i64_type, length_slot, "read.to.string.final.length")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let buffer = self
+            .builder
+            .build_load(pointer, buffer_slot, "read.to.string.final.buffer")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let terminator = unsafe {
+            self.builder
+                .build_gep(i8_type, buffer, &[length], "read.to.string.terminator")
+        }
+        .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(terminator, i8_type.const_zero())
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(out_slot, buffer)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_return(Some(&i64_type.const_zero()))
+            .map_err(|error| error.to_string())?;
+
+        for (block, status, label) in [
+            (invalid, 1u64, "read.to.string.invalid.free"),
+            (read_error, 2, "read.to.string.error.free"),
+        ] {
+            self.builder.position_at_end(block);
+            if let Some(free) = free {
+                let buffer = self
+                    .builder
+                    .build_load(pointer, buffer_slot, label)
+                    .map_err(|error| error.to_string())?;
+                self.builder
+                    .build_call(free, &[buffer.into()], label)
+                    .map_err(|error| error.to_string())?;
+            }
+            self.builder
+                .build_return(Some(&i64_type.const_int(status, false)))
+                .map_err(|error| error.to_string())?;
+        }
+        self.finish_gc_root_scope(read_to_string)?;
+        self.functions
+            .insert("__std_read_to_string".into(), read_to_string);
+        let slot_type = self.resolve_type(
+            &Type::RawPointer(Box::new(Type::Str), true),
+            Span {
+                line: 1,
+                column: 1,
+                end_column: 1,
+                file: None,
+            },
+        )?;
+        self.signatures.insert(
+            "__std_read_to_string".into(),
+            (vec![slot_type], ValueType::I64),
+        );
         Ok(())
     }
 
@@ -2565,6 +2901,140 @@ impl<'ctx> Codegen<'ctx> {
         self.signatures.insert(
             "__std_arg_at".into(),
             (vec![ValueType::I64], ValueType::Str),
+        );
+
+        let env_var = self.module.add_function(
+            "vaca_std_env_var",
+            i64_type.fn_type(&[pointer.into(), pointer.into()], false),
+            None,
+        );
+        self.functions.insert("__std_env_var".into(), env_var);
+        let slot_type = self.raw_pointer_type(ValueType::Str, true);
+        self.signatures.insert(
+            "__std_env_var".into(),
+            (vec![ValueType::Str, slot_type], ValueType::I64),
+        );
+
+        let current_dir_native = self.module.add_function(
+            "vaca_std_current_dir",
+            i64_type.fn_type(&[pointer.into(), i64_type.into()], false),
+            None,
+        );
+        let current_dir = self.module.add_function(
+            "vaca_std_env_current_dir_value",
+            i64_type.fn_type(&[pointer.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(current_dir, "entry");
+        let available = self
+            .context
+            .append_basic_block(current_dir, "current.dir.available");
+        let done = self
+            .context
+            .append_basic_block(current_dir, "current.dir.done");
+        self.builder.position_at_end(entry);
+        let out_slot = current_dir
+            .get_nth_param(0)
+            .ok_or("missing current directory output slot")?
+            .into_pointer_value();
+        let i8_type = self.context.i8_type();
+        let buffer = self
+            .builder
+            .build_array_alloca(
+                i8_type,
+                i64_type.const_int(4096, false),
+                "current.dir.buffer",
+            )
+            .map_err(|error| error.to_string())?;
+        let status = self
+            .builder
+            .build_call(
+                current_dir_native,
+                &[buffer.into(), i64_type.const_int(4096, false).into()],
+                "current.dir.status",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("current directory helper returned void")?
+            .into_int_value();
+        let failed = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                status,
+                i64_type.const_zero(),
+                "current.dir.failed",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(failed, done, available)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(available);
+        let strlen = self
+            .module
+            .get_function("strlen")
+            .ok_or("missing strlen runtime function")?;
+        let length = self
+            .builder
+            .build_call(strlen, &[buffer.into()], "current.dir.length")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("strlen returned void")?
+            .into_int_value();
+        let size = self
+            .builder
+            .build_int_add(length, i64_type.const_int(1, false), "current.dir.size")
+            .map_err(|error| error.to_string())?;
+        let allocate = self.byte_allocator()?;
+        let value = self
+            .builder
+            .build_call(
+                allocate,
+                &[pointer.const_null().into(), size.into()],
+                "current.dir.value",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("allocator returned void")?
+            .into_pointer_value();
+        let copy = self
+            .module
+            .get_function("memcpy")
+            .ok_or("missing memcpy runtime function")?;
+        self.builder
+            .build_call(
+                copy,
+                &[value.into(), buffer.into(), size.into()],
+                "current.dir.copy",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(out_slot, value)
+            .map_err(|error| error.to_string())?;
+        let success = i64_type.const_zero();
+        self.builder
+            .build_unconditional_branch(done)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(done);
+        let result = self
+            .builder
+            .build_phi(i64_type, "current.dir.result")
+            .map_err(|error| error.to_string())?;
+        result.add_incoming(&[(&status, entry), (&success, available)]);
+        let result = result.as_basic_value();
+        self.builder
+            .build_return(Some(&result))
+            .map_err(|error| error.to_string())?;
+        self.functions
+            .insert("__std_current_dir".into(), current_dir);
+        self.signatures.insert(
+            "__std_current_dir".into(),
+            (vec![slot_type], ValueType::I64),
         );
         Ok(())
     }
