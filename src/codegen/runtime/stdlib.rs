@@ -1838,12 +1838,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
         let is_full = self
             .builder
-            .build_int_compare(
-                IntPredicate::SGE,
-                required,
-                capacity,
-                "read.to.string.full",
-            )
+            .build_int_compare(IntPredicate::SGE, required, capacity, "read.to.string.full")
             .map_err(|error| error.to_string())?;
         self.builder
             .build_conditional_branch(is_full, grow, store)
@@ -2735,7 +2730,8 @@ impl<'ctx> Codegen<'ctx> {
             i64_type.fn_type(&[i64_type.into()], false),
             None,
         );
-        self.functions.insert("__std_fs_dir_close".into(), dir_close);
+        self.functions
+            .insert("__std_fs_dir_close".into(), dir_close);
         self.signatures.insert(
             "__std_fs_dir_close".into(),
             (vec![ValueType::I64], ValueType::I64),
@@ -2743,10 +2739,7 @@ impl<'ctx> Codegen<'ctx> {
 
         let dir_next_native = self.module.add_function(
             "vaca_std_fs_dir_next",
-            i64_type.fn_type(
-                &[i64_type.into(), pointer.into(), i64_type.into()],
-                false,
-            ),
+            i64_type.fn_type(&[i64_type.into(), pointer.into(), i64_type.into()], false),
             None,
         );
         let dir_next = self.module.add_function(
