@@ -1,0 +1,46 @@
+$schema: https://raw.githubusercontent.com/CodSpeedHQ/codspeed/refs/heads/main/schemas/codspeed.schema.json
+
+# CodSpeed benchmarks. Build the inputs first, then run them:
+#
+#   bench/codspeed/prepare.sh
+#   codspeed run -m walltime
+#
+# See bench/codspeed/README.md for what each benchmark measures.
+
+options:
+  warmup-time: 1s
+  max-time: 5s
+
+benchmarks:
+  # Compiler: --check runs the front end (lex, parse, modules, generics,
+  # traits, sema) and builds and verifies the LLVM module, without emitting
+  # an object file or linking.
+  - name: check/large
+    exec: target/release/vacac --check target/codspeed/inputs/large.vca
+
+  # Compiler: full pipeline (codegen, LLVM, runtime build, link).
+  - name: compile-O0/mixed
+    exec: target/release/vacac bench/cases/mixed.vca -o target/codspeed/build/mixed-O0
+
+  - name: compile-O0/medium
+    exec: target/release/vacac target/codspeed/inputs/medium.vca -o target/codspeed/build/medium-O0
+
+  - name: compile-O3/small
+    exec: target/release/vacac -O3 target/codspeed/inputs/small.vca -o target/codspeed/build/small-O3
+
+  # Generated programs: precise-GC workloads from bench/cases, built at -O3
+  # with the default collector.
+  - name: run/churn
+    exec: sh -c 'target/codspeed/cases/churn < bench/input.txt'
+
+  - name: run/aggregates
+    exec: sh -c 'target/codspeed/cases/aggregates < bench/input.txt'
+
+  - name: run/graph
+    exec: sh -c 'target/codspeed/cases/graph < bench/input.txt'
+
+  - name: run/compute
+    exec: sh -c 'target/codspeed/cases/compute < bench/input.txt'
+
+  - name: run/mixed
+    exec: sh -c 'target/codspeed/cases/mixed < bench/mixed-input.txt'
