@@ -1,4 +1,5 @@
 use super::borrows::ReferencePlaceAccess;
+use super::nll::ConflictKind;
 use super::*;
 
 impl Checker {
@@ -354,11 +355,14 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
-                    if self.is_place_mutably_borrowed(value, *span)? {
-                        return Err(at(
+                    let borrow_place = self.borrow_place(value, *span)?;
+                    let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                    if !candidates.is_empty() {
+                        self.nll.record_conflict(
                             *span,
-                            "cannot immutably borrow an already mutably borrowed place",
-                        ));
+                            ConflictKind::ImmutableBorrowBlocked,
+                            candidates,
+                        );
                     }
                     if matches!(
                         target_type,
@@ -429,8 +433,16 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
-                    if self.is_place_borrowed(value, *span)? {
-                        return Err(at(*span, format!("`{name}` is already mutably borrowed")));
+                    let borrow_place = self.borrow_place(value, *span)?;
+                    let candidates = self.borrowed_candidates(&borrow_place);
+                    if !candidates.is_empty() {
+                        self.nll.record_conflict(
+                            *span,
+                            ConflictKind::AlreadyMutablyBorrowed {
+                                name: name.to_owned(),
+                            },
+                            candidates,
+                        );
                     }
                     if self
                         .lambda_scope_boundaries
@@ -740,12 +752,18 @@ impl Checker {
                             ..
                         } = arg
                             && let Expr::Variable(source, source_span) = value.as_ref()
-                            && self.is_place_mutably_borrowed(value, *source_span)?
                         {
-                            return Err(at(
-                                *source_span,
-                                format!("`{source}` is already mutably borrowed"),
-                            ));
+                            let borrow_place = self.borrow_place(value, *source_span)?;
+                            let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                            if !candidates.is_empty() {
+                                self.nll.record_conflict(
+                                    *source_span,
+                                    ConflictKind::AlreadyMutablyBorrowed {
+                                        name: source.clone(),
+                                    },
+                                    candidates,
+                                );
+                            }
                         }
                         let previous_shared_borrow_permission = self.allow_shared_borrow;
                         if matches!(*expected, ValueType::Reference(_)) {

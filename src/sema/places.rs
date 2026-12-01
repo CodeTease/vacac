@@ -1,3 +1,4 @@
+use super::nll::ConflictKind;
 use super::*;
 
 impl Checker {
@@ -289,11 +290,18 @@ impl Checker {
                     },
                 ));
             }
-            if local_root.is_some() && self.is_place_shared_borrowed(expr, span)? {
-                return Err(at(
-                    span,
-                    format!("cannot take a mutable raw pointer to `{root}` while it is borrowed"),
-                ));
+            if local_root.is_some() {
+                let borrow_place = self.borrow_place(expr, span)?;
+                let candidates = self.shared_borrowed_candidates(&borrow_place);
+                if !candidates.is_empty() {
+                    self.nll.record_conflict(
+                        span,
+                        ConflictKind::RawMutableAddress {
+                            name: root.to_owned(),
+                        },
+                        candidates,
+                    );
+                }
             }
         }
         let place_type = self.check_place(expr, root_type)?;

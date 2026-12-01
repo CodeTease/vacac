@@ -1,4 +1,5 @@
 use super::borrows::ReferencePlaceAccess;
+use super::nll::ConflictKind;
 use super::*;
 
 impl Checker {
@@ -32,6 +33,7 @@ impl Checker {
         }
 
         if let Some(tail) = &block.tail {
+            self.nll.fork();
             let tail_type = if function_body {
                 self.check_expr_expected(tail, return_type)?
             } else {
@@ -158,11 +160,16 @@ impl Checker {
                             "mutable borrowing requires a mutable local binding",
                         ));
                     }
-                    if self.is_place_mutably_borrowed(borrowed, span_of_expr(borrowed))? {
-                        return Err(at(
+                    let borrow_place = self.borrow_place(borrowed, span_of_expr(borrowed))?;
+                    let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                    if !candidates.is_empty() {
+                        self.nll.record_conflict(
                             span_of_expr(borrowed),
-                            format!("`{source}` is already mutably borrowed"),
-                        ));
+                            ConflictKind::AlreadyMutablyBorrowed {
+                                name: source.to_owned(),
+                            },
+                            candidates,
+                        );
                     }
                 }
                 if matches!(
@@ -573,12 +580,18 @@ impl Checker {
                         ..
                     } = value
                         && let Expr::Variable(source, source_span) = borrowed.as_ref()
-                        && self.is_place_mutably_borrowed(borrowed, *source_span)?
                     {
-                        return Err(at(
-                            *source_span,
-                            format!("`{source}` is already mutably borrowed"),
-                        ));
+                        let borrow_place = self.borrow_place(borrowed, *source_span)?;
+                        let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                        if !candidates.is_empty() {
+                            self.nll.record_conflict(
+                                *source_span,
+                                ConflictKind::AlreadyMutablyBorrowed {
+                                    name: source.clone(),
+                                },
+                                candidates,
+                            );
+                        }
                     }
                     let value_type = self.check_expr(value, false)?;
                     if matches!(

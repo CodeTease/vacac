@@ -59,17 +59,14 @@ pub(super) enum ConflictKind {
     AlreadyMutablyBorrowed {
         name: String,
     },
-    AlreadyBorrowed {
-        name: String,
-    },
     ImmutableBorrowBlocked,
-    SharedBlocksMutable,
     RawMutableAddress {
         name: String,
     },
     Capture {
         name: String,
     },
+    OverlappingArguments,
 }
 
 impl ConflictKind {
@@ -110,18 +107,17 @@ impl ConflictKind {
             Self::AlreadyMutablyBorrowed { name } => {
                 format!("`{name}` is already mutably borrowed")
             }
-            Self::AlreadyBorrowed { name } => format!("`{name}` is already borrowed"),
             Self::ImmutableBorrowBlocked => {
                 "cannot immutably borrow an already mutably borrowed place".to_owned()
-            }
-            Self::SharedBlocksMutable => {
-                "cannot mutably borrow through a shared reference".to_owned()
             }
             Self::RawMutableAddress { name } => {
                 format!("cannot take a mutable raw pointer to `{name}` while it is borrowed")
             }
             Self::Capture { name } => {
                 format!("cannot capture `{name}` while it is mutably borrowed")
+            }
+            Self::OverlappingArguments => {
+                "overlapping mutable references cannot be passed to the same call".to_owned()
             }
         }
     }
@@ -279,6 +275,17 @@ impl NllState {
         candidates: Vec<usize>,
     ) {
         debug_assert!(!candidates.is_empty());
+        self.push_conflict(span, kind, candidates);
+    }
+
+    /// Record a conflict that no reference liveness can excuse, such as two
+    /// overlapping mutable arguments in one call. It is still deferred so that
+    /// earlier borrow conflicts are reported first.
+    pub(super) fn record_unconditional_conflict(&mut self, span: Span, kind: ConflictKind) {
+        self.push_conflict(span, kind, Vec::new());
+    }
+
+    fn push_conflict(&mut self, span: Span, kind: ConflictKind, candidates: Vec<usize>) {
         let Some(node) = self.current else {
             return;
         };
@@ -317,10 +324,9 @@ impl NllState {
             if info
                 .as_ref()
                 .is_some_and(|info| info.origin == LoanOrigin::Binding)
+                && let Some(carriers) = self.loan_bindings.get(&loan)
             {
-                if let Some(carriers) = self.loan_bindings.get(&loan) {
-                    needed.extend(carriers.iter().copied());
-                }
+                needed.extend(carriers.iter().copied());
             }
         }
         needed.sort_unstable();
@@ -330,6 +336,12 @@ impl NllState {
             live.insert(binding, self.live_nodes(binding));
         }
         for conflict in &self.conflicts {
+            if conflict.candidates.is_empty() {
+                return Err(at(
+                    conflict.span,
+                    conflict.kind.message(BorrowKind::Mutable),
+                ));
+            }
             for &loan in &conflict.candidates {
                 if self.loan_is_live(loan, conflict.node, &live) {
                     let kind = self

@@ -1,4 +1,4 @@
-use super::nll::LoanOrigin;
+use super::nll::{ConflictKind, LoanOrigin};
 use super::*;
 
 pub(super) enum ReferencePlaceAccess {
@@ -114,49 +114,24 @@ impl Checker {
         }
     }
 
-    fn reference_access_conflict(
+    fn reference_conflict_candidates(
         &self,
         place: &BorrowPlace,
         loans: &[usize],
         mode: AccessMode,
-    ) -> Option<Diagnostic> {
-        for loan in self.loans.iter().flatten() {
-            if loans.contains(&loan.id) || !loan.place.overlaps(place) {
-                continue;
-            }
-            if !loan.kind.conflicts_with(mode) {
-                continue;
-            }
-            let name = place.root_name();
-            let message = match (mode, loan.kind) {
-                (AccessMode::Read, BorrowKind::Mutable) => {
-                    format!("cannot access `{name}` while it is mutably borrowed")
-                }
-                (AccessMode::Write, BorrowKind::Mutable) => {
-                    format!("cannot access `{name}` while it is mutably borrowed")
-                }
-                (AccessMode::Write, BorrowKind::Shared) => {
-                    format!("cannot modify `{name}` while it is borrowed")
-                }
-                (AccessMode::BorrowMutable, BorrowKind::Mutable) => {
-                    format!("`{name}` is already mutably borrowed")
-                }
-                (AccessMode::BorrowMutable, BorrowKind::Shared) => {
-                    format!("`{name}` is already borrowed")
-                }
-                (AccessMode::BorrowShared, BorrowKind::Mutable) => format!(
-                    "cannot immutably borrow `{name}` because it is already mutably borrowed"
-                ),
-                (AccessMode::Read, BorrowKind::Shared)
-                | (AccessMode::BorrowShared, BorrowKind::Shared) => unreachable!(),
-            };
-            return Some(Diagnostic::new(message));
-        }
-        None
+    ) -> Vec<usize> {
+        self.loans
+            .iter()
+            .flatten()
+            .filter(|loan| !loans.contains(&loan.id))
+            .filter(|loan| loan.place.overlaps(place))
+            .filter(|loan| loan.kind.conflicts_with(mode))
+            .map(|loan| loan.id)
+            .collect()
     }
 
     pub(super) fn check_reference_access(
-        &self,
+        &mut self,
         provenance: &ReferenceProvenance,
         projections: &[BorrowProjection],
         mode: AccessMode,
@@ -171,8 +146,11 @@ impl Checker {
             };
             let mut place = place.clone();
             place.projections.extend_from_slice(projections);
-            if let Some(error) = self.reference_access_conflict(&place, source.loans(), mode) {
-                return Err(error.with_span(span.into()));
+            let candidates = self.reference_conflict_candidates(&place, source.loans(), mode);
+            if !candidates.is_empty() {
+                let name = place.root_name().to_owned();
+                self.nll
+                    .record_conflict(span, ConflictKind::Access { mode, name }, candidates);
             }
         }
         Ok(())
@@ -418,10 +396,10 @@ impl Checker {
                     _ => conservative,
                 };
                 if overlaps {
-                    return Err(at(
+                    self.nll.record_unconditional_conflict(
                         span_of_expr(&args[later]),
-                        "overlapping mutable references cannot be passed to the same call",
-                    ));
+                        ConflictKind::OverlappingArguments,
+                    );
                 }
             }
         }
