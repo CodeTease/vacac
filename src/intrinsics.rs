@@ -1,0 +1,228 @@
+//! Compiler-provided primitives behind the Vaca-written standard library.
+//!
+//! Keeping the names, owning modules, and signatures in one table means a new
+//! intrinsic cannot be visible in one compiler layer and missing in another.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntrinsicType {
+    I64,
+    F32,
+    F64,
+    Str,
+    Unit,
+    /// `*mut str`, used by helpers that return a managed string through an out
+    /// slot so the caller can distinguish a missing value from the empty string.
+    StrSlot,
+}
+
+pub struct IntrinsicSpec {
+    pub name: &'static str,
+    pub module: &'static str,
+    /// `None` marks an intrinsic whose argument types are checked by its own
+    /// special case rather than a fixed signature.
+    pub signature: Option<(&'static [IntrinsicType], IntrinsicType)>,
+}
+
+const fn fixed(
+    name: &'static str,
+    module: &'static str,
+    params: &'static [IntrinsicType],
+    result: IntrinsicType,
+) -> IntrinsicSpec {
+    IntrinsicSpec {
+        name,
+        module,
+        signature: Some((params, result)),
+    }
+}
+
+pub const INTRINSICS: &[IntrinsicSpec] = &[
+    fixed(
+        "__std_str_len",
+        "std::str",
+        &[IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_str_cmp",
+        "std::str",
+        &[IntrinsicType::Str, IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_str_byte",
+        "std::str",
+        &[IntrinsicType::Str, IntrinsicType::I64],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_str_slice",
+        "std::str",
+        &[IntrinsicType::Str, IntrinsicType::I64, IntrinsicType::I64],
+        IntrinsicType::Str,
+    ),
+    fixed(
+        "__std_str_find",
+        "std::str",
+        &[IntrinsicType::Str, IntrinsicType::Str, IntrinsicType::I64],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_i64_to_str",
+        "std::str",
+        &[IntrinsicType::I64],
+        IntrinsicType::Str,
+    ),
+    IntrinsicSpec {
+        name: "__std_vec_truncate",
+        module: "std::vec",
+        signature: None,
+    },
+    fixed(
+        "__std_sqrt_f64",
+        "std::math",
+        &[IntrinsicType::F64],
+        IntrinsicType::F64,
+    ),
+    fixed(
+        "__std_sqrt_f32",
+        "std::math",
+        &[IntrinsicType::F32],
+        IntrinsicType::F32,
+    ),
+    fixed(
+        "__std_pow_f64",
+        "std::math",
+        &[IntrinsicType::F64, IntrinsicType::F64],
+        IntrinsicType::F64,
+    ),
+    fixed(
+        "__std_pow_f32",
+        "std::math",
+        &[IntrinsicType::F32, IntrinsicType::F32],
+        IntrinsicType::F32,
+    ),
+    fixed(
+        "__std_floor_f64",
+        "std::math",
+        &[IntrinsicType::F64],
+        IntrinsicType::F64,
+    ),
+    fixed(
+        "__std_floor_f32",
+        "std::math",
+        &[IntrinsicType::F32],
+        IntrinsicType::F32,
+    ),
+    fixed(
+        "__std_ceil_f64",
+        "std::math",
+        &[IntrinsicType::F64],
+        IntrinsicType::F64,
+    ),
+    fixed(
+        "__std_ceil_f32",
+        "std::math",
+        &[IntrinsicType::F32],
+        IntrinsicType::F32,
+    ),
+    fixed(
+        "__std_round_f64",
+        "std::math",
+        &[IntrinsicType::F64],
+        IntrinsicType::F64,
+    ),
+    fixed(
+        "__std_round_f32",
+        "std::math",
+        &[IntrinsicType::F32],
+        IntrinsicType::F32,
+    ),
+    fixed(
+        "__std_trunc_f64",
+        "std::math",
+        &[IntrinsicType::F64],
+        IntrinsicType::F64,
+    ),
+    fixed(
+        "__std_trunc_f32",
+        "std::math",
+        &[IntrinsicType::F32],
+        IntrinsicType::F32,
+    ),
+    fixed(
+        "__std_abs_f64",
+        "std::math",
+        &[IntrinsicType::F64],
+        IntrinsicType::F64,
+    ),
+    fixed(
+        "__std_abs_f32",
+        "std::math",
+        &[IntrinsicType::F32],
+        IntrinsicType::F32,
+    ),
+    fixed(
+        "__std_exit",
+        "std::process",
+        &[IntrinsicType::I64],
+        IntrinsicType::Unit,
+    ),
+    fixed("__std_arg_count", "std::env", &[], IntrinsicType::I64),
+    fixed(
+        "__std_arg_at",
+        "std::env",
+        &[IntrinsicType::I64],
+        IntrinsicType::Str,
+    ),
+    fixed(
+        "__std_read_line",
+        "std::io",
+        &[IntrinsicType::StrSlot],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_read",
+        "std::fs",
+        &[IntrinsicType::Str, IntrinsicType::StrSlot],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_write",
+        "std::fs",
+        &[IntrinsicType::Str, IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed("__std_gc_collect", "std::gc", &[], IntrinsicType::Unit),
+    fixed("__std_gc_is_precise", "std::gc", &[], IntrinsicType::I64),
+    fixed(
+        "__std_gc_stat",
+        "std::gc",
+        &[IntrinsicType::I64],
+        IntrinsicType::I64,
+    ),
+];
+
+pub fn is_intrinsic(name: &str) -> bool {
+    INTRINSICS.iter().any(|spec| spec.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn intrinsic_names_are_unique_and_live_in_std_modules() {
+        let mut names = HashSet::new();
+        for spec in INTRINSICS {
+            assert!(names.insert(spec.name), "duplicate intrinsic {}", spec.name);
+            assert!(
+                spec.module == "std" || spec.module.starts_with("std::"),
+                "intrinsic {} has non-std module {}",
+                spec.name,
+                spec.module
+            );
+        }
+    }
+}

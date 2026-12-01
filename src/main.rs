@@ -2,6 +2,7 @@ mod aggregate_validation;
 mod ast;
 mod codegen;
 mod diagnostic;
+mod intrinsics;
 mod lexer;
 mod modules;
 mod parser;
