@@ -305,7 +305,7 @@ fn direct_calls_to_standard_library_intrinsics_are_private() {
 
 #[test]
 fn standard_library_runtime_rejects_c_library_name_collisions() {
-    for name in ["fopen", "access", "rename", "unlink", "getcwd"] {
+    for name in ["fopen", "access", "remove", "rename", "unlink", "getcwd"] {
         assert_compile_error(
             &format!("fn {name}(path: str) -> str {{ path }}\nfn main() -> i64 {{ 0 }}\n"),
             "stdlib-libc-name-collision",

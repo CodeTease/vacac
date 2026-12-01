@@ -44,7 +44,8 @@ Options:
   -V, --version        Show version information
 ";
 
-/// C library symbols called by the always-linked standard-library runtime.
+/// C library symbols that root Vaca functions must not replace in the
+/// always-linked standard-library runtime.
 const NATIVE_STDLIB_LIBC_SYMBOLS: &[&str] = &[
     "access",
     "clock_gettime",
@@ -61,6 +62,7 @@ const NATIVE_STDLIB_LIBC_SYMBOLS: &[&str] = &[
     "nanosleep",
     "opendir",
     "readdir",
+    "remove",
     "rename",
     "rmdir",
     "strlen",
