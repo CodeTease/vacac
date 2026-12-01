@@ -14,7 +14,9 @@ A **CodeTease** project.
 
 - Rust and Cargo
 - LLVM 23
-- A C linker available as `cc`
+- A C compiler/linker available as `cc`; the compiler build uses it to
+  precompile the bundled runtime objects, and generated programs are linked
+  through it
 
 ## Quick start
 

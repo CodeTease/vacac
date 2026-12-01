@@ -239,12 +239,14 @@ entry points for C code that retains managed addresses after a call, plus
 `vaca_gc_mark_address` for a native scanner that roots a C-owned aggregate; see
 [C FFI](c-ffi.md#precise-gc) for the rules.
 
-`vacac` automatically compiles and links the bundled C runtimes for executables
-and `--run`. Builds that use native standard-library helpers link
+`vacac` embeds object files built from the bundled C runtimes when the compiler
+itself is built and links them into executables and `--run` builds. Builds that
+use native standard-library helpers link the object built from
 [`runtime/stdlib.c`](../runtime/stdlib.c) for directory, clock, random, path,
-environment, and stderr/flush operations. Precise builds also link
-[`runtime/gc.c`](../runtime/gc.c). When relinking a retained `.o` yourself,
-include the runtime sources the object needs, for example:
+environment, and stderr/flush operations. Precise builds also link the object
+built from [`runtime/gc.c`](../runtime/gc.c). The C sources remain available for
+manual relinking; include the runtime sources the retained object needs, for
+example:
 
 ```sh
 cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c -lm -o app
