@@ -112,8 +112,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the legacy full-major path, and notes that the final drain clears the
   remembered-slot and generation-size gauges before the exit summary prints.
   Native integration guidance now requires pins or roots for retained managed
-  pointers and a rebuild when switching to `--gc=off`, because precise-only
-  runtime symbols are not linked in legacy builds. It also lists explicit
+  pointers, warns that non-moving addresses are still reclaimed, that pins do
+  not survive the heap drain before libc `atexit` handlers, and that switching
+  only to `--gc=off` is not a complete rollback because precise-only runtime
+  symbols are not linked in legacy builds. It also lists explicit
   `std::gc::collect()` and native `vaca_gc_collect()` calls alongside allocation
   and vector growth as collection triggers.
 - `vacac --run` creates its temporary build directory with owner-only
@@ -128,7 +130,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `memset`, matching the other libc symbols used by the runtime.
 - `bench/run.py` reports zero-to-positive regressions for higher-is-worse
   metrics instead of skipping zero baselines, rejects `--baseline` and
-  `--save-baseline` paths that identify the same file, and rejects a baseline
+  `--save-baseline` paths that identify the same file, and rejects either input
   that overlaps the effective JSON result report, including the default
   `OUTPUT/results.json`.
 - The lazy sorted interior-address index is invalidated by allocation and
