@@ -432,6 +432,19 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         ],
         IntrinsicType::I64,
     ),
+    fixed(
+        "__std_monotonic_millis",
+        "std::time",
+        &[],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_sleep_millis",
+        "std::time",
+        &[IntrinsicType::I64],
+        IntrinsicType::Unit,
+    ),
+    fixed("__std_random_i64", "std::random", &[], IntrinsicType::I64),
     fixed("__std_gc_collect", "std::gc", &[], IntrinsicType::Unit),
     fixed("__std_gc_is_precise", "std::gc", &[], IntrinsicType::I64),
     fixed(

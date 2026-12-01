@@ -67,6 +67,12 @@ impl<'ctx> Codegen<'ctx> {
         if uses_std_module("std::fs") {
             codegen.emit_std_fs_builtins(program)?;
         }
+        if uses_std_module("std::time") {
+            codegen.emit_std_time_builtins()?;
+        }
+        if uses_std_module("std::random") {
+            codegen.emit_std_random_builtins()?;
+        }
         if uses_std_module("std::gc") {
             codegen.emit_std_gc_builtins()?;
         }

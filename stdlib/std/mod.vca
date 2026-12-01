@@ -10,4 +10,6 @@ mod process;
 mod cmp;
 mod hash;
 mod collections;
+mod time;
+mod random;
 mod gc;

@@ -3102,4 +3102,40 @@ impl<'ctx> Codegen<'ctx> {
         );
         Ok(())
     }
+
+    pub(in crate::codegen) fn emit_std_time_builtins(&mut self) -> Result<(), Diagnostic> {
+        let i64_type = self.i64_type();
+        let monotonic = self.module.add_function(
+            "vaca_std_monotonic_millis",
+            i64_type.fn_type(&[], false),
+            None,
+        );
+        self.functions
+            .insert("__std_monotonic_millis".into(), monotonic);
+        self.signatures
+            .insert("__std_monotonic_millis".into(), (vec![], ValueType::I64));
+
+        let sleep = self.module.add_function(
+            "vaca_std_sleep_millis",
+            self.context.void_type().fn_type(&[i64_type.into()], false),
+            None,
+        );
+        self.functions.insert("__std_sleep_millis".into(), sleep);
+        self.signatures.insert(
+            "__std_sleep_millis".into(),
+            (vec![ValueType::I64], ValueType::Unit),
+        );
+        Ok(())
+    }
+
+    pub(in crate::codegen) fn emit_std_random_builtins(&mut self) -> Result<(), Diagnostic> {
+        let i64_type = self.i64_type();
+        let random =
+            self.module
+                .add_function("vaca_std_random_i64", i64_type.fn_type(&[], false), None);
+        self.functions.insert("__std_random_i64".into(), random);
+        self.signatures
+            .insert("__std_random_i64".into(), (vec![], ValueType::I64));
+        Ok(())
+    }
 }

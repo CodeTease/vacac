@@ -551,6 +551,46 @@ fn std_env_exposes_variables_and_current_directory() {
 }
 
 #[test]
+fn std_time_and_random_helpers_work() {
+    let result = compile_and_run(
+        r#"
+        use std::random::{next_i64, range};
+        use std::time::{monotonic_millis, sleep_millis};
+
+        fn main() -> i64 {
+            let first = monotonic_millis();
+            let second = monotonic_millis();
+            if second < first { return 1; }
+            sleep_millis(5);
+            if monotonic_millis() - first < 4 { return 2; }
+            let index = 0;
+            while index < 1000 {
+                let value = range(10, 20);
+                if value < 10 || value >= 20 { return 3; }
+                index = index + 1;
+            }
+            let low = range(-5, 5);
+            if low < -5 || low >= 5 { return 4; }
+            let value = next_i64();
+            if value == 0 && next_i64() == 0 { return 5; }
+            0
+        }
+        "#,
+        "stdlib-time-random",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn std_random_range_rejects_empty_ranges() {
+    let result = compile_and_run(
+        "use std::random::range;\nfn main() -> i64 { range(5, 5); 0 }\n",
+        "stdlib-random-empty-range",
+    );
+    assert_eq!(result.status.code(), Some(1));
+}
+
+#[test]
 fn std_io_reads_all_stdin_and_writes_stderr() {
     let result = compile_and_run_with_stdin(
         r#"
