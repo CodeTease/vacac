@@ -5,8 +5,8 @@ fn main() -> i64 {
     const reference: &mut i64 = &mut value;
     let index = 0;
     while index < 3 {
-        value = 1;
         *reference = 2;
+        value = 1;
         index = index + 1;
     }
     value
