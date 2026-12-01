@@ -448,10 +448,13 @@ impl Checker {
                     span_of_expr(condition),
                     "while condition",
                 )?;
+                let condition_exit = self.nll.current();
                 let body_entry = self.nll.new_node();
                 let exit = self.nll.new_node();
-                self.nll.link(header, body_entry);
-                self.nll.link(header, exit);
+                if let Some(condition_exit) = condition_exit {
+                    self.nll.link(condition_exit, body_entry);
+                    self.nll.link(condition_exit, exit);
+                }
                 self.nll.push_loop(header, exit);
                 self.nll.set_current(Some(body_entry));
                 self.loop_contexts.push(LoopContext {
