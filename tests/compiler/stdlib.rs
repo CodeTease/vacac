@@ -1,5 +1,20 @@
 use crate::common::*;
 
+fn vaca_string_literal(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
 #[test]
 fn embedded_std_modules_support_grouped_imports_and_aliases() {
     let result = compile_and_run(
@@ -850,10 +865,10 @@ fn std_fs_supports_paths_directories_append_and_rename() {
     let first = directory.join("a.txt");
     let second = directory.join("b.txt");
     let missing = directory.join("missing");
-    let directory_text = directory.to_string_lossy();
-    let first_text = first.to_string_lossy();
-    let second_text = second.to_string_lossy();
-    let missing_text = missing.to_string_lossy();
+    let directory_text = vaca_string_literal(&directory.to_string_lossy());
+    let first_text = vaca_string_literal(&first.to_string_lossy());
+    let second_text = vaca_string_literal(&second.to_string_lossy());
+    let missing_text = vaca_string_literal(&missing.to_string_lossy());
     let source = format!(
         r#"
         use std::fs::{{append_string, create_dir, exists, read_dir, read_to_string, remove_dir, remove_file, rename, write_string}};
