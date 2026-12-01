@@ -31,8 +31,9 @@ comment. Everything else must stay warning free; add a new `allow` only with a
 comment explaining why the lint is wrong for this codebase. GitHub Actions
 (`.github/workflows/ci.yml`) checks `cargo fmt --all -- --check`, runs
 `cargo clippy --all-targets --locked -- -D warnings`, runs tests, builds the
-release compiler, checks and runs all examples, and runs `tests/fuzz/run.py`
-with both the default settings and `-O3`.
+release compiler, checks and runs all examples, runs `tests/fuzz/run.py`
+with both the default settings and `-O3`, and runs a precise-GC stress matrix
+with `VACA_GC_STRESS=1`.
 
 ## Architecture
 
@@ -47,7 +48,7 @@ Pipeline stages, all entered through `src/main.rs`:
 7. **modules/generics/** - specializes functions, structs, and enums; inference, validation, trait bounds, and static trait dispatch (512 instance limit)
 8. **sema.rs** - type checker: scopes, signatures, immutability, place-based borrows, named lifetimes, return paths and unreachable code; split across `sema/` (declarations, expressions, matching, places, statements, types)
 9. **aggregate_validation.rs** - rejects recursive by-value struct/enum/array layouts; called from sema
-10. **codegen.rs** - Inkwell/LLVM 23 backend; builds and verifies the module, applies the selected `default<O1>`/`default<O2>`/`default<O3>` pass pipeline and matching target-machine optimization level, emits an object file, then links with external `cc`; split across `codegen/`
+10. **codegen.rs** - Inkwell/LLVM 23 backend; builds and verifies the module, applies the selected `default<O1>`/`default<O2>`/`default<O3>` pass pipeline and matching target-machine optimization level, emits an object file, then links with external `cc`; split across `codegen/`, with `codegen/gc.rs` emitting typed scanners, root frames, and collector calls for `--gc=precise`
 11. **diagnostic.rs** - structured diagnostics with human-readable and JSON rendering
 
 Trait calls and bounds are fully resolved to ordinary direct calls during module
@@ -56,13 +57,33 @@ vtables. Checkers exist in **both sema.rs and codegen.rs** for immutability,
 place assignment, and overlapping mutable arguments. If you add a rule, update
 both layers.
 
+`runtime/gc.c` implements the precise collector, which is enabled by default. It
+is embedded with `include_bytes!` and compiled into default and `--gc=precise`
+executables and `--run` builds; `--check` and `--emit-llvm` only declare its ABI. The collector is a non-moving
+mark/sweep heap: allocations keep fixed addresses, and allocation, vector
+growth, and explicit `std::gc::collect()` or `vaca_gc_collect()` calls trigger
+collection. Small objects are rounded to aligned size
+classes, carved from slabs, and recycled through per-class free lists; the mark
+worklist is a reusable metadata buffer rather than an intrusive object field.
+`VACA_GC_GENERATIONAL=1` (the default) adds a logical nursery
+(`young_objects`) with in-place promotion and slot-level remembered edges.
+`VACA_GC_INCREMENTAL=1` (the default) splits major mark/sweep work into bounded
+allocation safepoints, resuming large vector-buffer scans at element
+boundaries. Setting either variable to `0` selects the legacy path. Write
+barriers are emitted from `src/codegen/places.rs` and closure initialization;
+vector push/growth barriers live in the runtime. `src/codegen/gc.rs` generates
+the typed scanners and root metadata that the C runtime walks, and
+`runtime/vaca_gc.h` exposes pins, native root scopes, and the native write
+barrier. Standard-library growable byte buffers push a native root slot for the
+whole helper call so an incremental cycle cannot free them between growths.
+
 ## Compiler usage
 
 ```
-vacac <source.vca> [-o <executable>] [--emit-obj <object.o>] [-O0|-O1|-O2|-O3]
-vacac <source.vca> --run [-O0|-O1|-O2|-O3]
-vacac <source.vca> --check
-vacac <source.vca> --emit-llvm <module.ll> [-O0|-O1|-O2|-O3]
+vacac <source.vca> [-o <executable>] [--emit-obj <object.o>] [--gc=precise|off] [-O0|-O1|-O2|-O3]
+vacac <source.vca> --run [--gc=precise|off] [-O0|-O1|-O2|-O3]
+vacac <source.vca> --check [--gc=precise|off]
+vacac <source.vca> --emit-llvm <module.ll> [--gc=precise|off] [-O0|-O1|-O2|-O3]
 ```
 
 Options may appear before or after the source path; `--` ends option parsing.
@@ -75,6 +96,12 @@ LLVM's default machine-code optimization level; `-O0` also disables machine-code
 optimization. `-O1`/`-O2`/`-O3` run `default<O1>`/`default<O2>`/`default<O3>` and
 use the matching machine level; `--emit-llvm` writes the module after those IR
 passes.
+
+Precise tracing collection, a non-moving mark/sweep heap, is the default and can
+also be selected explicitly with `--gc=precise`. `--gc=off` selects the legacy
+leak-until-exit allocation behavior. Executable and `--run` builds compile and
+link the embedded `runtime/gc.c`; `--check` and `--emit-llvm` declare the same
+runtime ABI without linking it. The mode may be specified only once.
 
 The default executable is `a.out`. The object file is derived from the
 executable path unless `--emit-obj` is given (`-o bar` writes `bar.o`).
@@ -110,12 +137,25 @@ Integration tests are rooted at `tests/compiler.rs` and grouped by feature in
 `tests/compiler/` (`cli`, `runtime`, `language` with `control_flow`,
 `diagnostics`, and `semantics`/`values` submodules, `strings`, `arrays`,
 `vectors`, `structs`, `enums`, `tuples`, `generics`, `traits`, `function_values`,
-`globals`, `pointers`, `references`, `results`, `ffi`, `floats`, `bitwise`,
+`gc`, `globals`, `pointers`, `references`, `results`, `ffi`, `floats`, `bitwise`,
 `equality`, `matching_loops`, `optimization`, and `modules`). Shared helpers are in
 `tests/compiler/common/mod.rs`. Each test invokes the already-built binary via
 `env!("CARGO_BIN_EXE_vacac")`, writes a temporary `.vca` under
 `std::env::temp_dir()`, compiles, runs, asserts stdout/status, and removes the
 directory. Unit tests also live beside sema and CLI code.
+
+`tests/compiler/gc.rs` covers precise-mode roots under `VACA_GC_STRESS=1` at
+`-O0` and `-O3`, shutdown through `std::process::exit`, native pin/unpin through
+`runtime/vaca_gc.h`, reservation of the whole `vaca_gc_*` runtime-symbol
+prefix, and the default-on generational/incremental modes with their explicit
+fallbacks. `scripts/test-gc-sanitizers.sh` runs every GC fixture at `-O0`/`-O3`
+under Valgrind and ASan/UBSan. The generational fixtures
+cover nursery reclamation, promotion, old-to-young struct/vector/closure edges,
+vector growth, and large old objects at `-O0`/`-O3` with `VACA_GC_VERIFY` and
+`VACA_GC_STRESS_MINOR`; the incremental fixtures mutate live graphs between
+tiny slices, allocate during marking and sweeping, drop roots, and assert slice
+pause fields. Long-line and long-file helper growth is also run with
+`VACA_GC_INCREMENTAL=1` and a one-object slice budget.
 
 `scripts/test-examples.sh` checks and runs every top-level `examples/*.vca` and
 nested `main.vca` entry point (module implementation files are not independent
@@ -138,15 +178,15 @@ and exit statuses and fails on a compiler panic or unexpected success. Its
 - `print_i64`, `print`, `println`, `vec_push` return unit; their results cannot be bound or used as values. `unit` is not a parameter, struct field, vector element, or enum payload type.
 - Empty array literals need an explicit array type. Array and vector indexes are `i64`; negative or out-of-range indexes exit with status 1.
 - Structs and enums support by-value fields containing arrays, tuples, enums, and other structs. Recursive by-value layouts are rejected; vectors and pointers break the cycle because they are indirect.
-- Reserved names: `print_i64`, `print_f32`, `print_f64`, `print`, `println`, `read_i64`, `len`, `vec_new`, `vec_push`, `printf`, `strcmp`, `vaca_main`, `getchar`, `exit`, `strlen`, `malloc`, `realloc`, `memcpy`, `vaca_alloc`, `vaca_str_concat`, `vaca_vec_new`, `vaca_vec_push`, and the compiler-owned `__std_*` intrinsics. `Self` cannot name a user type, the top-level `std` namespace is reserved for the embedded library, and extern C symbols may not collide with these or `main`.
+- Reserved names: `print_i64`, `print_f32`, `print_f64`, `print`, `println`, `read_i64`, `len`, `vec_new`, `vec_push`, `printf`, `strcmp`, `vaca_main`, `getchar`, `exit`, `strlen`, `malloc`, `realloc`, `memcpy`, `vaca_alloc`, `vaca_str_concat`, `vaca_vec_new`, `vaca_vec_push`, every name with the `vaca_gc_` prefix, and the compiler-owned `__std_*` intrinsics. The whole `vaca_gc_` prefix is reserved by sema and generic specialization even in `--gc=off` builds. `Self` cannot name a user type, the top-level `std` namespace is reserved for the embedded library, and extern C symbols may not collide with these or `main`.
 - The prelude defines `Option<T>` and `Result<T, E>` in `std::prelude`; ordinary user declarations can shadow their short names. `std` sources live under `stdlib/std/` and are embedded with `include_str!`; unreachable std functions and impls are pruned before sema, and only used std runtime helpers are emitted.
 - Shift and bitwise operators require `i64` operands; arithmetic and comparisons are type-matched with no float/int mixing. `&&` and `||` short-circuit. Float `match` patterns use IEEE equality, treat signed zeros as equal for duplicate checks, never match NaN, and require a wildcard arm.
 - `match` arms are ordered and only the first matching arm runs. Scalar, tuple, array, struct, and enum patterns nest to any supported depth, and an aggregate scrutinee may use several arms. Exhaustiveness and unreachability are computed from the whole pattern matrix, so covering each field independently is not enough; booleans and enums need every constructor, while integer and float positions still need a catch-all. `let`/`const` patterns remain irrefutable and reject variants and literals.
 - Traits use nominal `impl Trait for Type` blocks and static dispatch. Traits and trait functions may declare type parameters; an impl is identified by the trait, `Self`, and every trait argument, while function type arguments only select a specialized member. Trait arguments and function arguments are inferred from value arguments or supplied with `<Type as Trait<A>>::function::<U>(...)`; `Trait::<A>::function` is rejected as ambiguous. Bounds are checked per concrete instantiation, including trait parameter bounds and impl parameter bounds, with a bounded proof-depth guard for expanding chains. Impl functions are rewritten to unspellable internal names, and overlapping impl heads (target plus trait arguments) are rejected conservatively. Trait functions may end in a default body; an impl that omits the function inherits a copy specialized with `Self` replaced by the impl target, trait parameters replaced by the impl's trait arguments, and function parameters renamed on collision with impl parameters. Inherited bodies keep the trait's module for privacy checks, call sibling functions through `<Self as Trait<...>>::function(...)`, and are type-checked once per implementation (a trait with no impls only has its bodies resolved). Explicit impls override defaults and must match the trait signature, including function generic arity and bounds. No `dyn Trait`, method syntax, orphan rule, supertraits, associated items, lifetime-generic trait functions, or reference trait arguments yet.
 - Generics are monomorphized. Type arguments are inferred when possible; turbofish requires every parameter. More than 512 concrete instances is rejected.
-- Lambdas use a fully annotated `fn(T) -> U { ... }` signature. Captures are copied by value into a heap environment when the lambda is evaluated and retain it until process exit. Closure copies share that environment, so mutable captures persist across calls and remain independent from separately evaluated lambdas; `const` bindings and loop variables stay immutable inside the closure. Capture slots cannot be borrowed or addressed. Function values compare by code and environment pointer. Global function-value initializers are unsupported.
+- Lambdas use a fully annotated `fn(T) -> U { ... }` signature. Captures are copied by value into a heap environment when the lambda is evaluated. With `--gc=off` that environment is retained until process exit; precise GC reclaims it once the closure and all of its copies are unreachable. Closure copies share that environment, so mutable captures persist across calls and remain independent from separately evaluated lambdas; `const` bindings and loop variables stay immutable inside the closure. Capture slots cannot be borrowed or addressed. Function values compare by code and environment pointer. Global function-value initializers are unsupported.
 - Globals use `const` or `let` with compile-time constant initializers. Function calls, mutable-global dependencies, and initializer cycles are rejected, and there is no startup initializer execution.
-- `str` is an LLVM `ptr` to a NUL-terminated global constant, deduplicated per module. `std::str` exposes byte-oriented parsing, slicing, and search; slices reject non-UTF-8 boundaries. `+` calls a runtime helper and returns a heap allocation retained until process exit; `==`/`!=` call `strcmp`. `\0` escapes and raw `0x00` bytes are rejected in the lexer. Other operators on `str` are type errors.
+- `str` is an LLVM `ptr` to a NUL-terminated global constant, deduplicated per module. `std::str` exposes byte-oriented parsing, slicing, and search; slices reject non-UTF-8 boundaries. `+` calls a runtime helper and returns a heap allocation; `--gc=off` retains it until process exit, while precise GC may reclaim it once no live reference remains. `==`/`!=` call `strcmp`. `\0` escapes and raw `0x00` bytes are rejected in the lexer. Other operators on `str` are type errors.
 - References are checked lexically: no NLL, and references cannot be captured, stored in aggregates or globals, or returned through function-value calls. Shared and mutable references can be reborrowed with `&*reference` and `&mut *reference`, including field and constant-index projections; a child reborrow blocks overlapping access through its parent until its lexical scope ends, while known-disjoint places stay usable. A fresh `&mut place` must initialize a `const` local. Named lifetimes support shared and mutable reference returns tied to eligible parameters, including forwarding calls and `if`/`match` selections. One call cannot receive overlapping mutable-reference origins in multiple parameters. Raw pointers are typed but unchecked and cannot implicitly become references.
 - C FFI: `extern "C" fn name(...) -> T;` accepts `i64`, `f32`, `f64`, `str`, and typed raw-pointer parameters; results may also be `unit`. `str` is a non-null NUL-terminated `const char *`; a null `str` result traps via an internal wrapper. Raw-pointer results stay nullable. No aggregate-layout, safe-reference, boolean, or variadic FFI. The C symbol is the declared name.
 - Hierarchical modules use `mod name;`; child source may be `name.vca` or `name/mod.vca`, relative to the declaring module file. Cross-module declarations must be `pub`, names are qualified with `::`, and only the root defines `main`. `use path::name [as alias];` imports a module, function, extern function, global, struct, enum, trait, or enum variant into one module; paths resolve relative to the declaring module and then the root. Imports are private to that module (no `pub use` or glob imports; grouped imports with aliases are supported), aliases are collision-checked against local declarations and submodules, private targets are rejected, and directly imported enum variants work as values, call targets, and match patterns.

@@ -1,6 +1,21 @@
 use super::super::*;
 
 impl<'ctx> Codegen<'ctx> {
+    pub(in crate::codegen) fn vector_runtime(
+        &self,
+        operation: &str,
+    ) -> Result<FunctionValue<'ctx>, Diagnostic> {
+        let prefix = if self.precise_gc {
+            "vaca_gc_vec"
+        } else {
+            "vaca_vec"
+        };
+        let symbol = format!("{prefix}_{operation}");
+        self.module
+            .get_function(&symbol)
+            .ok_or_else(|| format!("missing vector runtime function `{symbol}`").into())
+    }
+
     pub(in crate::codegen) fn emit_vector_runtime(&mut self) -> Result<(), Diagnostic> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i64_type = self.i64_type();

@@ -1,0 +1,41 @@
+use std::gc::{collect, stats};
+
+fn churn(rounds: i64) -> i64 {
+    let index = 0;
+    while index < rounds {
+        const text = "pacing:" + "scratch";
+        if text != "pacing:scratch" {
+            return 1;
+        }
+        index = index + 1;
+    }
+    0
+}
+
+fn main() -> i64 {
+    let live: Vec<str> = vec_new();
+    for index in 0..16 {
+        if index < 0 {
+            return 1;
+        }
+        vec_push(live, "pacing:" + "live");
+    }
+    if churn(4000) != 0 {
+        return 2;
+    }
+    collect();
+    const first = stats().collections;
+    if churn(4000) != 0 {
+        return 3;
+    }
+    const second = stats().collections - first;
+    print_i64(first);
+    print_i64(second);
+    if len(live) != 16 {
+        return 4;
+    }
+    if live[0] != "pacing:live" {
+        return 5;
+    }
+    0
+}

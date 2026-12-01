@@ -55,6 +55,221 @@ target/release/vacac examples/factorial.vca --check
 
 Check mode also builds and verifies the LLVM module, but writes no object or executable.
 
+## Precise garbage collection
+
+The non-moving mark/sweep collector is enabled by default. Use `--gc=off` to
+select the legacy leak-until-exit allocation mode. The mode works with
+executable builds, `--run`, `--check`, and `--emit-llvm`; `--gc=precise` remains
+available as an explicit selection. There is no `--gc=auto` mode.
+
+The precise collector also contains a generational nursery and an incremental
+major cycle. It allocates small, cheap-to-scan objects young and promotes
+survivors in place on a minor collection. Major marking and sweeping are split
+across bounded allocation safepoints. Both are enabled by default in precise
+mode; set both `VACA_GC_GENERATIONAL=0` and `VACA_GC_INCREMENTAL=0` to use the
+legacy full-major path as a fallback. Setting only one to `0` disables that
+optimization while the other remains active. The same non-moving heap, pin,
+raw-pointer, and C FFI contracts apply in every combination.
+
+```sh
+target/release/vacac app.vca -O3 -o app
+VACA_GC_STATS=1 ./app
+target/release/vacac app.vca --gc=off -O3 -o app-legacy
+```
+
+The collector traces reachable vectors and their initialized elements, owned
+strings, closure environments, and managed values inside structs, tuples, fixed
+arrays, and the active payload of an enum. It reclaims unreachable cycles.
+Allocations and buffer growth can trigger collection. The heap is drained on
+return from `main`, `std::process::exit`, and compiler-generated traps; the exit
+summary's `objects_at_exit` counts the live set immediately before that drain.
+The drain happens before libc runs C `atexit` handlers, and a pin prevents
+collection only while Vaca is running, not final teardown.
+Standard-library byte buffers, such as those used by `read_line`,
+`read_to_string`, `slice`, and `to_string`, keep their old allocation rooted
+while growing, so long lines and files remain valid across forced collections.
+
+Small managed objects are rounded up to 16-byte-aligned size classes and carved
+from 32 KiB slabs; released slots return to per-class free lists and are reused
+before a new slab is requested. Larger allocations use `malloc`/`free`
+directly. Free slots stay reserved until process exit, so peak RSS can exceed
+the live managed-byte counters after a workload peaks. The `live_bytes` counters
+and the hard heap limit count size-class-rounded object footprints, including
+the object header, not free slots waiting in a slab.
+
+Only compiler-managed allocations are traced. Stack storage, string literals,
+native `malloc` memory, and arbitrary raw pointers are not scanned. A typed
+string or raw pointer into a managed allocation keeps the containing allocation
+alive; that lookup covers both base and interior addresses. Pin an address with
+`vaca_gc_pin` before native code retains it past the call, and unpin it when the
+native reference is no longer needed. Vectors are non-moving until growth
+replaces their buffer, so a saved element pointer remains valid only while that
+buffer is current.
+
+### Current scanner limits
+
+Managed aggregates and closure environments already have typed scanners. A
+struct, tuple, fixed array, active enum payload, vector element, or closure
+capture is scanned according to its declared type, so a managed string, vector,
+closure, aggregate, or raw pointer stored there remains reachable.
+
+Safe references (`&T` and `&mut T`) do not appear in those scanners because
+Vaca does not currently allow a reference to be captured, stored in an
+aggregate or global, or returned through a function value. References are
+lexical loans over stack or global places and are not themselves managed
+objects. Adding reference-bearing managed aggregates requires the corresponding
+safe-reference storage rules (and benefits from NLL); until then such a program
+is rejected by the type checker rather than leaving an untraced pointer behind.
+**Requires safe references in managed aggregates.**
+
+Weak references do not exist yet. A weak reference needs separate weak-marking
+and clearing semantics so that it does not keep its target alive but becomes
+invalid when the target is reclaimed; it is not approximated by a raw pointer.
+**Requires a weak-reference language feature.**
+
+References inside closures and globals are likewise prohibited today, so there
+is no closure or global scanner path for them. Expanding those scanners should
+land together with the reference-storage feature rather than accepting a
+reference the collector cannot trace.
+
+### Threading and root frames
+
+Vaca programs and the precise collector are single-threaded. Active root
+frames, the young and old object lists, pin and registered-root state, and
+collection statistics are process-global statics rather than thread-local
+state. The runtime has no mutex, collector lock, or stop-the-world handshake,
+and Vaca has no thread or async/await APIs today.
+
+A C callback may reenter Vaca only synchronously on the Vaca mutator thread.
+Starting a native thread that accesses managed storage, allocates, grows a
+vector, pins or unpins, registers or unregisters a root, calls
+`vaca_gc_collect`, or enters Vaca is unsupported and can corrupt the heap or
+root state. Finish native callbacks and release pins and roots before the
+process exits. Full support requires thread-local root frames plus per-thread
+locking or a stop-the-world protocol across multiple mutators, and should land
+with the broader concurrency model. **Requires async/await and concurrency.**
+
+With `--gc=off`, allocations are retained until process exit. The
+`std::gc::is_precise` query distinguishes the two modes, and `std::gc::collect`
+is a no-op when precise collection is disabled.
+
+Vaca code can inspect and drive the collector with `std::gc`:
+
+```vaca
+use std::gc;
+
+fn main() -> i64 {
+    let text = "temporary:" + "value";
+    text = "";
+    if gc::is_precise() {
+        gc::collect();
+        print_i64(gc::stats().object_count);
+    }
+    0
+}
+```
+
+The program reads these settings at startup:
+
+| Environment variable | Effect |
+| --- | --- |
+| `VACA_GC_THRESHOLD` | Positive decimal minimum allocation headroom in bytes. Defaults to 262,144. After each collection the next budget is at least this large, unless the hard heap limit is smaller. |
+| `VACA_GC_GROWTH` | Non-negative decimal base percentage of the surviving managed heap added as allocation headroom. Defaults to 100. `0` removes growth-derived headroom; `VACA_GC_THRESHOLD` still provides a floor. |
+| `VACA_GC_ADAPTIVE` | `0` or `1`, default `1`. When enabled, the effective growth percentage is multiplied by a factor that rises after collections reclaim at least a third of the heap and decays toward the configured value when they reclaim at most an eighth, up to four times the base percentage. This avoids collecting once per live-heap byte on churn-heavy workloads. Stress and hard-limit collections do not change the factor. Set `0` for fixed growth. |
+| `VACA_GC_SOFT_HEAP` | Positive decimal early collection trigger in managed bytes. Defaults to off. When the next allocation would cross it, the collector runs with reason `soft`; the limit re-arms after a collection only if the surviving heap is below it. The hard limit still wins, and a soft limit larger than the hard cap is clamped to the cap. |
+| `VACA_GC_MAX_HEAP` | Positive decimal hard cap on live managed bytes, including object headers, size-class rounding, and vector buffers. Defaults to unlimited. An allocation that still cannot fit after a collection terminates the process with a diagnostic. Free slots retained by size-class slabs and other allocator slack are not live bytes. |
+| `VACA_GC_GENERATIONAL` | `0` or `1`, default `1`. Enables the non-moving nursery. Normal objects allocate young; scan-expensive objects at or above `VACA_GC_LARGE` allocate directly old. A minor traces the nursery and recorded old-to-young slots, then promotes every survivor in place. Set `0` for the legacy single-generation allocation path. |
+| `VACA_GC_NURSERY` | Positive decimal nursery byte budget. Defaults to 1,048,576. A value of `1` collects a minor before every young allocation. |
+| `VACA_GC_LARGE` | Positive decimal threshold for allocating scan-expensive objects directly into the old generation. Defaults to 32,768. Raw byte buffers with no scanner may stay young because scanning them is constant time. |
+| `VACA_GC_INCREMENTAL` | `0` or `1`, default `1`. Splits automatic major collections into bounded mark and sweep slices. Explicit `std::gc::collect()` still completes synchronously, and `VACA_GC_STRESS` still performs a complete major before each allocation. Set `0` to keep automatic majors stop-the-world. |
+| `VACA_GC_SLICE_OBJECTS` | Positive decimal object/work budget for incremental mark or sweep object processing within one slice. Defaults to 256. The budget does not cover root scanning, and a whole pause can exceed one slice's budget. Vector buffers resume at an element boundary, so a large buffer does not force one huge slice. |
+| `VACA_GC_SLICE_US` | Positive decimal wall-clock soft deadline for incremental mark or sweep object processing within one slice. Defaults to 250. The deadline does not bound root scanning or the entire pause, and the object budget remains the deterministic primary limit. |
+| `VACA_GC_STATS` | When present, write collection, allocation, generation, and pause-time counters to stderr at exit. |
+| `VACA_GC_TRACE` | When present, write one line per completed collection to stderr with its reason, kind, live bytes and objects before and after, reclaimed objects, next budget, effective growth percentage, generation counters, slices, and pause time. This is independent of the one-line `VACA_GC_STATS` exit summary. |
+| `VACA_GC_TRACE_SLICES` | When present, write one `vaca_gc slice=` line per incremental slice. These lines use a separate prefix so collection-line accounting is unchanged. |
+| `VACA_GC_STRESS` | When present, collect a complete major before every allocation and growth. Useful for exercising roots in small programs. |
+| `VACA_GC_STRESS_MINOR` | When present, run a minor before every allocation while the generational nursery is enabled and no major cycle is active. |
+| `VACA_GC_STRESS_SLICE` | When present, run one bounded incremental slice before every allocation while a major cycle is active. |
+| `VACA_GC_VERIFY` | Debug-only. Before a minor sweep, scan every old object with a verification callback and fail if it points at an unmarked young object, reporting a likely missed write barrier. |
+
+The numeric settings are parsed strictly at startup. Empty values, signs,
+non-decimal characters, overflow, and zero where a positive byte count is
+required are rejected with a diagnostic rather than ignored. The hard limit
+wins when it is smaller than the threshold, soft limit, or growth-derived
+budget.
+
+Allocator and metadata failures identify the failing operation with `site`,
+the allocation size with `requested_bytes`, and the heap state at failure with
+`live_bytes` and `objects`. A hard-limit failure adds `VACA_GC_MAX_HEAP`.
+These diagnostics still take the normal exit path, so the heap is drained and
+the optional `VACA_GC_STATS` summary is printed before the process exits with
+status 1.
+
+The stats output reports `pause_ms`, the wall-clock time spent inside the
+collector, and `max_pause_ms`, the longest uninterrupted collector slice. These
+are wall-clock durations, not CPU time or mutator time. The summary and
+`std::gc::stats` also expose `minor_collections`, `major_collections`,
+`promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`, and
+`incremental_slices`; the generation fields stay at their legacy values when the
+generational and incremental modes are disabled. `vaca_gc_finish` clears
+`remembered_slots`, `young_bytes`, and `old_bytes` before printing the exit
+summary, so those summary fields may be zero even when objects existed before
+the final drain. Call `std::gc::stats()` before exit to read their current
+values.
+
+With `VACA_GC_TRACE=1`, each completed collection writes a line such as:
+
+```
+vaca_gc collection=3 reason=budget live_bytes_before=52464 live_bytes_after=1280 objects_before=64 objects_after=2 reclaimed=62 budget_bytes=5120 growth_percent=400 pause_ms=0.041 kind=minor young_before=41024 old_before=11440 young_after=0 old_after=1280 promoted=60 remembered_slots=12 slices=0 max_slice_ms=0.041
+```
+
+The reason is `stress` when `VACA_GC_STRESS` forced the collection, `limit`
+when the next allocation would exceed `VACA_GC_MAX_HEAP`, `soft` when it would
+cross `VACA_GC_SOFT_HEAP`, `budget` when normal allocation headroom ran out,
+and `explicit` for `std::gc::collect` or a native `vaca_gc_collect` call. The
+`kind` field distinguishes `minor` from `major` cycles, and `slices` counts the
+bounded incremental slices that completed the major. Only the final
+`VACA_GC_STATS` summary is written at exit; enabling tracing alone leaves the
+process quiet after the last collection.
+
+The shipped [`runtime/vaca_gc.h`](../runtime/vaca_gc.h) header declares the
+native `vaca_gc_pin`, `vaca_gc_unpin`, `vaca_gc_collect`, and `vaca_gc_stat`
+entry points for C code that retains managed addresses after a call, plus
+`vaca_gc_root_register` / `vaca_gc_root_unregister` and
+`vaca_gc_mark_address` for a native scanner that roots a C-owned aggregate; see
+[C FFI](c-ffi.md#precise-gc) for the rules.
+
+`vacac` automatically compiles and links the bundled C runtime for executables
+and `--run`. When relinking a retained `.o` yourself, include the matching
+[`runtime/gc.c`](../runtime/gc.c), for example
+`cc -std=c11 -O2 app.o runtime/gc.c -lm -o app`. Emitted LLVM IR declares the
+same runtime ABI and needs the same support when linked. See [C FFI](c-ffi.md#precise-gc)
+for rules about managed addresses held by native code.
+
+CI runs the default precise mode through the full test suite, examples, and
+adversarial corpus with `VACA_GC_STRESS=1`, and also runs the explicit
+`--gc=off` legacy matrix.
+
+## Resource lifetime and finalizers
+
+Vaca has no finalizers, destructors, or automatic close hooks. The collector
+tracks only compiler-managed allocations; native resources are not registered
+with it and are not released when their last managed reference becomes
+unreachable or when a collection runs.
+
+The standard library does not expose long-lived file handles.
+`std::fs::read_to_string` and `std::fs::write_string` open and close the file
+inside the call, and report an open, read, write, or close failure through
+`IoError`. Any native resource obtained through C FFI must be released by an
+explicit native call, such as a `close` or `destroy` function, before the
+program exits. If a program exits without releasing such a resource, cleanup is
+left to the operating system during process termination; that is process
+termination behavior, not a language-level finalizer guarantee.
+
+Prefer deterministic explicit cleanup so close failures remain observable and
+resources are not held for the lifetime of a long-running process. See
+[C FFI](c-ffi.md#precise-gc) for the corresponding native-memory rules.
+
 ## Emitting LLVM IR
 
 Write the verified LLVM IR module to a text file without linking an executable:

@@ -12,12 +12,14 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(body_bb)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(body_bb);
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: body_bb,
             break_target: end_bb,
             value_loop: true,
             result_type: None,
             incoming: Vec::new(),
+            root_depth: loop_roots,
         });
         let body_result = self.emit_block(body, false);
         let target = self.loop_targets.pop().expect("loop target exists");
@@ -29,6 +31,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|block| block.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(body_bb)
                 .map_err(|error| error.to_string())?;
@@ -69,19 +72,23 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(cond_bb)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(cond_bb);
+        let roots = self.root_depth();
         let cond = self.emit_expression(condition)?;
         let cond_value =
             self.expect_bool(cond, "while condition", codegen_span_of_expr(condition))?;
+        self.end_temporaries(roots)?;
         self.builder
             .build_conditional_branch(cond_value, body_bb, end_bb)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(body_bb);
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: cond_bb,
             break_target: end_bb,
             value_loop: false,
             result_type: None,
             incoming: Vec::new(),
+            root_depth: loop_roots,
         });
         let body_result = self.emit_block(body, false);
         self.loop_targets.pop();
@@ -93,6 +100,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|b| b.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(cond_bb)
                 .map_err(|e| e.to_string())?;
@@ -109,8 +117,10 @@ impl<'ctx> Codegen<'ctx> {
         body: &Block,
     ) -> Result<bool, Diagnostic> {
         // Evaluate the bounds once, before the loop variable enters scope.
+        let roots = self.root_depth();
         let start = self.emit_expression(start_expr)?;
         let end = self.emit_expression(end_expr)?;
+        self.end_temporaries(roots)?;
         if start.ty != ValueType::I64 || end.ty != ValueType::I64 {
             let span = if start.ty != ValueType::I64 {
                 codegen_span_of_expr(start_expr)
@@ -143,6 +153,8 @@ impl<'ctx> Codegen<'ctx> {
                 ty: ValueType::I64,
                 immutable: true,
                 loop_variable: true,
+                heap_backed: false,
+                heap_owner: None,
                 binding_id,
                 mutable_reference_origin: None,
             },
@@ -171,12 +183,14 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(body_bb);
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step_bb,
             break_target: end_bb,
             value_loop: false,
             result_type: None,
             incoming: Vec::new(),
+            root_depth: loop_roots,
         });
         let body_result = self.emit_block(body, false);
         self.loop_targets.pop();
@@ -188,6 +202,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|block| block.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(step_bb)
                 .map_err(|e| e.to_string())?;
@@ -269,6 +284,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
         let element_type = ValueType::from(shape.element);
         let value_slot = self.create_entry_alloca(element_type, name)?;
+        self.root_slot(value_slot, element_type, false)?;
 
         let binding_id = self.next_binding_id();
         self.scopes.push(HashMap::from([(
@@ -278,6 +294,8 @@ impl<'ctx> Codegen<'ctx> {
                 ty: element_type,
                 immutable: true,
                 loop_variable: true,
+                heap_backed: false,
+                heap_owner: None,
                 binding_id,
                 mutable_reference_origin: None,
             },
@@ -330,12 +348,14 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_store(value_slot, element_value)
             .map_err(|e| e.to_string())?;
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step_bb,
             break_target: end_bb,
             value_loop: false,
             result_type: None,
             incoming: Vec::new(),
+            root_depth: loop_roots,
         });
         let body_result = self.emit_block(body, false);
         self.loop_targets.pop();
@@ -347,6 +367,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|block| block.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(step_bb)
                 .map_err(|e| e.to_string())?;
@@ -407,6 +428,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
         let element_type = ValueType::from(element);
         let value_slot = self.create_entry_alloca(element_type, name)?;
+        self.root_slot(value_slot, element_type, false)?;
         let binding_id = self.next_binding_id();
         self.scopes.push(HashMap::from([(
             name.to_owned(),
@@ -415,6 +437,8 @@ impl<'ctx> Codegen<'ctx> {
                 ty: element_type,
                 immutable: true,
                 loop_variable: true,
+                heap_backed: false,
+                heap_owner: None,
                 binding_id,
                 mutable_reference_origin: None,
             },
@@ -521,12 +545,14 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_store(value_slot, value)
             .map_err(|error| error.to_string())?;
+        let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step,
             break_target: end,
             value_loop: false,
             result_type: None,
             incoming: Vec::new(),
+            root_depth: loop_roots,
         });
         let result = self.emit_block(body, false);
         self.loop_targets.pop();
@@ -538,6 +564,7 @@ impl<'ctx> Codegen<'ctx> {
                 .and_then(|block| block.get_terminator())
                 .is_some();
         if !terminated {
+            self.end_temporaries(loop_roots)?;
             self.builder
                 .build_unconditional_branch(step)
                 .map_err(|error| error.to_string())?;

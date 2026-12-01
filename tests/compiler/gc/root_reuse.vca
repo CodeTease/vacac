@@ -1,0 +1,60 @@
+use std::gc::{collect, stats};
+
+fn main() -> i64 {
+    collect();
+    let base = stats().object_count;
+    let text = "seed:" + "0";
+    text = text + ":1";
+    text = text + ":2";
+    text = text + ":3";
+    text = text + ":4";
+    text = text + ":5";
+    text = text + ":6";
+    text = text + ":7";
+    text = text + ":8";
+    text = text + ":9";
+    text = text + ":10";
+    text = text + ":11";
+    text = text + ":12";
+    text = text + ":13";
+    text = text + ":14";
+    text = text + ":15";
+    text = text + ":16";
+    text = text + ":17";
+    text = text + ":18";
+    text = text + ":19";
+    text = text + ":20";
+    text = text + ":21";
+    text = text + ":22";
+    text = text + ":23";
+    text = text + ":24";
+    text = text + ":25";
+    text = text + ":26";
+    text = text + ":27";
+    text = text + ":28";
+    text = text + ":29";
+    text = text + ":30";
+    text = text + ":31";
+
+    collect();
+    if stats().object_count != base + 1 { return 10; }
+    if text != "seed:0:1:2:3:4:5:6:7:8:9:10:11:12:13:14:15:16:17:18:19:20:21:22:23:24:25:26:27:28:29:30:31" {
+        return 11;
+    }
+
+    text = "";
+    collect();
+    if stats().object_count != base { return 12; }
+
+    for i in 0..8 {
+        const transient = "loop:" + "value";
+        if transient != "loop:value" { return 13; }
+        if i == 7 {
+            collect();
+            if stats().object_count != base + 1 { return 14; }
+        }
+    }
+    collect();
+    if stats().object_count != base { return 15; }
+    0
+}

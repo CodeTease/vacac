@@ -8,8 +8,10 @@ impl<'ctx> Codegen<'ctx> {
         else_block: &Block,
     ) -> Result<TypedValue<'ctx>, Diagnostic> {
         let span = codegen_span_of_expr(condition);
+        let roots = self.root_depth();
         let condition = self.emit_expression(condition)?;
         let condition = self.expect_bool(condition, "if condition", span)?;
+        self.end_temporaries(roots)?;
         let function = self
             .current_function
             .ok_or("if expression outside function")?;
@@ -143,6 +145,18 @@ impl<'ctx> Codegen<'ctx> {
         ty: ValueType,
         name: &str,
     ) -> Result<PointerValue<'ctx>, Diagnostic> {
+        self.create_entry_alloca_of_type(
+            self.llvm_type(ty)
+                .unwrap_or_else(|| self.context.i8_type().as_basic_type_enum()),
+            name,
+        )
+    }
+
+    pub(super) fn create_entry_alloca_of_type(
+        &self,
+        ty: BasicTypeEnum<'ctx>,
+        name: &str,
+    ) -> Result<PointerValue<'ctx>, Diagnostic> {
         let function = self.current_function.ok_or("alloca outside function")?;
         let entry = function
             .get_first_basic_block()
@@ -154,11 +168,7 @@ impl<'ctx> Codegen<'ctx> {
             alloca_builder.position_at_end(entry);
         }
         Ok(alloca_builder
-            .build_alloca(
-                self.llvm_type(ty)
-                    .unwrap_or_else(|| self.context.i8_type().as_basic_type_enum()),
-                name,
-            )
+            .build_alloca(ty, name)
             .map_err(|e| e.to_string())?)
     }
 }

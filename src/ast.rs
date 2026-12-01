@@ -43,6 +43,9 @@ pub fn is_std_intrinsic(name: &str) -> bool {
             | "__std_read_line"
             | "__std_fs_read"
             | "__std_fs_write"
+            | "__std_gc_collect"
+            | "__std_gc_is_precise"
+            | "__std_gc_stat"
     )
 }
 

@@ -1,0 +1,38 @@
+use std::str::to_string;
+use std::vec::vec_pop;
+
+fn build(count: i64, prefix: str) -> Vec<str> {
+    let values: Vec<str> = vec_new();
+    for i in 0..count {
+        vec_push(values, prefix + to_string(i));
+    }
+    values
+}
+
+fn main() -> i64 {
+    let groups: Vec<Vec<str>> = vec_new();
+    for i in 0..12 {
+        vec_push(groups, build(i + 1, "group:" + to_string(i) + ":" ));
+    }
+
+    let callback = fn() -> str {
+        let local = build(24, "local:");
+        local[17] + "|" + groups[9][8]
+    };
+
+    let large = build(300, "large:");
+    if len(large) != 300 { return 1; }
+    if large[299] != "large:299" { return 2; }
+    if groups[9][8] != "group:9:8" { return 3; }
+    println(callback());
+    println(large[123]);
+    println(groups[11][11]);
+
+    let popped = match vec_pop(large) {
+        Some(text) => { text },
+        None => { "missing" },
+    };
+    if popped != "large:299" { return 4; }
+    println(popped);
+    0
+}

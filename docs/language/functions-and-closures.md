@@ -22,7 +22,7 @@ Function values may be passed to and returned from functions, stored in local bi
 
 ## Closures and captures
 
-Lambdas may capture local bindings. Each captured value is copied when the lambda is evaluated into a heap-backed environment retained until process exit. The copy is shallow: an aliased `Vec` handle still refers to the same contents, while each closure evaluation owns its own environment slots.
+Lambdas may capture local bindings. Each captured value is copied when the lambda is evaluated into a heap-backed environment. With `--gc=off` that environment is retained until process exit; precise GC reclaims it once the closure and all of its copies are unreachable. The copy is shallow: an aliased `Vec` handle still refers to the same contents, while each closure evaluation owns its own environment slots.
 
 Mutable bindings can be assigned through the closure. Every call through the same closure or one of its copies reads and writes the same environment, so state persists after the creating function returns:
 

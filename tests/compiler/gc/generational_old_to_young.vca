@@ -1,0 +1,63 @@
+use std::gc::stats;
+
+struct Cell {
+    text: str,
+}
+
+fn churn(rounds: i64) -> i64 {
+    let index = 0;
+    while index < rounds {
+        const text = "barrier:" + "scratch";
+        if text != "barrier:scratch" {
+            return 1;
+        }
+        index = index + 1;
+    }
+    0
+}
+
+fn main() -> i64 {
+    let cells: Vec<Cell> = vec_new();
+    vec_push(cells, Cell { text: "old:" + "cell" });
+    let nested: Vec<Vec<str>> = vec_new();
+    let inner: Vec<str> = vec_new();
+    vec_push(inner, "old:" + "inner");
+    vec_push(nested, inner);
+    let text = "old:" + "capture";
+    let closure: fn(i64, str) -> str = fn(mode: i64, fresh: str) -> str {
+        if mode == 0 {
+            text = fresh;
+            "set"
+        } else {
+            text
+        }
+    };
+    if churn(2000) != 0 {
+        return 2;
+    }
+    if stats().minor_collections == 0 {
+        return 3;
+    }
+
+    cells[0].text = "new:" + "cell";
+    vec_push(nested[0], "new:" + "inner");
+    if closure(0, "new:" + "capture") != "set" {
+        return 4;
+    }
+    if churn(2000) != 0 {
+        return 5;
+    }
+    if stats().minor_collections < 2 {
+        return 6;
+    }
+    if cells[0].text != "new:cell" {
+        return 7;
+    }
+    if nested[0][1] != "new:inner" {
+        return 8;
+    }
+    if closure(1, "") != "new:capture" {
+        return 9;
+    }
+    0
+}

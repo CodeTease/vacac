@@ -9,10 +9,7 @@ impl<'ctx> Codegen<'ctx> {
             size_type.fn_type(&[pointer_type.into()], false),
             None,
         );
-        let allocate = self
-            .module
-            .get_function("vaca_alloc")
-            .ok_or("missing allocator runtime function")?;
+        let allocate = self.byte_allocator()?;
         let copy = self.module.add_function(
             "memcpy",
             pointer_type.fn_type(
@@ -23,7 +20,7 @@ impl<'ctx> Codegen<'ctx> {
         );
         let exit = self
             .module
-            .get_function("exit")
+            .get_function(self.runtime_exit_name())
             .ok_or("missing runtime exit declaration")?;
         let function = self.module.add_function(
             "vaca_str_concat",
@@ -117,6 +114,9 @@ impl<'ctx> Codegen<'ctx> {
                 "str.allocation.size",
             )
             .map_err(|e| e.to_string())?;
+        // The allocation can collect. Both inputs are managed arguments that
+        // the generated caller roots until this call returns, so the copies
+        // below still read valid bytes.
         let result = self
             .builder
             .build_call(
@@ -229,7 +229,7 @@ impl<'ctx> Codegen<'ctx> {
             self.builder.position_at_end(failure);
             let exit = self
                 .module
-                .get_function("exit")
+                .get_function(self.runtime_exit_name())
                 .ok_or("missing runtime exit declaration")?;
             self.builder
                 .build_call(
@@ -279,7 +279,10 @@ impl<'ctx> Codegen<'ctx> {
         Ok(pointer)
     }
 
-    pub(in crate::codegen) fn emit_c_main_wrapper(&mut self) -> Result<(), Diagnostic> {
+    pub(in crate::codegen) fn emit_c_main_wrapper(
+        &mut self,
+        program: &Program,
+    ) -> Result<(), Diagnostic> {
         let vaca_main = *self.functions.get("main").ok_or("missing main function")?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let wrapper_type = self
@@ -308,6 +311,16 @@ impl<'ctx> Codegen<'ctx> {
                 .build_store(argv_global.as_pointer_value(), argv)
                 .map_err(|error| error.to_string())?;
         }
+        if self.precise_gc {
+            let globals = self.gc_global_scanner(program)?;
+            self.builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_init"),
+                    &[self.gc_scanner_pointer(globals).into()],
+                    "",
+                )
+                .map_err(|e| e.to_string())?;
+        }
         let result = self
             .builder
             .build_call(vaca_main, &[], "vaca_result")
@@ -316,6 +329,11 @@ impl<'ctx> Codegen<'ctx> {
             .basic()
             .ok_or("internal error: Vaca main returned void")?
             .into_int_value();
+        if self.precise_gc {
+            self.builder
+                .build_call(self.gc_runtime("vaca_gc_finish"), &[], "")
+                .map_err(|e| e.to_string())?;
+        }
         let process_status = self
             .builder
             .build_int_truncate(result, self.context.i32_type(), "process.status")

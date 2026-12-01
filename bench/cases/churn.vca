@@ -1,0 +1,16 @@
+fn sample(value: i64) -> i64 {
+    const items: Vec<i64> = vec_new();
+    vec_push(items, value);
+    vec_push(items, value ^ 85);
+    items[0] + items[1]
+}
+
+fn main() -> i64 {
+    const seed = read_i64();
+    let checksum = 0;
+    for i in 0..2000000 {
+        checksum = checksum + sample((i + seed) & 65535);
+    }
+    print_i64(checksum);
+    0
+}

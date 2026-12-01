@@ -1,0 +1,23 @@
+use std::gc::{collect, stats};
+
+fn make_cycle() -> unit {
+    let callbacks: Vec<fn() -> str> = vec_new();
+    let callback = fn() -> str {
+        if len(callbacks) == 0 { return "empty"; }
+        callbacks[0]()
+    };
+    vec_push(callbacks, callback);
+}
+
+fn main() -> i64 {
+    collect();
+    let base = stats().object_count;
+    make_cycle();
+    let live = stats();
+    if live.object_count <= base { return 1; }
+    collect();
+    let after = stats();
+    if after.object_count != base { return 2; }
+    if after.reclaimed <= live.reclaimed { return 3; }
+    0
+}

@@ -1,0 +1,57 @@
+use std::gc::{collect, stats};
+
+fn count() -> i64 {
+    stats().object_count
+}
+
+fn main() -> i64 {
+    collect();
+    let base = count();
+    if base != 0 { return 10; }
+
+    // Statement boundary: assigning a literal drops the only managed value.
+    let statement = "statement:" + "value";
+    statement = "";
+    collect();
+    if count() != base { return 1; }
+
+    // Branch boundary.
+    if true {
+        const branch = "branch:" + "value";
+        println(branch);
+    }
+    collect();
+    if count() != base { return 2; }
+
+    // Match arm boundary.
+    match Some("arm:" + "value") {
+        Some(text) => { println(text); () },
+        None => { () },
+    };
+    collect();
+    if count() != base { return 3; }
+
+    // Loop back-edge and `continue` boundary.
+    let continued = 0;
+    for i in 0..4 {
+        const item = "continue:" + "value";
+        if i == 1 {
+            continued = continued + 1;
+            continue;
+        }
+        println(item);
+    }
+    collect();
+    if count() != base { return 4; }
+    if continued != 1 { return 5; }
+
+    // `break` boundary while a loop body value is still live.
+    for i in 0..4 {
+        const item = "break:" + "value";
+        println(item);
+        if i == 2 { break; }
+    }
+    collect();
+    if count() != base { return 6; }
+    0
+}

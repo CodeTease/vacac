@@ -1,0 +1,61 @@
+use std::env::args;
+use std::fs::read_to_string;
+use std::gc::{collect, stats};
+use std::io::read_line;
+use std::str::{slice, str_len, to_string};
+
+fn read_input() -> str {
+    match read_line() {
+        Ok(Some(value)) => { value },
+        Ok(None) => { "" },
+        Err(_) => { "" },
+    }
+}
+
+fn read_file(path: str) -> str {
+    match read_to_string(path) {
+        Ok(value) => { value },
+        Err(_) => { "" },
+    }
+}
+
+fn slice_matches(value: str, start: i64, end: i64, expected: str) -> bool {
+    match slice(value, start, end) {
+        Some(part) => { part == expected },
+        None => { false },
+    }
+}
+
+fn check_helpers(path: str) -> i64 {
+    const input = read_input();
+    if str_len(input) != 20000 { return 1; }
+    if !slice_matches(input, 0, 5, "line:") { return 2; }
+    if !slice_matches(input, 19995, 20000, "end!!") { return 3; }
+
+    const contents = read_file(path);
+    if str_len(contents) != 50000 { return 4; }
+    if !slice_matches(contents, 49999, 50000, "x") { return 5; }
+
+    if to_string(-9223372036854775808) != "-9223372036854775808" { return 6; }
+    0
+}
+
+fn main() -> i64 {
+    collect();
+    const base = stats().object_count;
+    const path = match args() {
+        Ok(values) => {
+            if len(values) < 2 { "" } else { values[1] }
+        },
+        Err(_) => { "" },
+    };
+    if path == "" { return 10; }
+
+    const status = check_helpers(path);
+    if status != 0 { return status; }
+
+    collect();
+    if stats().object_count != base { return 11; }
+    println("helpers:ok");
+    0
+}

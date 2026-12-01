@@ -46,6 +46,8 @@ Calls that return references conservatively propagate every argument correspondi
 
 References still cannot be captured by a closure, returned through a function value or lambda, stored in aggregates or globals, or borrowed from vector elements. Closure capture slots are not borrowable: a closure cannot take a shared reference, mutable reference, or raw address of a binding it captured. Provenance propagation is limited to direct named-function calls, local reference aliases, reborrows, and `if`/`match` joins; function-value calls and other expression forms do not propagate reference origins. Named-lifetime traits and trait functions are not supported. Last-use loan ending (NLL) is not implemented, so loans remain conservatively lexical.
 
+Because references cannot be stored in managed aggregates, globals, or closure environments, the precise collector has no reference fields to scan. Reference-bearing managed storage and weak references are deferred until the corresponding language features exist; see [Current scanner limits](../usage.md#current-scanner-limits).
+
 ## Raw pointers
 
 Raw pointers use `*const T` and `*mut T`. Form them explicitly with `&raw const place` or `&raw mut place`, then dereference with `*pointer`. Raw pointers retain their target and mutability in Vaca's type checker, are not implicitly convertible to references or between const and mutable forms, and may be stored in aggregates or passed/returned by functions. A `*const T` cannot be assigned through; `*mut T` can.

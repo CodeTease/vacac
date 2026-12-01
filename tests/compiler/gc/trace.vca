@@ -1,0 +1,14 @@
+use std::gc::{collect, stats};
+
+fn main() -> i64 {
+    let values: Vec<str> = vec_new();
+    for i in 0..128 {
+        const text = "trace:" + "value!";
+        if text != "trace:value!" { return 1; }
+        if len(values) != 0 { return 2; }
+        if i < 0 { return 3; }
+    }
+    collect();
+    if stats().collections == 0 { return 4; }
+    0
+}

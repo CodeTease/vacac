@@ -2,6 +2,7 @@
 """Run the deterministic adversarial Vaca corpus against a release compiler."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,14 +15,50 @@ ROOT = CORPUS.parents[1]
 DEFAULT_COMPILER = ROOT / "target" / "release" / "vacac"
 TIMEOUT_SECONDS = 60
 OPT_LEVELS = ("-O0", "-O1", "-O2", "-O3")
+OPTION_VALUES = (
+    "-o",
+    "--emit-obj",
+    "--link-object",
+    "--link-search",
+    "--link-lib",
+    "--emit-llvm",
+)
 COMPILER_PATH = None
 OPT_LEVEL = None
+TEST_GC = os.environ.get("VACAC_TEST_GC", "precise")
+if TEST_GC not in ("precise", "off"):
+    raise SystemExit("VACAC_TEST_GC must be 'precise' or 'off'")
+GC_FLAG = {"precise": "--gc=precise", "off": "--gc=off"}[TEST_GC]
+
+
+def add_gc_flag(command):
+    """Append the selected GC mode unless the case selects one itself."""
+    # Program arguments after a real `--` separator must not receive compiler
+    # flags, and a `--` consumed as an option value is not a separator.
+    insert_at = len(command)
+    index = 1  # Skip the compiler path.
+    while index < len(command):
+        argument = command[index]
+        if argument == "--":
+            insert_at = index
+            break
+        if argument == "--gc" or argument.startswith("--gc="):
+            return command
+        if argument in OPTION_VALUES:
+            index += 1
+        index += 1
+    command.insert(insert_at, GC_FLAG)
+    return command
 
 
 def run(command, *, timeout=TIMEOUT_SECONDS, **kwargs):
     command = [str(part) for part in command]
-    if OPT_LEVEL and command[0] == COMPILER_PATH and "--check" not in command:
-        command.append(OPT_LEVEL)
+    if command[0] == COMPILER_PATH:
+        if OPT_LEVEL and "--check" not in command:
+            command.append(OPT_LEVEL)
+        add_gc_flag(command)
+    # Runtime children inherit this process's environment, including
+    # VACA_GC_STRESS=1 when the precise-GC matrix sets it.
     return subprocess.run(
         command,
         capture_output=True,

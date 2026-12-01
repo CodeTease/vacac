@@ -23,7 +23,7 @@ Raw pointers may target nested pointers and other legal raw-pointer pointees. Sa
 
 ## Strings
 
-A `str` argument is passed as a pointer to its existing bytes. Vaca does not copy the string or transfer ownership; C must not modify or free it. String literals and concatenation results live until process exit.
+A `str` argument is passed as a pointer to its existing bytes. Vaca does not copy the string or transfer ownership; C must not modify or free it. String literals live until process exit. With precise GC, a concatenation result remains alive while Vaca keeps it reachable; in legacy `--gc=off` mode, concatenation results also live until process exit. Native code that retains the bytes after the call must pin the containing allocation, as described below.
 
 A `str` result is treated as a borrowed, NUL-terminated C string. The returned buffer must remain readable and unchanged for as long as Vaca uses the string; static immutable storage is the simplest choice. Vaca copies no bytes and cannot validate a foreign pointer beyond a `NULL` check. A `NULL` direct `str` result is a fatal runtime error (process status 1) so a null pointer is never observed as a Vaca `str`. Raw-pointer results may be null and should be compared with typed null.
 
@@ -43,6 +43,166 @@ if missing == null::<*const Item>() {
 Form pointers to local or global storage with `&raw const place` or `&raw mut place`, including struct fields, fixed-array elements, and vector elements. Vector element pointers point into the vector's current backing storage. A later `vec_push` through any alias may relocate that storage, so reacquire the pointer afterward and never let C retain it beyond the storage's lifetime.
 
 Dereferencing a raw pointer, including one returned by C, has **no runtime validity, lifetime, or alignment check**. Vaca's struct, enum, vector, and closure layouts are not a promised C ABI. Pass scalar subplaces when C needs typed access, and use pointers to other Vaca values only as opaque handles.
+
+## Precise GC
+
+With the default precise collector (also selectable with `--gc=precise`),
+managed allocations stay at fixed addresses. The compiler
+keeps typed string and pointer arguments live for a synchronous C call, even if
+the call synchronously reenters Vaca on the same thread. A typed string or raw
+pointer into the managed heap keeps its containing allocation alive. The collector
+does not scan native storage or follow arbitrary raw pointers into it. Foreign
+string results outside the heap are still borrowed from C; C owns their lifetime.
+
+Rebuilding an existing native integration with the default precise mode changes
+its retention contract: any managed address kept after a call must be pinned or
+covered by a registered root, even if an older leak-until-exit build allowed the
+native code to retain it without those hooks. The native source can keep
+compiling unchanged, so this is a silent migration risk. Non-moving allocation
+keeps an address numerically stable but does not keep the allocation alive; once
+the collector reclaims it, later native reads or writes through the old address
+are invalid and its storage can be reused.
+
+Native code that retains a managed address after the call can pin it before
+returning and unpin it when done. The public C-side declarations ship in
+[`runtime/vaca_gc.h`](../runtime/vaca_gc.h), which is C11- and C++-compatible:
+
+```c
+#include "vaca_gc.h"
+
+#include <stddef.h>
+
+static const char *held;
+
+void retain(const char *text) {
+    held = text;
+    vaca_gc_pin(held);
+}
+
+void release(void) {
+    vaca_gc_unpin(held);
+    held = NULL;
+}
+```
+
+Compile native code against the header from the same `vacac` release that
+builds the executable, for example:
+
+```sh
+cc -std=c11 -I /path/to/vacac/runtime -c support.c -o support.o
+```
+
+A C-owned struct or array that holds several managed pointers can register a
+root scanner instead of pinning each field:
+
+```c
+#include "vaca_gc.h"
+
+#include <stddef.h>
+
+typedef struct {
+    const char *name;
+    const void *vector;
+} Holder;
+
+static Holder holder;
+static vaca_gc_root *holder_root;
+
+static void scan_holder(const void *address) {
+    const Holder *value = (const Holder *)address;
+    vaca_gc_mark_address(value->name);
+    vaca_gc_mark_address(value->vector);
+}
+
+void hold(const char *name, const void *vector) {
+    holder.name = name;
+    holder.vector = vector;
+    /* A null handle is a no-op, so the first call is safe and repeated calls
+       replace the earlier registration instead of stacking a second root. */
+    vaca_gc_root_unregister(holder_root);
+    holder_root = vaca_gc_root_register(&holder, scan_holder);
+}
+
+void release(void) {
+    vaca_gc_root_unregister(holder_root);
+    holder_root = NULL;
+}
+```
+
+The scanner runs during every collection with the address passed to
+`vaca_gc_root_register`. It must mark each managed field with
+`vaca_gc_mark_address`, which accepts either a base or an interior managed
+address, and it must not allocate, trigger a collection, or register or
+unregister roots. Keep the registered address and callback valid until
+`vaca_gc_root_unregister` is called, and unregister before freeing the C
+storage. Passing a null handle is a no-op, so a release path may run before the
+first registration and re-registration may drop the previous handle. A
+registered root keeps its marked allocations reachable while it
+remains registered; it does not pin them permanently. The ordinary single-field
+pin/unpin hooks remain appropriate for short-lived native references.
+
+Native code that writes a managed pointer into a managed object's payload must
+notify the generational barrier with `vaca_gc_write_barrier(address)`, where
+`address` is any address inside the containing object. Writes into C-owned
+storage covered by a registered root scanner do not need this call because the
+registered scanner sees the new fields directly. A native helper that keeps a
+managed buffer only in its own stack storage while it may allocate should push
+the slot with `vaca_gc_push_root(&buffer)` and pop it with
+`vaca_gc_pop_root()` before returning. This keeps the buffer reachable across
+an incremental major cycle, not just across the allocation that grows it.
+
+The header declares `void vaca_gc_pin(const void *address);`,
+`void vaca_gc_unpin(const void *address);`, `void vaca_gc_collect(void);`,
+`int64_t vaca_gc_stat(int64_t field);`,
+`vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan);`,
+`void vaca_gc_root_unregister(vaca_gc_root *root);`,
+`void vaca_gc_mark_address(const void *address);`,
+`void vaca_gc_push_root(const void **slot);`, `void vaca_gc_pop_root(void);`, and
+`void vaca_gc_write_barrier(const void *address);`. These symbols exist only in
+precise-GC executables; a `--gc=off` build does not link them. Changing only
+the Vaca compiler flag to `--gc=off` is not a complete rollback: the legacy
+link omits the runtime that supplies these symbols. Rebuild the native
+integration in a legacy-compatible form, or use a previously built legacy
+executable, before switching back. Pin, unpin, and root registration calls must
+be balanced and must run on the single Vaca mutator thread.
+`vaca_gc_collect` may run while native code holds a pinned address or registered
+root; it obeys the same thread restriction. Do not mix headers, object files, or
+a runtime from different compiler versions.
+
+Pins, registered roots, temporary `vaca_gc_push_root` slots, and raw pointers
+remain valid across generational and incremental cycles because the heap never
+moves. A minor collection ignores unreachable old objects and promotes young
+survivors in place; an incremental major marks and sweeps in bounded slices
+between allocations.
+
+Pinning keeps the containing managed allocation and its traced contents alive.
+For a vector element it pins the current buffer; later growth can replace the
+vector's buffer, so a saved pointer does not become a pointer into the new buffer.
+The collector recognizes both base and interior managed addresses. It traces
+strings, vectors, closure environments, and managed values nested in structs,
+tuples, fixed arrays, and active enum payloads. It does not scan native storage
+or follow arbitrary raw pointers into it. Pinning has no effect on stack
+addresses, literals, or native allocations. Raw pointers to Vaca locals are valid
+only while their lexical storage is live. Native code must release its own
+resources, must not free or directly resize Vaca-managed storage, and must finish
+using pinned addresses before Vaca exits. A pin prevents collection while Vaca
+runs; it does not extend the allocation into process teardown. Vaca drains the
+managed heap before returning from `main` or `std::process::exit` and before libc
+runs C `atexit` handlers, so native cleanup that needs managed addresses must
+run before Vaca shuts down. Unwinding across Vaca frames (e.g. with
+`longjmp`) and reentry from another thread are unsupported. The collector and
+all native hooks are single-threaded; see
+[Threading and root frames](usage.md#threading-and-root-frames).
+
+`VACA_GC_STAT_LIVE_BYTES` reports live object footprints after size-class
+rounding, including object headers; it does not include free slots retained by
+the allocator's slabs. The field constants are declared in `vaca_gc.h`:
+`VACA_GC_STAT_LIVE_BYTES`, `VACA_GC_STAT_OBJECT_COUNT`,
+`VACA_GC_STAT_ALLOCATIONS`, `VACA_GC_STAT_GROWTHS`,
+`VACA_GC_STAT_COLLECTIONS`, `VACA_GC_STAT_RECLAIMED`,
+`VACA_GC_STAT_PEAK_BYTES`, `VACA_GC_STAT_PAUSE_NANOSECONDS`, and
+`VACA_GC_STAT_MAX_PAUSE_NANOSECONDS`. Unknown fields return zero. The same
+counters are available to Vaca through `std::gc::stats()`.
 
 ## Linking native code
 

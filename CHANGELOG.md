@@ -6,6 +6,140 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A precise tracing collector, enabled by default and also selectable with
+  `--gc=precise`, implemented as a non-moving mark/sweep heap for managed
+  vectors, strings, closure environments, and values nested in aggregates.
+- Backend-generated typed scanners and per-function root frames cover locals,
+  temporaries, globals, structs, tuples, fixed arrays, active enum payloads,
+  vector elements, and closure captures; allocation and vector growth can
+  reclaim unreachable cycles.
+- `VACA_GC_THRESHOLD` sets the positive minimum allocation headroom in bytes
+  (default 262,144), `VACA_GC_GROWTH` scales that headroom as a percentage of
+  the live heap (default 100), and `VACA_GC_MAX_HEAP` caps managed bytes.
+  Adaptive pacing (`VACA_GC_ADAPTIVE`, default on) raises the effective growth
+  factor up to four times the base after collections that reclaim at least a
+  third of the heap, while `VACA_GC_SOFT_HEAP` triggers an early `soft`
+  collection before the hard cap. Invalid numeric settings fail at startup with
+  a diagnostic instead of being ignored. `VACA_GC_STRESS` collects before every
+  allocation and growth, `VACA_GC_STATS` reports collection, allocation, and
+  pause-time counters to stderr at exit, and `VACA_GC_TRACE` writes one line per
+  collection with its reason, live before/after sizes, reclaimed objects, next
+  budget, effective growth percentage, and pause time.
+- A default-on generational nursery (`VACA_GC_GENERATIONAL=1`, fallback `0`)
+  keeps short-lived strings, vectors, and aggregates young; minors trace the
+  nursery plus remembered old-to-young slots, then promote survivors in place.
+  A slot-level write barrier covers heap assignments, closure capture
+  initialization, and vector push/growth while preserving pins, raw pointers,
+  and the non-moving heap contract. `VACA_GC_NURSERY` and `VACA_GC_LARGE` tune
+  the nursery and the scan-expensive large-object threshold.
+- A default-on incremental major cycle (`VACA_GC_INCREMENTAL=1`, fallback `0`)
+  splits marking and sweeping across bounded allocation safepoints. Vector buffers resume at
+  element boundaries, and `VACA_GC_SLICE_OBJECTS`/`VACA_GC_SLICE_US` bound each
+  slice. `VACA_GC_STRESS_MINOR`, `VACA_GC_STRESS_SLICE`, and `VACA_GC_VERIFY`
+  exercise minor, slice, and barrier verification paths, and
+  `VACA_GC_TRACE_SLICES` reports per-slice pauses separately from collection
+  lines. `GcStats` and the exit summary expose minor/major counts, promotions,
+  remembered slots, generation sizes, and incremental slices.
+- Native C code can retain managed addresses across calls with
+  `vaca_gc_pin`/`vaca_gc_unpin` through the shipped `runtime/vaca_gc.h`.
+  `vaca_gc_push_root`/`vaca_gc_pop_root` keep native-held managed buffers
+  reachable across incremental cycles, and `vaca_gc_write_barrier` reports
+  native writes into managed object payloads.
+- Generational and incremental regression fixtures cover young reclamation,
+  promotion, old-to-young struct/vector/closure edges, vector growth, large old
+  objects, mutation between tiny slices, allocation during mark/sweep, root
+  drops, slice pause fields, and an IR check that heap stores emit a slot
+  barrier while stack stores do not. Additional checks verify aggregate
+  retention before replacement, every incremental mutation element, root-drop
+  slice and major progress, and a fresh minor after native write-barrier setup;
+  incremental pause-time bounds are opt-in for performance runs.
+- `std::gc` exposes `is_precise()`, explicit `collect()`, and a `GcStats`
+  snapshot backed by `vaca_gc_collect` and `vaca_gc_stat`; with `--gc=off`,
+  collection is a no-op and all statistics are zero.
+- GC regression tests cover precise roots under stress at `-O0` and `-O3`,
+  process-exit heap draining, reserved runtime symbols, explicit collection,
+  cycle reclamation, dead-root liveness at statement/branch/match/loop
+  boundaries, aggregate and inactive-payload reclamation, interior-pointer
+  native pins after later allocations, and heap-pacing settings including
+  invalid-value rejection and the hard heap limit.
+- `bench/run.py` is a self-contained precise-GC benchmark and regression
+  harness. It validates five allocation workloads at `-O0` and `-O3`, then
+  records wall time, allocation throughput, managed live/peak heap, peak RSS,
+  collection reasons, and pause percentiles. Results can be saved as a baseline
+  and compared with configurable tolerances; CI runs a quick smoke matrix.
+- Standard-library byte-buffer growth is audited and documented: runtime
+  helpers pass their previous allocation to `vaca_gc_bytes`, which roots and
+  copies it across a forced collection, and a long-line/long-file fixture
+  exercises `read_line`, `read_to_string`, `slice`, and `to_string` under stress
+  and Valgrind.
+- Resource and finalizer semantics are now explicit: Vaca has no finalizers,
+  destructors, or automatic close hooks. `std::fs` helpers close their files
+  before returning, and native resources retained through C FFI require explicit
+  cleanup; cleanup at process exit is left to the operating system.
+- The precise-GC CI matrix runs every GC fixture at `-O0` and `-O3` under both
+  Valgrind memcheck and AddressSanitizer/UndefinedBehaviorSanitizer through
+  `scripts/test-gc-sanitizers.sh`. Native helpers are built in plain and
+  instrumented forms, and `gc/mixed_workload.vca` combines strings, vectors,
+  closures, enums, aggregates, a closure cycle, and pinned C FFI.
+- The GC scanner boundary is documented: managed aggregates and closures have
+  typed scanners, while safe references cannot yet be stored in managed
+  storage and weak references do not exist. Reference-bearing aggregates and
+  weak-reference scanning are marked as requiring those language features.
+- The collector's single-mutator restriction is documented: root frames, object
+  lists, pins, registered roots, and statistics are process-global, and there is
+  no collector lock or stop-the-world protocol. Native callbacks must reenter on
+  the Vaca thread; cross-thread root frames and collection are marked as
+  requiring async/await and concurrency.
+
+### Changed
+
+- Precise GC is now the compiler default. `--gc=off` remains as an explicit
+  legacy mode that retains allocations until process exit; no `--gc=auto` mode
+  is added. The example runner and test/fuzz matrices default to precise mode
+  and accept `off` for the legacy matrix.
+- GC pause accounting and incremental slice deadlines now use a monotonic clock.
+  Slice limits are documented as bounding object processing rather than root
+  scanning or the entire pause, and a budget trigger no longer restarts or
+  synchronously drains an incremental major already started by the nursery.
+  Adaptive pacing uses the bytes actually freed by the sweep instead of the net
+  live-heap change.
+- Documentation now states precise-mode lifetimes for closures and concatenated
+  strings, requires both `VACA_GC_GENERATIONAL=0` and `VACA_GC_INCREMENTAL=0`
+  for the legacy full-major path, and notes that the final drain clears the
+  remembered-slot and generation-size gauges before the exit summary prints.
+  Native integration guidance now requires pins or roots for retained managed
+  pointers, warns that non-moving addresses are still reclaimed, that pins do
+  not survive the heap drain before libc `atexit` handlers, and that switching
+  only to `--gc=off` is not a complete rollback because precise-only runtime
+  symbols are not linked in legacy builds. It also lists explicit
+  `std::gc::collect()` and native `vaca_gc_collect()` calls alongside allocation
+  and vector growth as collection triggers.
+- `vacac --run` creates its temporary build directory with owner-only
+  permissions on Unix.
+
+### Fixed
+
+- The precise-GC write barrier now records each dirty owner at most once and
+  coalesces pending full rescans, while an expired slice deadline can no longer
+  stop a non-complete mark slice before any work is done.
+- Precise-GC builds reject user declarations named `calloc`, `clock_gettime`,
+  or `memset`, matching the other libc symbols used by the runtime.
+- `bench/run.py` reports zero-to-positive regressions for higher-is-worse
+  metrics instead of skipping zero baselines, rejects `--baseline` and
+  `--save-baseline` paths that identify the same file, and rejects either input
+  that overlaps the effective JSON result report, including the default
+  `OUTPUT/results.json`.
+- The lazy sorted interior-address index is invalidated by allocation and
+  sweep, so native pins of newer allocations can no longer miss the object.
+- `objects_at_exit` reports the live managed-object count immediately before the
+  final drain instead of the post-drain zero.
+- Lambda callees root their environment parameter, keeping capture storage
+  reachable independently of the caller's temporary roots.
+
 ## [0.9.0] - 2026-11-29
 
 Rich diagnostics with hints, notes, and fix-its complete the corresponding TODO

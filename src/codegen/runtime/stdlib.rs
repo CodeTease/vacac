@@ -3,10 +3,11 @@ use super::super::*;
 impl<'ctx> Codegen<'ctx> {
     /// Runtime C helpers must not reuse a user-defined Vaca function that
     /// happens to have the same LLVM symbol name.
-    fn reject_runtime_libc_collisions(
+    pub(in crate::codegen) fn reject_runtime_libc_collisions(
         &self,
         program: &Program,
         names: &[&str],
+        used_by: &str,
     ) -> Result<(), Diagnostic> {
         for name in names {
             if let Some(function) = program
@@ -17,7 +18,7 @@ impl<'ctx> Codegen<'ctx> {
                 return Err(Diagnostic::at(
                     function.span.into(),
                     format!(
-                        "function `{name}` conflicts with a C library function used by the standard library"
+                        "function `{name}` conflicts with a C library function used by {used_by}"
                     ),
                 ));
             }
@@ -32,7 +33,11 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         program: &Program,
     ) -> Result<(), Diagnostic> {
-        self.reject_runtime_libc_collisions(program, &["strstr", "snprintf"])?;
+        self.reject_runtime_libc_collisions(
+            program,
+            &["strstr", "snprintf"],
+            "the standard library",
+        )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i8_type = self.context.i8_type();
         let i64_type = self.i64_type();
@@ -149,10 +154,10 @@ impl<'ctx> Codegen<'ctx> {
                 .builder
                 .build_int_add(length, i64_type.const_int(1, false), "str.slice.size")
                 .map_err(|error| error.to_string())?;
-            let allocate = self
-                .module
-                .get_function("vaca_alloc")
-                .ok_or("missing allocator runtime function")?;
+            // The allocation can collect. The generated caller keeps `value`
+            // rooted until this call returns, so its bytes remain valid for the
+            // copy below even when the input is the only managed reference.
+            let allocate = self.byte_allocator()?;
             let result = self
                 .builder
                 .build_call(
@@ -292,10 +297,10 @@ impl<'ctx> Codegen<'ctx> {
         {
             let entry = self.context.append_basic_block(to_string, "entry");
             self.builder.position_at_end(entry);
-            let allocate = self
-                .module
-                .get_function("vaca_alloc")
-                .ok_or("missing allocator runtime function")?;
+            // No managed input is live across this allocation. The new buffer
+            // is returned directly to the caller, whose temporary root keeps it
+            // alive while the runtime formatting call runs.
+            let allocate = self.byte_allocator()?;
             let buffer = self
                 .builder
                 .build_call(
@@ -367,6 +372,7 @@ impl<'ctx> Codegen<'ctx> {
                 "pow", "powf", "floor", "floorf", "ceil", "ceilf", "round", "roundf", "trunc",
                 "truncf",
             ],
+            "the standard library",
         )?;
         let f64_type = self.context.f64_type();
         let f32_type = self.context.f32_type();
@@ -412,7 +418,7 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         program: &Program,
     ) -> Result<(), Diagnostic> {
-        self.reject_runtime_libc_collisions(program, &["free"])?;
+        self.reject_runtime_libc_collisions(program, &["free"], "the standard library")?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
@@ -421,16 +427,15 @@ impl<'ctx> Codegen<'ctx> {
             .module
             .get_function("getchar")
             .ok_or("missing getchar runtime declaration")?;
-        let allocate = self
-            .module
-            .get_function("vaca_alloc")
-            .ok_or("missing allocator runtime function")?;
-        let free = self.module.get_function("free").unwrap_or_else(|| {
-            self.module.add_function(
-                "free",
-                self.context.void_type().fn_type(&[pointer.into()], false),
-                None,
-            )
+        let allocate = self.byte_allocator()?;
+        let free = (!self.precise_gc).then(|| {
+            self.module.get_function("free").unwrap_or_else(|| {
+                self.module.add_function(
+                    "free",
+                    self.context.void_type().fn_type(&[pointer.into()], false),
+                    None,
+                )
+            })
         });
         let ferror = self.module.get_function("ferror").unwrap_or_else(|| {
             self.module
@@ -440,6 +445,11 @@ impl<'ctx> Codegen<'ctx> {
             .module
             .get_global("stdin")
             .unwrap_or_else(|| self.module.add_global(pointer, None, "stdin"));
+        // This helper has no generated root frame. Its growable buffer lives
+        // only in the `line.buffer` native stack slot, so each growth passes the
+        // old allocation as `byte_allocator`'s previous argument. In precise
+        // mode `vaca_gc_bytes` roots that allocation during collection and then
+        // copies it. Do not allocate between loading the buffer and passing it.
         let read_line = self.module.add_function(
             "vaca_std_read_line",
             i64_type.fn_type(&[pointer.into()], false),
@@ -466,6 +476,18 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_alloca(pointer, "line.buffer")
             .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(buffer_slot, pointer.const_null())
+            .map_err(|error| error.to_string())?;
+        if self.precise_gc {
+            self.builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_push_root"),
+                    &[buffer_slot.into()],
+                    "line.root",
+                )
+                .map_err(|error| error.to_string())?;
+        }
         let length_slot = self
             .builder
             .build_alloca(i64_type, "line.length")
@@ -583,6 +605,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(grow);
+        // The old buffer is the allocator's protected previous allocation.
         let capacity = self
             .builder
             .build_load(i64_type, capacity_slot, "line.grow.capacity")
@@ -830,14 +853,15 @@ impl<'ctx> Codegen<'ctx> {
             ),
         ] {
             self.builder.position_at_end(block);
-            let buffer = self
-                .builder
-                .build_load(pointer, buffer_slot, label)
-                .map_err(|error| error.to_string())?
-                .into_pointer_value();
-            self.builder
-                .build_call(free, &[buffer.into()], label)
-                .map_err(|error| error.to_string())?;
+            if let Some(free) = free {
+                let buffer = self
+                    .builder
+                    .build_load(pointer, buffer_slot, label)
+                    .map_err(|error| error.to_string())?;
+                self.builder
+                    .build_call(free, &[buffer.into()], label)
+                    .map_err(|error| error.to_string())?;
+            }
             self.builder
                 .build_return(Some(&status))
                 .map_err(|error| error.to_string())?;
@@ -885,6 +909,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(discard)
             .map_err(|error| error.to_string())?;
 
+        self.finish_gc_root_scope(read_line)?;
         self.functions.insert("__std_read_line".into(), read_line);
         let slot_type = self.resolve_type(
             &Type::RawPointer(Box::new(Type::Str), true),
@@ -907,15 +932,13 @@ impl<'ctx> Codegen<'ctx> {
         self.reject_runtime_libc_collisions(
             program,
             &["fopen", "fclose", "ferror", "fread", "fwrite"],
+            "the standard library",
         )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i8_type = self.context.i8_type();
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
-        let allocate = self
-            .module
-            .get_function("vaca_alloc")
-            .ok_or("missing allocator runtime function")?;
+        let allocate = self.byte_allocator()?;
         let strlen = self
             .module
             .get_function("strlen")
@@ -951,6 +974,10 @@ impl<'ctx> Codegen<'ctx> {
             )
         });
 
+        // Like `vaca_std_read_line`, this helper keeps its growable file buffer
+        // only in native stack storage. Every growth must pass the previous
+        // allocation to `byte_allocator`, which roots it across the collection
+        // and copies it in precise mode.
         let read = self.module.add_function(
             "vaca_std_fs_read",
             i64_type.fn_type(&[pointer.into(), pointer.into()], false),
@@ -979,6 +1006,18 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_alloca(pointer, "read.buffer")
             .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(buffer_slot, pointer.const_null())
+            .map_err(|error| error.to_string())?;
+        if self.precise_gc {
+            self.builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_push_root"),
+                    &[buffer_slot.into()],
+                    "read.root",
+                )
+                .map_err(|error| error.to_string())?;
+        }
         let length_slot = self
             .builder
             .build_alloca(i64_type, "read.length")
@@ -1069,6 +1108,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(grow);
+        // The old buffer is the allocator's protected previous allocation.
         let capacity = self
             .builder
             .build_load(i64_type, capacity_slot, "read.grow.capacity")
@@ -1222,6 +1262,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(grow_eof);
+        // Reserve the trailing NUL through the same protected-growth path.
         let capacity = self
             .builder
             .build_load(i64_type, capacity_slot, "read.eof.grow.capacity")
@@ -1406,6 +1447,7 @@ impl<'ctx> Codegen<'ctx> {
                 .build_return(Some(&i64_type.const_int(status, false)))
                 .map_err(|error| error.to_string())?;
         }
+        self.finish_gc_root_scope(read)?;
         self.functions.insert("__std_fs_read".into(), read);
         let slot_type = self.resolve_type(
             &Type::RawPointer(Box::new(Type::Str), true),
@@ -1564,7 +1606,7 @@ impl<'ctx> Codegen<'ctx> {
 
         let exit = self
             .module
-            .get_function("exit")
+            .get_function(self.runtime_exit_name())
             .ok_or("missing runtime exit declaration")?;
         let process_exit = self.module.add_function(
             "vaca_std_exit",
@@ -1637,6 +1679,70 @@ impl<'ctx> Codegen<'ctx> {
         self.signatures.insert(
             "__std_arg_at".into(),
             (vec![ValueType::I64], ValueType::Str),
+        );
+        Ok(())
+    }
+
+    pub(in crate::codegen) fn emit_std_gc_builtins(&mut self) -> Result<(), Diagnostic> {
+        let void_type = self.context.void_type();
+        let i64_type = self.i64_type();
+
+        let collect =
+            self.module
+                .add_function("vaca_std_gc_collect", void_type.fn_type(&[], false), None);
+        let entry = self.context.append_basic_block(collect, "entry");
+        self.builder.position_at_end(entry);
+        if self.precise_gc {
+            self.builder
+                .build_call(self.gc_runtime("vaca_gc_collect"), &[], "gc.collect")
+                .map_err(|error| error.to_string())?;
+        }
+        self.builder
+            .build_return(None)
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_gc_collect".into(), collect);
+        self.signatures
+            .insert("__std_gc_collect".into(), (vec![], ValueType::Unit));
+
+        let is_precise =
+            self.module
+                .add_function("vaca_std_gc_is_precise", i64_type.fn_type(&[], false), None);
+        let entry = self.context.append_basic_block(is_precise, "entry");
+        self.builder.position_at_end(entry);
+        let precise = i64_type.const_int(u64::from(self.precise_gc), false);
+        self.builder
+            .build_return(Some(&precise))
+            .map_err(|error| error.to_string())?;
+        self.functions
+            .insert("__std_gc_is_precise".into(), is_precise);
+        self.signatures
+            .insert("__std_gc_is_precise".into(), (vec![], ValueType::I64));
+
+        let stat = self.module.add_function(
+            "vaca_std_gc_stat",
+            i64_type.fn_type(&[i64_type.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(stat, "entry");
+        self.builder.position_at_end(entry);
+        let field = stat.get_nth_param(0).ok_or("missing GC statistic field")?;
+        let value = if self.precise_gc {
+            self.builder
+                .build_call(self.gc_runtime("vaca_gc_stat"), &[field.into()], "gc.stat")
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("vaca_gc_stat returned void")?
+        } else {
+            i64_type.const_zero().into()
+        };
+        self.builder
+            .build_return(Some(&value))
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_gc_stat".into(), stat);
+        self.signatures.insert(
+            "__std_gc_stat".into(),
+            (vec![ValueType::I64], ValueType::I64),
         );
         Ok(())
     }

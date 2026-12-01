@@ -1,0 +1,40 @@
+use std::env::args;
+use std::gc::stats;
+use std::str::to_string;
+
+fn main() -> i64 {
+    let values: Vec<Vec<str>> = vec_new();
+    for index in 0..80 {
+        let inner: Vec<str> = vec_new();
+        vec_push(inner, "slice:" + to_string(index));
+        vec_push(values, inner);
+    }
+    let index = 0;
+    while index < 6000 {
+        const slot = index % 80;
+        vec_push(values[slot], "slice:" + to_string(index));
+        if index % 503 == 0 {
+            if len(values[slot]) == 0 {
+                return 1;
+            }
+        }
+        index = index + 1;
+    }
+    const snapshot = stats();
+    if snapshot.incremental_slices == 0 {
+        return 2;
+    }
+    if snapshot.major_collections == 0 {
+        return 3;
+    }
+    // The wall-clock bound is opt-in for performance runs; the deterministic
+    // slice and collection checks above remain active under sanitizers.
+    const check_pause = match args() {
+        Ok(values) => { len(values) > 1 },
+        Err(_) => { false },
+    };
+    if check_pause && snapshot.max_pause_nanoseconds > 50000000 {
+        return 4;
+    }
+    0
+}

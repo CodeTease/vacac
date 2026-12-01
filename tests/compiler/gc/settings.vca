@@ -1,0 +1,12 @@
+use std::gc::stats;
+
+fn main() -> i64 {
+    let values: Vec<str> = vec_new();
+    for i in 0..64 {
+        vec_push(values, "setting:" + "value");
+    }
+    if len(values) != 64 { return 1; }
+    if values[63] != "setting:value" { return 2; }
+    print_i64(stats().collections);
+    0
+}

@@ -1,0 +1,53 @@
+struct Node {
+    value: i64,
+    links: Vec<Node>,
+}
+
+fn create(value: i64) -> Node {
+    const links: Vec<Node> = vec_new();
+    Node { value: value, links: links }
+}
+
+fn build(seed: i64, width: i64, cyclic: bool) -> Node {
+    const head = create(seed);
+    let tail = head;
+    for i in 1..width {
+        const next = create(seed + i);
+        vec_push(tail.links, next);
+        tail = next;
+    }
+    if cyclic {
+        // Install a back edge through the ordinary assignment barrier.
+        vec_push(tail.links, tail);
+        tail.links[0] = head;
+    }
+    head
+}
+
+fn walk(head: Node, count: i64) -> i64 {
+    let node = head;
+    let sum = node.value;
+    for i in 1..count {
+        node = node.links[0];
+        sum = sum + node.value;
+    }
+    sum
+}
+
+fn main() -> i64 {
+    const seed = read_i64();
+    const survivor = build(seed, 4096, true);
+    let checksum = 0;
+    for i in 0..400 {
+        const cyclic = (i & 1) == 0;
+        const graph = build(seed + i, 4096, cyclic);
+        if cyclic {
+            // Dead cycles can point to data that must survive their collection.
+            vec_push(graph.links, survivor);
+        }
+        const steps = if cyclic { 4097 } else { 4096 };
+        checksum = checksum + walk(graph, steps) + walk(survivor, 4097);
+    }
+    print_i64(checksum);
+    0
+}

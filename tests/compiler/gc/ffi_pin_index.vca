@@ -1,0 +1,31 @@
+extern "C" fn native_pin_at(text: str, offset: i64) -> unit;
+extern "C" fn native_held() -> str;
+extern "C" fn native_unpin() -> unit;
+
+fn main() -> i64 {
+    // The first interior pin builds the lazy interior-address index without
+    // matching the base-address hash.
+    const first = "first:" + "value";
+    native_pin_at(first, 1);
+    native_unpin();
+
+    // This allocation must insert into that index. Otherwise the second
+    // interior pin silently misses the newer allocation.
+    let second = "second:" + "value";
+    native_pin_at(second, 1);
+    second = "";
+    std::gc::collect();
+
+    // Reuse freed storage so a missed pin is visible instead of accidentally
+    // reading untouched bytes from a freed slot.
+    const padding: Vec<str> = vec_new();
+    for i in 0..64 {
+        const value = "padding:" + "value";
+        vec_push(padding, value);
+    }
+
+    const held = native_held();
+    if held != "econd:value" { return 1; }
+    native_unpin();
+    0
+}

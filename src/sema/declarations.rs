@@ -28,6 +28,7 @@ impl Checker {
                     | "vaca_vec_new"
                     | "vaca_vec_push"
             ) || crate::ast::is_std_intrinsic(&global.name)
+                || global.name.starts_with("vaca_gc_")
             {
                 return Err(at(
                     global.span,
@@ -165,6 +166,7 @@ impl Checker {
                     | "vaca_vec_new"
                     | "vaca_vec_push"
             ) || crate::ast::is_std_intrinsic(&function.name)
+                || function.name.starts_with("vaca_gc_")
             {
                 return Err(at(
                     function.span,
@@ -308,6 +310,7 @@ impl Checker {
             }
             if RESERVED_LINK_SYMBOLS.contains(&function.link_name.as_str())
                 || crate::ast::is_std_intrinsic(&function.link_name)
+                || function.link_name.starts_with("vaca_gc_")
             {
                 return Err(at(
                     function.span,
@@ -442,6 +445,9 @@ impl Checker {
             ("__std_read_line", "std::io"),
             ("__std_fs_read", "std::fs"),
             ("__std_fs_write", "std::fs"),
+            ("__std_gc_collect", "std::gc"),
+            ("__std_gc_is_precise", "std::gc"),
+            ("__std_gc_stat", "std::gc"),
         ] {
             self.function_visibility
                 .insert(name.into(), (module.into(), false));
@@ -541,6 +547,9 @@ impl Checker {
             ("__std_exit", vec![ValueType::I64], ValueType::Unit),
             ("__std_arg_count", vec![], ValueType::I64),
             ("__std_arg_at", vec![ValueType::I64], ValueType::Str),
+            ("__std_gc_collect", vec![], ValueType::Unit),
+            ("__std_gc_is_precise", vec![], ValueType::I64),
+            ("__std_gc_stat", vec![ValueType::I64], ValueType::I64),
         ] {
             self.signatures.insert(
                 name.into(),

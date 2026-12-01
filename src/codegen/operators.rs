@@ -353,7 +353,7 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.position_at_end(failure);
         let exit = self
             .module
-            .get_function("exit")
+            .get_function(self.runtime_exit_name())
             .ok_or("internal error: missing runtime exit declaration")?;
         self.builder
             .build_call(
@@ -419,7 +419,7 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.position_at_end(failure);
         let exit = self
             .module
-            .get_function("exit")
+            .get_function(self.runtime_exit_name())
             .ok_or("internal error: missing runtime exit declaration")?;
         self.builder
             .build_call(
@@ -468,7 +468,7 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.position_at_end(failure);
         let exit = self
             .module
-            .get_function("exit")
+            .get_function(self.runtime_exit_name())
             .ok_or("internal error: missing runtime exit declaration")?;
         self.builder
             .build_call(

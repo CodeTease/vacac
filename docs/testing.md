@@ -33,4 +33,54 @@ python3 tests/fuzz/run.py target/release/vacac -O3
 
 Expected compile errors and runtime traps are part of the corpus; its runner checks their diagnostics and exit statuses and fails on unexpected results. See [`tests/fuzz/README.md`](../tests/fuzz/README.md) for coverage details and language limitations.
 
+## Precise GC test matrix
+
+The precise tracing collector is covered by its dedicated integration tests, and the rest of the suite can run against it as well. The test helpers recognize these environment variables:
+
+| Variable | Scope | Effect |
+| --- | --- | --- |
+| `VACAC_TEST_GC=precise\|off` | `cargo test`, `tests/fuzz/run.py` | Add the matching GC flag to compiler invocations that do not already select a GC mode. The flag is inserted before a `--` program-argument separator. The default is precise; set `off` to run the legacy allocation matrix. |
+| `VACAC_GC=precise\|off` | `scripts/test-examples.sh` | Add the matching GC flag to every `--check` and `--run` invocation. The default is precise; set `off` to run the examples in legacy mode. |
+| `VACA_GC_STRESS=1` | Compiled programs | Collect a complete major before every allocation and growth. CI sets it for the whole test process, so spawned programs inherit it. |
+| `VACA_GC_STRESS_MINOR=1` | Compiled programs | Run a minor before every allocation while the nursery is enabled. |
+| `VACA_GC_STRESS_SLICE=1` | Compiled programs | Run one bounded incremental slice before every allocation while a major is active. |
+| `VACA_GC_GENERATIONAL=0/1` | Compiled programs | Select the nursery (default on) or the legacy single-generation allocation path. |
+| `VACA_GC_INCREMENTAL=0/1` | Compiled programs | Select sliced major cycles (default on) or stop-the-world majors. Use a small `VACA_GC_NURSERY`, `VACA_GC_THRESHOLD`, and `VACA_GC_SLICE_OBJECTS` for stress runs. |
+| `VACA_GC_VERIFY=1` | Compiled programs | Verify that no old object points at an unmarked young object before a minor sweep. |
+
+The CI `precise-gc` job runs the full suite, examples, and adversarial corpus with the precise collector. A separate sanitizer matrix compiles every `tests/compiler/gc/*.vca` fixture at `-O0` and `-O3`, runs it under Valgrind memcheck, then relinks the same object with `cc -fsanitize=address,undefined` plus the bundled runtime and runs it again. Native helpers are built in both plain and sanitizer-instrumented forms. The suite includes the mixed workload, which covers strings, vectors, closures, enums, aggregates, cycles, and C FFI, and the long-input helper fixture, which reads a 20,000-byte line and a 50,000-byte file so that `read_line`, `read_to_string`, `slice`, and `to_string` all grow managed buffers.
+
+Run the matrix locally with:
+
+```sh
+cargo build --release
+scripts/test-gc-sanitizers.sh
+```
+
+The script needs Valgrind, Python 3, and the C compiler. Fixtures that exercise the generational, incremental, or native write-barrier paths run with their targeted stress settings rather than the generic `VACA_GC_STRESS=1` mode. The equivalent full-suite commands remain:
+
+```sh
+VACAC_TEST_GC=precise VACA_GC_STRESS=1 cargo test --locked
+VACAC_GC=precise VACA_GC_STRESS=1 scripts/test-examples.sh
+VACA_GC_STRESS=1 VACAC_TEST_GC=precise python3 tests/fuzz/run.py target/release/vacac
+```
+
+The dedicated GC tests also run the generational fixtures with
+`VACA_GC_VERIFY=1` and `VACA_GC_STRESS_MINOR=1`, and the incremental fixtures
+with `VACA_GC_STRESS_SLICE=1`, at `-O0` and `-O3`.
+
+Both variables default to `precise`, which is also the compiler default; `off` selects the legacy allocation mode. A case that already passes `--gc` keeps its own selection. If a corpus case is incompatible with precise-GC compilation, fix or report it rather than dropping precise-GC coverage for that case.
+
+## GC benchmark harness
+
+[`bench/run.py`](../bench/run.py) measures the precise collector at `-O0` and `-O3`, checks every workload's checksum and heap accounting, and records wall time, allocation throughput, managed live/peak heap, peak RSS, and pause percentiles. It needs only Python 3 and GNU `time`, not Hyperfine or Valgrind:
+
+```sh
+cargo build --release
+python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench
+python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --quick --opt O0 --opt O3
+```
+
+A run can be saved with `--save-baseline` and compared later with `--baseline`; see [`bench/README.md`](../bench/README.md) for the workloads, metric definitions, and regression tolerances. The precise-GC CI job runs the quick matrix as a smoke test.
+
 Parser recovery reports multiple diagnostics when possible; their order reflects recovery and is not guaranteed to match source order. See [Diagnostics](diagnostics.md#parser-recovery).

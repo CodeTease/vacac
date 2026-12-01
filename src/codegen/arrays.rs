@@ -56,7 +56,9 @@ impl<'ctx> Codegen<'ctx> {
                 Expr::Call { span, .. } => *span,
                 _ => unreachable!(),
             };
-            self.emit_array_literal_with_type(expression, expected, span)
+            let value = self.emit_array_literal_with_type(expression, expected, span)?;
+            self.root_value(&value)?;
+            Ok(value)
         } else {
             self.emit_expression(expression)
         }
@@ -80,13 +82,16 @@ impl<'ctx> Codegen<'ctx> {
             }
             let _element_size = self
                 .vector_element_byte_size(ValueType::from(self.vector_shapes[vector_id].element))?;
-            let function = self
-                .module
-                .get_function("vaca_vec_new")
-                .ok_or("missing vector runtime constructor")?;
+            let args = if self.precise_gc {
+                let scanner = self.gc_scanner(self.vector_shapes[vector_id].element.into())?;
+                vec![self.gc_scanner_pointer(scanner).into()]
+            } else {
+                Vec::new()
+            };
+            let function = self.vector_runtime("new")?;
             let value = self
                 .builder
-                .build_call(function, &[], "vec.new")
+                .build_call(function, &args, "vec.new")
                 .map_err(|error| error.to_string())?
                 .try_as_basic_value()
                 .basic()
@@ -418,7 +423,7 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.position_at_end(failure);
         let exit = self
             .module
-            .get_function("exit")
+            .get_function(self.runtime_exit_name())
             .ok_or("missing runtime exit declaration")?;
         self.builder
             .build_call(
@@ -467,7 +472,7 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.position_at_end(failure);
         let exit = self
             .module
-            .get_function("exit")
+            .get_function(self.runtime_exit_name())
             .ok_or("missing runtime exit declaration")?;
         self.builder
             .build_call(

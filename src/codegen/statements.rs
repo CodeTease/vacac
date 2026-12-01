@@ -28,6 +28,7 @@ impl<'ctx> Codegen<'ctx> {
                 .ok_or("internal error: lambda is missing its environment parameter")?
                 .into_pointer_value();
             if !captures.is_empty() {
+                self.root_managed_pointer(environment, true)?;
                 let environment_type = self.closure_environment_type(&captures)?;
                 for (index, capture) in captures.iter().enumerate() {
                     // Captured locals name the heap slot directly. Every call through
@@ -50,6 +51,8 @@ impl<'ctx> Codegen<'ctx> {
                             ty: capture.ty,
                             immutable: capture.immutable,
                             loop_variable: capture.loop_variable,
+                            heap_backed: true,
+                            heap_owner: Some(environment),
                             binding_id,
                             mutable_reference_origin: None,
                         },
@@ -66,6 +69,7 @@ impl<'ctx> Codegen<'ctx> {
             param_value.set_name(&param.name);
             let ty: ValueType = self.resolve_type(&param.ty, param.span)?;
             let alloca = self.create_entry_alloca(ty, &param.name)?;
+            self.root_slot(alloca, ty, true)?;
             self.builder
                 .build_store(alloca, param_value)
                 .map_err(|e| e.to_string())?;
@@ -80,6 +84,8 @@ impl<'ctx> Codegen<'ctx> {
                         ValueType::Reference(_) | ValueType::MutableReference(_)
                     ),
                     loop_variable: false,
+                    heap_backed: false,
+                    heap_owner: None,
                     binding_id,
                     // A function parameter's caller-side origin is unknown.
                     mutable_reference_origin: None,
@@ -122,6 +128,7 @@ impl<'ctx> Codegen<'ctx> {
                 ));
             }
         }
+        self.finish_gc_frame(function_value)?;
         self.current_function = None;
         self.scopes.clear();
         Ok(())
@@ -136,6 +143,7 @@ impl<'ctx> Codegen<'ctx> {
         function_body: bool,
     ) -> Result<(bool, Option<TypedValue<'ctx>>), Diagnostic> {
         self.scopes.push(HashMap::new());
+        let scope_roots = self.root_depth();
         let mut terminated = false;
         for statement in &block.statements {
             if self
@@ -147,7 +155,10 @@ impl<'ctx> Codegen<'ctx> {
                 terminated = true;
                 break;
             }
-            if self.emit_statement(statement)? {
+            let statement_roots = self.root_depth();
+            let statement_terminated = self.emit_statement(statement)?;
+            self.end_temporaries(statement_roots)?;
+            if statement_terminated {
                 terminated = true;
                 break;
             }
@@ -164,6 +175,7 @@ impl<'ctx> Codegen<'ctx> {
             }
         }
         self.scopes.pop();
+        self.end_root_scope(scope_roots)?;
         Ok((terminated, tail_value))
     }
 
@@ -372,6 +384,7 @@ impl<'ctx> Codegen<'ctx> {
                     ));
                 }
                 let break_target = self.loop_targets.last().unwrap().break_target;
+                self.clear_roots(self.loop_targets.last().unwrap().root_depth)?;
                 self.builder
                     .build_unconditional_branch(break_target)
                     .map_err(|e| e.to_string())?;
@@ -388,6 +401,7 @@ impl<'ctx> Codegen<'ctx> {
                             "`continue` is only valid inside a loop".to_string(),
                         )
                     })?;
+                self.clear_roots(self.loop_targets.last().unwrap().root_depth)?;
                 self.builder
                     .build_unconditional_branch(continue_target)
                     .map_err(|e| e.to_string())?;
@@ -424,8 +438,10 @@ impl<'ctx> Codegen<'ctx> {
         then_block: &Block,
         else_block: Option<&Block>,
     ) -> Result<bool, Diagnostic> {
+        let roots = self.root_depth();
         let cond = self.emit_expression(condition)?;
         let cond_value = self.expect_bool(cond, "if condition", codegen_span_of_expr(condition))?;
+        self.end_temporaries(roots)?;
         let function = self.current_function.ok_or("if outside function")?;
         let then_bb = self.context.append_basic_block(function, "if.then");
         let merge_bb = self.context.append_basic_block(function, "if.end");

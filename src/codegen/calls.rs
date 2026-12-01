@@ -14,6 +14,11 @@ impl<'ctx> Codegen<'ctx> {
             ));
         };
         let shape = self.function_shapes[function_id].clone();
+        // The callee must already be rooted by the caller, because argument
+        // evaluation may collect. `emit_expression` roots every managed value;
+        // the local-call shortcut below roots its directly loaded closure.
+        // Rooting it again here would create a duplicate descriptor that keeps
+        // scanning the same environment for the rest of the statement.
         if args.len() != shape.params.len() {
             return Err(Diagnostic::at(
                 span.into(),
@@ -91,14 +96,14 @@ impl<'ctx> Codegen<'ctx> {
                     name,
                 )
                 .map_err(|error| error.to_string())?;
-            return self.emit_indirect_call(
-                TypedValue {
-                    value: Some(value),
-                    ty: local.ty,
-                },
-                args,
-                span,
-            );
+            let callee = TypedValue {
+                value: Some(value),
+                ty: local.ty,
+            };
+            // This path bypasses `emit_expression`, so root the closure before
+            // evaluating arguments that may allocate or collect.
+            self.root_value(&callee)?;
+            return self.emit_indirect_call(callee, args, span);
         }
         if name == "vec_push" {
             if args.len() != 2 {
@@ -148,10 +153,7 @@ impl<'ctx> Codegen<'ctx> {
                 .map_err(|error| error.to_string())?;
             let size = self.vector_element_byte_size(element_type)?;
             let stride = self.vector_element_size(element_type)?;
-            let runtime = self
-                .module
-                .get_function("vaca_vec_push")
-                .ok_or("missing vector runtime append")?;
+            let runtime = self.vector_runtime("push")?;
             self.builder
                 .build_call(
                     runtime,
@@ -188,10 +190,7 @@ impl<'ctx> Codegen<'ctx> {
                     "argument 2 to `__std_vec_truncate` must be i64".to_string(),
                 ));
             }
-            let runtime = self
-                .module
-                .get_function("vaca_vec_truncate")
-                .ok_or("missing vector runtime truncate")?;
+            let runtime = self.vector_runtime("truncate")?;
             self.builder
                 .build_call(
                     runtime,

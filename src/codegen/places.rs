@@ -204,6 +204,12 @@ impl<'ctx> Codegen<'ctx> {
                         )
                         .map_err(|error| error.to_string())?
                         .into_pointer_value();
+                    // A later selector or the RHS can allocate and detach
+                    // this handle before the place plan is applied again.
+                    self.root_value(&TypedValue {
+                        value: Some(handle.into()),
+                        ty: array_type,
+                    })?;
                     let header_type = self.context.struct_type(
                         &[
                             self.context.ptr_type(AddressSpace::default()).into(),
@@ -489,47 +495,50 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<bool, Diagnostic> {
         match statement {
             Stmt::Assign { name, value, span } => {
-                let (pointer, ty) = if let Some(local) = self.lookup_local(name) {
-                    if matches!(
-                        local.ty,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) {
-                        return Err(Diagnostic::at(
-                            span.into(),
-                            "reference bindings cannot be reassigned".to_string(),
-                        ));
-                    }
-                    if local.immutable {
-                        let reason = if local.loop_variable {
-                            format!("cannot assign to immutable loop variable `{name}`")
-                        } else {
-                            format!("cannot assign to immutable binding `{name}`")
-                        };
-                        return Err(Diagnostic::at(span.into(), reason.to_string()));
-                    }
-                    (local.pointer, local.ty)
-                } else {
-                    let global_name = self.resolve_global_name(name).ok_or_else(|| {
-                        Diagnostic::at(span.into(), format!("undefined variable `{name}`"))
-                    })?;
-                    let declaration = self.global_declarations[&global_name].clone();
-                    if declaration.module != self.module_context && !declaration.is_public {
-                        return Err(Diagnostic::at(
-                            span.into(),
-                            format!("global `{name}` is private"),
-                        ));
-                    }
-                    if !declaration.mutable {
-                        return Err(Diagnostic::at(
-                            span.into(),
-                            format!("cannot assign to immutable global `{name}`"),
-                        ));
-                    }
-                    (
-                        self.globals[&global_name].as_pointer_value(),
-                        self.global_types[&global_name],
-                    )
-                };
+                let (pointer, ty, heap_backed, heap_owner) =
+                    if let Some(local) = self.lookup_local(name) {
+                        if matches!(
+                            local.ty,
+                            ValueType::Reference(_) | ValueType::MutableReference(_)
+                        ) {
+                            return Err(Diagnostic::at(
+                                span.into(),
+                                "reference bindings cannot be reassigned".to_string(),
+                            ));
+                        }
+                        if local.immutable {
+                            let reason = if local.loop_variable {
+                                format!("cannot assign to immutable loop variable `{name}`")
+                            } else {
+                                format!("cannot assign to immutable binding `{name}`")
+                            };
+                            return Err(Diagnostic::at(span.into(), reason.to_string()));
+                        }
+                        (local.pointer, local.ty, local.heap_backed, local.heap_owner)
+                    } else {
+                        let global_name = self.resolve_global_name(name).ok_or_else(|| {
+                            Diagnostic::at(span.into(), format!("undefined variable `{name}`"))
+                        })?;
+                        let declaration = self.global_declarations[&global_name].clone();
+                        if declaration.module != self.module_context && !declaration.is_public {
+                            return Err(Diagnostic::at(
+                                span.into(),
+                                format!("global `{name}` is private"),
+                            ));
+                        }
+                        if !declaration.mutable {
+                            return Err(Diagnostic::at(
+                                span.into(),
+                                format!("cannot assign to immutable global `{name}`"),
+                            ));
+                        }
+                        (
+                            self.globals[&global_name].as_pointer_value(),
+                            self.global_types[&global_name],
+                            false,
+                            None,
+                        )
+                    };
                 let value = self.emit_expression_expected(value, ty)?;
                 if ty != value.ty {
                     return Err(Diagnostic::at(
@@ -547,6 +556,13 @@ impl<'ctx> Codegen<'ctx> {
                 self.builder
                     .build_store(pointer, value.value.ok_or("missing assignment value")?)
                     .map_err(|e| e.to_string())?;
+                if heap_backed {
+                    if let Some(owner) = heap_owner {
+                        self.emit_gc_owner_slot_barrier(owner, pointer, ty)?;
+                    } else {
+                        self.emit_gc_slot_barrier(pointer, ty)?;
+                    }
+                }
                 Ok(false)
             }
             Stmt::AssignPlace {
@@ -573,13 +589,15 @@ impl<'ctx> Codegen<'ctx> {
                         "reference bindings cannot be reassigned".to_string(),
                     ));
                 }
-                let (root_pointer, root_type, mutable, loop_variable) =
+                let (root_pointer, root_type, mutable, loop_variable, heap_backed, heap_owner) =
                     if let Some(local) = self.lookup_local(name) {
                         (
                             local.pointer,
                             local.ty,
                             !local.immutable,
                             local.loop_variable,
+                            local.heap_backed,
+                            local.heap_owner,
                         )
                     } else {
                         let global_name = self.resolve_global_name(name).ok_or_else(|| {
@@ -597,11 +615,14 @@ impl<'ctx> Codegen<'ctx> {
                             self.global_types[&global_name],
                             declaration.mutable,
                             false,
+                            false,
+                            None,
                         )
                     };
                 let through_pointer = codegen_place_contains_dereference(target);
                 let vector_place =
                     !through_pointer && self.place_mutates_vector(target, name, root_type)?;
+                let heap_store = through_pointer || vector_place || heap_backed;
                 if !through_pointer && !mutable && !vector_place {
                     let reason = if loop_variable {
                         format!("cannot assign through immutable loop variable `{name}`")
@@ -641,6 +662,10 @@ impl<'ctx> Codegen<'ctx> {
                 if value.ty == ValueType::Unit {
                     return Ok(false);
                 }
+                let vector_owner = plan.steps.iter().rev().find_map(|step| match step {
+                    PlaceStep::Vector { handle, .. } => Some(*handle),
+                    _ => None,
+                });
                 let target_pointer = self.apply_place_plan(&plan)?;
                 self.builder
                     .build_store(
@@ -648,6 +673,15 @@ impl<'ctx> Codegen<'ctx> {
                         value.value.ok_or("assignment target value is missing")?,
                     )
                     .map_err(|error| error.to_string())?;
+                if heap_store {
+                    if let Some(vector) = vector_owner {
+                        self.emit_gc_vec_slot_barrier(vector, target_pointer, target_type)?;
+                    } else if let Some(owner) = heap_owner {
+                        self.emit_gc_owner_slot_barrier(owner, target_pointer, target_type)?;
+                    } else {
+                        self.emit_gc_slot_barrier(target_pointer, target_type)?;
+                    }
+                }
                 Ok(false)
             }
             _ => unreachable!("non-assignment passed to assignment emitter"),

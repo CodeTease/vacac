@@ -1,0 +1,66 @@
+use std::vec::vec_pop;
+
+enum Payload {
+    Absent,
+    Text(str, str),
+    Callback(fn() -> str),
+}
+
+let global: Option<str> = None;
+
+fn pressure(n: i64) -> str {
+    for i in 0..n {
+        const data: Vec<str> = vec_new();
+        vec_push(data, "temporary:" + "data");
+        if i % 2 == 0 { continue; }
+        if i == n - 1 { break; }
+    }
+    "done:" + "!"
+}
+
+fn unpack(value: Payload) -> Result<str, str> {
+    match value {
+        Payload::Callback(call) => { Ok(call()) },
+        Payload::Text(_, text) => { Err(text) },
+        Payload::Absent => { Err("absent") },
+    }
+}
+
+fn forward(value: Payload) -> Result<str, str> {
+    const text = unpack(value)?;
+    pressure(8);
+    Ok(text)
+}
+
+fn make_callback() -> Payload {
+    let captured = "first:" + "value";
+    Payload::Callback(fn() -> str {
+        captured = captured + "!";
+        pressure(8);
+        captured
+    })
+}
+
+fn main() -> i64 {
+    global = Some("only:" + "global");
+    pressure(8);
+    println(match global { Some(text) => { text }, None => { "missing" } });
+    const values: Vec<Payload> = vec_new();
+    vec_push(values, Payload::Text("unused" + "!", "early:" + "error"));
+    vec_push(values, make_callback());
+    pressure(8);
+    const selected = loop {
+        const entry = match vec_pop(values) { Some(item) => { item }, None => { Payload::Absent } };
+        break entry;
+    };
+    global = Option::<str>::None;
+    pressure(8);
+    println(match forward(selected) { Ok(text) => { text }, Err(text) => { text } });
+    println(match forward(selected) { Ok(text) => { text }, Err(text) => { text } });
+    println(match forward(values[0]) { Ok(text) => { text }, Err(text) => { text } });
+    let text = "borrowed:" + "text";
+    const reference = &mut text;
+    *reference = pressure(8);
+    println(*reference);
+    0
+}

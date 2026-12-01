@@ -58,10 +58,12 @@ impl<'ctx> Codegen<'ctx> {
             }
             self.builder.position_at_end(arm_blocks[index]);
             self.scopes.push(HashMap::new());
+            let arm_roots = self.root_depth();
             self.emit_pattern_bindings(&arm.pattern, value.ty, scrutinee, false, arm.span)?;
             let result = self.emit_block(&arm.body, true);
             self.scopes.pop();
             let (terminated, result) = result?;
+            self.end_root_scope(arm_roots)?;
             if terminated {
                 return Err(Diagnostic::at(
                     arm.span.into(),

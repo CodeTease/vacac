@@ -111,6 +111,14 @@ fn codegen_constant_i64(expr: &Expr) -> Option<i64> {
 
 impl<'ctx> Codegen<'ctx> {
     pub(super) fn emit_expression(&mut self, expr: &Expr) -> Result<TypedValue<'ctx>, Diagnostic> {
+        let value = self.lower_expression(expr)?;
+        if !matches!(expr, Expr::String(..) | Expr::Null { .. }) {
+            self.root_value(&value)?;
+        }
+        Ok(value)
+    }
+
+    fn lower_expression(&mut self, expr: &Expr) -> Result<TypedValue<'ctx>, Diagnostic> {
         match expr {
             Expr::Integer(n, _) => Ok(TypedValue {
                 value: Some(self.i64_type().const_int(*n, false).into()),
@@ -807,12 +815,14 @@ impl<'ctx> Codegen<'ctx> {
                     std::mem::replace(&mut self.module_context, synthetic.module.clone());
                 let previous_scopes = std::mem::take(&mut self.scopes);
                 let previous_loop_targets = std::mem::take(&mut self.loop_targets);
+                let previous_gc_frame = std::mem::take(&mut self.gc_frame);
                 let lambda_result = self.emit_function(&synthetic);
                 self.current_function = previous_function;
                 self.return_type = previous_return_type;
                 self.module_context = previous_module;
                 self.scopes = previous_scopes;
                 self.loop_targets = previous_loop_targets;
+                self.gc_frame = previous_gc_frame;
                 if let Some(block) = previous_block {
                     self.builder.position_at_end(block);
                 }
@@ -823,10 +833,6 @@ impl<'ctx> Codegen<'ctx> {
                     self.context.ptr_type(AddressSpace::default()).const_null()
                 } else {
                     let environment_type = self.closure_environment_type(&captures)?;
-                    let allocator = self
-                        .module
-                        .get_function("vaca_alloc")
-                        .ok_or("missing allocator runtime function")?;
                     let size = environment_type
                         .size_of()
                         .ok_or("closure environment has no size")?;
@@ -849,19 +855,21 @@ impl<'ctx> Codegen<'ctx> {
                         )
                         .map_err(|error| error.to_string())?
                         .into_int_value();
+                    let (allocator, arguments) = if self.precise_gc {
+                        let scanner = self.gc_environment_scanner(environment_type, &captures)?;
+                        (
+                            self.gc_runtime("vaca_gc_alloc"),
+                            [size.into(), self.gc_scanner_pointer(scanner).into()],
+                        )
+                    } else {
+                        (
+                            self.byte_allocator()?,
+                            [self.gc_scanner_pointer(None).into(), size.into()],
+                        )
+                    };
                     let environment = self
                         .builder
-                        .build_call(
-                            allocator,
-                            &[
-                                self.context
-                                    .ptr_type(AddressSpace::default())
-                                    .const_null()
-                                    .into(),
-                                size.into(),
-                            ],
-                            "closure.environment",
-                        )
+                        .build_call(allocator, &arguments, "closure.environment")
                         .map_err(|error| error.to_string())?
                         .try_as_basic_value()
                         .basic()
@@ -892,6 +900,7 @@ impl<'ctx> Codegen<'ctx> {
                         self.builder
                             .build_store(field, value)
                             .map_err(|error| error.to_string())?;
+                        self.emit_gc_owner_slot_barrier(environment, field, capture.ty)?;
                     }
                     environment
                 };

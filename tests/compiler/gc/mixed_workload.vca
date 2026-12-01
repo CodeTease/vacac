@@ -1,0 +1,103 @@
+use std::gc::{collect, stats};
+use std::str::{slice, str_len, to_string};
+
+extern "C" fn mixed_hold(text: str) -> unit;
+extern "C" fn mixed_held_len() -> i64;
+extern "C" fn mixed_unpin() -> unit;
+
+enum Packet {
+    Empty,
+    Text(str, [str; 2], fn(str) -> str),
+}
+
+struct Holder {
+    name: str,
+    values: Vec<str>,
+    callback: fn() -> str,
+}
+
+fn make_holder(index: i64) -> Holder {
+    let values: Vec<str> = vec_new();
+    vec_push(values, "holder:" + to_string(index));
+    Holder {
+        name: "name:" + to_string(index),
+        values: values,
+        callback: fn() -> str { "callback:" + to_string(index) },
+    }
+}
+
+fn make_packet(index: i64) -> Packet {
+    const text = "packet:" + to_string(index);
+    const format = fn(suffix: str) -> str { text + suffix + to_string(index) };
+    Packet::Text(text, ["left", "right" + to_string(index)], format)
+}
+
+fn pressure(rounds: i64) -> unit {
+    let index = 0;
+    while index < rounds {
+        const values: Vec<str> = vec_new();
+        vec_push(values, "pressure:" + to_string(index));
+        index = index + 1;
+    }
+}
+
+fn main() -> i64 {
+    collect();
+    const base = stats().object_count;
+
+    let checksum = 0;
+    let index = 0;
+    while index < 96 {
+        const holder = make_holder(index);
+        if holder.name != "name:" + to_string(index) { return 1; }
+        if holder.values[0] != "holder:" + to_string(index) { return 2; }
+        if holder.callback() != "callback:" + to_string(index) { return 3; }
+
+        const packet = make_packet(index);
+        const lengths = match packet {
+            Packet::Text(text, parts, formatter) => {
+                const label = formatter(parts[1]);
+                str_len(text) + str_len(label) + str_len(parts[0]) + str_len(parts[1])
+            },
+            Packet::Empty => { -1 },
+        };
+        if lengths < 0 { return 4; }
+        checksum = checksum + lengths;
+
+        if index % 16 == 0 {
+            collect();
+        }
+        index = index + 1;
+    }
+
+    // A closure stored in the vector it captures forms a cycle. Replacing the
+    // handle must make the whole cycle reclaimable.
+    let callbacks: Vec<fn() -> str> = vec_new();
+    vec_push(callbacks, fn() -> str { to_string(len(callbacks)) + ":" + "cycle" });
+    if callbacks[0]() != "1:cycle" { return 5; }
+    callbacks = vec_new();
+    collect();
+    if stats().object_count > base + 1 { return 6; }
+
+    // Native code pins a managed string after Vaca drops its handle. Pressure
+    // and forced collections must keep the pinned bytes readable.
+    let text = "native:" + "mixed";
+    mixed_hold(text);
+    text = "";
+    pressure(64);
+    if mixed_held_len() != 12 { return 7; }
+    mixed_unpin();
+    pressure(64);
+
+    const sample = "mixed:" + to_string(checksum);
+    const prefix = match slice(sample, 0, 6) {
+        Some(value) => { value },
+        None => { "" },
+    };
+    if prefix != "mixed:" { return 8; }
+
+    collect();
+    print_i64(checksum);
+    println(prefix);
+    0
+}
