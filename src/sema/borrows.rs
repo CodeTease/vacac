@@ -53,6 +53,21 @@ impl Checker {
         ReferenceProvenance::parameter(index, lifetime, id, callable)
     }
 
+    pub(super) fn validate_reference_binding(
+        &self,
+        provenance: &ReferenceProvenance,
+        kind: BorrowKind,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if provenance.is_unknown() && kind == BorrowKind::Mutable {
+            return Err(at(
+                span,
+                "cannot establish the origin of this mutable reference",
+            ));
+        }
+        Ok(())
+    }
+
     /// Retain a new reference value. Every possible origin gains one child loan,
     /// which is what keeps the parent unavailable until this binding's scope ends.
     pub(super) fn bind_reference(
@@ -61,12 +76,7 @@ impl Checker {
         kind: BorrowKind,
         span: Span,
     ) -> Result<ReferenceProvenance, Diagnostic> {
-        if provenance.is_unknown() && kind == BorrowKind::Mutable {
-            return Err(at(
-                span,
-                "cannot establish the origin of this mutable reference",
-            ));
-        }
+        self.validate_reference_binding(&provenance, kind, span)?;
         let loan_id = self.next_loan_id;
         self.next_loan_id += 1;
         let mut registered = false;

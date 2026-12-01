@@ -212,14 +212,21 @@ impl Checker {
                     ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
                     _ => None,
                 };
-                let bound_origin = reference_kind
-                    .map(|kind| {
-                        let provenance = self
-                            .reference_origin(value)?
-                            .unwrap_or_else(ReferenceProvenance::unknown);
-                        self.bind_reference(provenance, kind, *span)
-                    })
-                    .transpose()?;
+                let bound_origin = if let Some(kind) = reference_kind {
+                    let provenance = self
+                        .reference_origin(value)?
+                        .unwrap_or_else(ReferenceProvenance::unknown);
+                    if bindings.is_empty() {
+                        // A wildcard binding can never be used, so it must not
+                        // keep a loan registered for the rest of the scope.
+                        self.validate_reference_binding(&provenance, kind, *span)?;
+                        None
+                    } else {
+                        Some(self.bind_reference(provenance, kind, *span)?)
+                    }
+                } else {
+                    None
+                };
                 for (name, _) in &bindings {
                     self.nll_record_local_def(current_scope_index, name);
                 }
