@@ -341,8 +341,7 @@ library therefore has the same generic-instance budget and IR surface as before
 the standard library existed.
 
 `vacac` links a small native support file, `runtime/stdlib.c`, into executable
-and `--run` builds in both GC modes. It provides directory enumeration, clocks,
-sleeping, random seeding, and simple path/environment helpers that depend on
-platform C structures. Precise builds also link `runtime/gc.c`. When relinking
-an emitted object yourself, include the corresponding runtime sources; see
-[Linking](usage.md#linking-native-code).
+and `--run` builds that use directory, clock, sleeping, random, or simple
+path/environment helpers, in both GC modes. Precise builds also link
+`runtime/gc.c`. When relinking an emitted object yourself, include the
+corresponding runtime sources; see [Linking](usage.md#linking-native-code).

@@ -384,6 +384,68 @@ fn dash_prefixed_output_paths_are_passed_safely_to_the_linker() {
     assert_eq!(run.status.code(), Some(5));
     let _ = fs::remove_dir_all(dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn native_stdlib_runtime_is_linked_only_when_needed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = cli_test_dir("native-stdlib-link");
+    let real_cc = Command::new("sh")
+        .args(["-c", "command -v cc"])
+        .output()
+        .unwrap();
+    assert!(real_cc.status.success());
+    let real_cc = String::from_utf8(real_cc.stdout).unwrap();
+    let real_cc = real_cc.trim();
+
+    let log = dir.join("cc.log");
+    let wrapper = dir.join("cc");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$VACAC_CC_LOG\"\nexec \"$REAL_CC\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let compile = |name: &str, source: &str| {
+        fs::write(dir.join(format!("{name}.vca")), source).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+            .current_dir(&dir)
+            .arg(format!("{name}.vca"))
+            .arg("-o")
+            .arg(name)
+            .env("PATH", &path)
+            .env("VACAC_CC_LOG", &log)
+            .env("REAL_CC", real_cc)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+
+    compile("plain", "fn main() -> i64 { 0 }\n");
+    let plain_log = fs::read_to_string(&log).unwrap();
+    assert!(!plain_log.contains("stdlib.c"), "{plain_log}");
+
+    fs::remove_file(&log).unwrap();
+    compile(
+        "fs",
+        "use std::fs::exists;\nfn main() -> i64 { if exists(\".\") { 0 } else { 1 } }\n",
+    );
+    let fs_log = fs::read_to_string(&log).unwrap();
+    assert!(fs_log.contains("stdlib.c"), "{fs_log}");
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn output_paths_that_match_the_source_file_are_rejected() {
     for (label, args) in [

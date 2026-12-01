@@ -77,15 +77,16 @@ pub(super) fn emit_object(
     path: &Path,
     level: Option<OptLevel>,
     precise_gc: bool,
-) -> Result<(), Diagnostic> {
+) -> Result<bool, Diagnostic> {
     let context = Context::create();
-    let module = Codegen::build_module(&context, program, precise_gc)?;
+    let (module, needs_native_stdlib) = Codegen::build_module(&context, program, precise_gc)?;
     let settings = BackendSettings::for_level(level);
     let machine = target_machine(settings)?;
     prepare_module(&module, &machine, settings)?;
     machine
         .write_to_file(&module, FileType::Object, path)
-        .map_err(|error| error.to_string().into())
+        .map_err(|error| Diagnostic::from(error.to_string()))?;
+    Ok(needs_native_stdlib)
 }
 
 pub(super) fn emit_llvm(
@@ -95,7 +96,7 @@ pub(super) fn emit_llvm(
     precise_gc: bool,
 ) -> Result<(), Diagnostic> {
     let context = Context::create();
-    let module = Codegen::build_module(&context, program, precise_gc)?;
+    let (module, _) = Codegen::build_module(&context, program, precise_gc)?;
     let settings = BackendSettings::for_level(level);
     let machine = target_machine(settings)?;
     prepare_module(&module, &machine, settings)?;

@@ -538,9 +538,10 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
         }
         OutputMode::Executable { output, object } => {
             let object = object.unwrap_or_else(|| object_path(&output));
-            codegen::emit_object(&program, &object, optimization_level, precise_gc).map_err(
-                |e| backend_diagnostic(&program, &source_path, "code generation failed", e),
-            )?;
+            let needs_native_stdlib =
+                codegen::emit_object(&program, &object, optimization_level, precise_gc).map_err(
+                    |e| backend_diagnostic(&program, &source_path, "code generation failed", e),
+                )?;
             let status = link_object(
                 &object,
                 &output,
@@ -548,6 +549,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
                 &link_search,
                 &link_libs,
                 precise_gc,
+                needs_native_stdlib,
             )?;
             if !status.success() {
                 return Err(Diagnostic::new(format!("linker exited with status {status}")).into());
@@ -560,9 +562,10 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
             let temp = TempBuildDir::new()?;
             let executable = temp.path().join("program");
             let object = temp.path().join("program.o");
-            codegen::emit_object(&program, &object, optimization_level, precise_gc).map_err(
-                |e| backend_diagnostic(&program, &source_path, "code generation failed", e),
-            )?;
+            let needs_native_stdlib =
+                codegen::emit_object(&program, &object, optimization_level, precise_gc).map_err(
+                    |e| backend_diagnostic(&program, &source_path, "code generation failed", e),
+                )?;
             let status = link_object(
                 &object,
                 &executable,
@@ -570,6 +573,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
                 &link_search,
                 &link_libs,
                 precise_gc,
+                needs_native_stdlib,
             )?;
             if !status.success() {
                 return Err(Diagnostic::new(format!("linker exited with status {status}")).into());
@@ -591,6 +595,7 @@ fn link_object(
     link_search: &[PathBuf],
     link_libs: &[OsString],
     precise_gc: bool,
+    needs_native_stdlib: bool,
 ) -> Result<std::process::ExitStatus, Diagnostic> {
     let mut command = Command::new("cc");
     command
@@ -598,19 +603,27 @@ fn link_object(
         .args(link_objects.iter().map(|path| linker_argument(path)))
         .arg("-o")
         .arg(linker_argument(output));
-    let runtime = TempBuildDir::new()?;
-    let stdlib_source = runtime.path().join("stdlib.c");
-    std::fs::write(&stdlib_source, include_bytes!("../runtime/stdlib.c"))
-        .map_err(|e| Diagnostic::new(format!("could not write standard-library runtime: {e}")))?;
-    command.args(["-std=c11", "-O2"]).arg(stdlib_source);
-    if precise_gc {
-        let source = runtime.path().join("gc.c");
-        std::fs::write(&source, include_bytes!("../runtime/gc.c"))
-            .map_err(|e| Diagnostic::new(format!("could not write GC runtime source: {e}")))?;
-        let header = runtime.path().join("vaca_gc.h");
-        std::fs::write(&header, include_bytes!("../runtime/vaca_gc.h"))
-            .map_err(|e| Diagnostic::new(format!("could not write GC runtime header: {e}")))?;
-        command.arg(source);
+    let runtime = (precise_gc || needs_native_stdlib)
+        .then(TempBuildDir::new)
+        .transpose()?;
+    if let Some(runtime) = &runtime {
+        command.args(["-std=c11", "-O2"]);
+        if needs_native_stdlib {
+            let stdlib_source = runtime.path().join("stdlib.c");
+            std::fs::write(&stdlib_source, include_bytes!("../runtime/stdlib.c")).map_err(|e| {
+                Diagnostic::new(format!("could not write standard-library runtime: {e}"))
+            })?;
+            command.arg(stdlib_source);
+        }
+        if precise_gc {
+            let source = runtime.path().join("gc.c");
+            std::fs::write(&source, include_bytes!("../runtime/gc.c"))
+                .map_err(|e| Diagnostic::new(format!("could not write GC runtime source: {e}")))?;
+            let header = runtime.path().join("vaca_gc.h");
+            std::fs::write(&header, include_bytes!("../runtime/vaca_gc.h"))
+                .map_err(|e| Diagnostic::new(format!("could not write GC runtime header: {e}")))?;
+            command.arg(source);
+        }
     }
     for path in link_search {
         command.arg("-L").arg(linker_argument(path));

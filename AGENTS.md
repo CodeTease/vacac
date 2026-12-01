@@ -85,12 +85,11 @@ barrier. Standard-library growable byte buffers push a native root slot for the
 whole helper call so an incremental cycle cannot free them between growths.
 
 `runtime/stdlib.c` is the small native support layer for the standard library.
-It is embedded with `include_bytes!`, linked into every executable and `--run`
-build in both GC modes, and provides directory enumeration, monotonic clocks,
-sleeping, random seeding, path helpers, environment lookup, and stderr/flush
-helpers that depend on platform C structures. `--check` and `--emit-llvm` only
-declare its ABI. Native standard-library and runtime symbols use the
-`vaca_std_*` prefix, which is reserved like `vaca_gc_*`.
+It is embedded with `include_bytes!` and linked into executable and `--run`
+builds that use its directory, clock, sleeping, random, path, environment, or
+stderr/flush helpers, in both GC modes. `--check` and `--emit-llvm` only declare
+its ABI. Native standard-library and runtime symbols use the `vaca_std_*`
+prefix, which is reserved like `vaca_gc_*`.
 
 ## Compiler usage
 
@@ -115,8 +114,10 @@ passes.
 Precise tracing collection, a non-moving mark/sweep heap, is the default and can
 also be selected explicitly with `--gc=precise`. `--gc=off` selects the legacy
 leak-until-exit allocation behavior. Executable and `--run` builds compile and
-link the embedded `runtime/gc.c` and `runtime/stdlib.c`; `--check` and
-`--emit-llvm` declare the same runtime ABI without linking it. The mode may be specified only once.
+link the embedded `runtime/gc.c` when precise GC is enabled and
+`runtime/stdlib.c` when the program uses native standard-library helpers;
+`--check` and `--emit-llvm` declare the same runtime ABI without linking it.
+The mode may be specified only once.
 
 The default executable is `a.out`. The object file is derived from the
 executable path unless `--emit-obj` is given (`-o bar` writes `bar.o`).

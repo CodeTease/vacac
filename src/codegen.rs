@@ -224,7 +224,7 @@ pub fn emit_object(
     path: &Path,
     level: Option<OptLevel>,
     precise_gc: bool,
-) -> Result<(), Diagnostic> {
+) -> Result<bool, Diagnostic> {
     output::emit_object(program, path, level, precise_gc)
 }
 

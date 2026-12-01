@@ -5,7 +5,7 @@ impl<'ctx> Codegen<'ctx> {
         context: &'ctx Context,
         program: &Program,
         precise_gc: bool,
-    ) -> Result<Module<'ctx>, Diagnostic> {
+    ) -> Result<(Module<'ctx>, bool), Diagnostic> {
         let mut codegen = Self::new(context, "vaca");
         codegen.precise_gc = precise_gc;
         if precise_gc {
@@ -98,7 +98,17 @@ impl<'ctx> Codegen<'ctx> {
             .module
             .verify()
             .map_err(|e| format!("invalid LLVM module: {e}"))?;
-        Ok(codegen.module)
+        // Native standard-library helpers are declared by name when their
+        // module is emitted and defined by `runtime/stdlib.c`; emitted IR
+        // helpers with the same prefix have bodies instead.
+        let needs_native_stdlib = codegen.module.get_functions().any(|function| {
+            function.count_basic_blocks() == 0
+                && function
+                    .get_name()
+                    .to_str()
+                    .is_ok_and(|name| name.starts_with("vaca_std_"))
+        });
+        Ok((codegen.module, needs_native_stdlib))
     }
 
     pub(super) fn new(context: &'ctx Context, name: &str) -> Self {

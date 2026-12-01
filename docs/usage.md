@@ -240,14 +240,17 @@ entry points for C code that retains managed addresses after a call, plus
 [C FFI](c-ffi.md#precise-gc) for the rules.
 
 `vacac` automatically compiles and links the bundled C runtimes for executables
-and `--run`. Every build links [`runtime/stdlib.c`](../runtime/stdlib.c) for
-directory, clock, random, and path helpers. Precise builds also link
+and `--run`. Builds that use native standard-library helpers link
+[`runtime/stdlib.c`](../runtime/stdlib.c) for directory, clock, random, path,
+environment, and stderr/flush operations. Precise builds also link
 [`runtime/gc.c`](../runtime/gc.c). When relinking a retained `.o` yourself,
-include the matching sources, for example:
+include the runtime sources the object needs, for example:
 
 ```sh
 cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c -lm -o app
-cc -std=c11 -O2 app.o runtime/stdlib.c -lm -o app   # --gc=off
+cc -std=c11 -O2 app.o runtime/gc.c -lm -o app          # no native stdlib helpers
+cc -std=c11 -O2 app.o runtime/stdlib.c -lm -o app     # --gc=off
+cc -std=c11 -O2 app.o -lm -o app                      # --gc=off, no helpers
 ```
 
 Emitted LLVM IR declares the same runtime ABI and needs the same support when
