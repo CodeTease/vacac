@@ -10,7 +10,8 @@ pipeline, and rules that are easy to break.
   components
 - **LLVM 23**; inkwell uses feature `llvm23-1`. Provide `llvm-config` or
   `llvm-config-23`, or set `LLVM_SYS_231_PREFIX` (CI uses `/usr/lib/llvm-23`)
-- C linker as `cc`
+- C compiler/linker as `cc`; `build.rs` compiles the embedded runtime objects
+  and generated programs are linked through it
 - Python 3 for the adversarial corpus
 
 ## Commands
@@ -38,7 +39,9 @@ with `VACA_GC_STRESS=1`.
 
 ## Architecture
 
-Pipeline stages, all entered through `src/main.rs`:
+Pipeline stages, all entered through `src/main.rs`. Before the compiler is
+built, **build.rs** compiles `runtime/gc.c` and `runtime/stdlib.c` into object
+files under `OUT_DIR`, which `src/main.rs` embeds with `include_bytes!`:
 
 1. **lexer.rs** - tokenizes `.vca` source into `Vec<Token>` with line/column tracking
 2. **parser.rs** - Pratt parser producing `Program`; split across `parser/declarations.rs`, `expressions.rs`, `matching.rs`, `statements.rs`
@@ -64,9 +67,10 @@ vtables. Checkers exist in **both sema.rs and codegen.rs** for immutability,
 place assignment, and overlapping mutable arguments. If you add a rule, update
 both layers.
 
-`runtime/gc.c` implements the precise collector, which is enabled by default. It
-is embedded with `include_bytes!` and compiled into default and `--gc=precise`
-executables and `--run` builds; `--check` and `--emit-llvm` only declare its ABI. The collector is a non-moving
+`runtime/gc.c` implements the precise collector, which is enabled by default.
+`build.rs` compiles it into an object file that `src/main.rs` embeds with
+`include_bytes!` and links into default and `--gc=precise` executables and
+`--run` builds; `--check` and `--emit-llvm` only declare its ABI. The collector is a non-moving
 mark/sweep heap: allocations keep fixed addresses, and allocation, vector
 growth, and explicit `std::gc::collect()` or `vaca_gc_collect()` calls trigger
 collection. Small objects are rounded to aligned size
@@ -85,11 +89,12 @@ barrier. Standard-library growable byte buffers push a native root slot for the
 whole helper call so an incremental cycle cannot free them between growths.
 
 `runtime/stdlib.c` is the small native support layer for the standard library.
-It is embedded with `include_bytes!` and linked into executable and `--run`
-builds that use its directory, clock, sleeping, random, path, environment, or
-stderr/flush helpers, in both GC modes. `--check` and `--emit-llvm` only declare
-its ABI. Native standard-library and runtime symbols use the `vaca_std_*`
-prefix, which is reserved like `vaca_gc_*`.
+`build.rs` compiles it into an object file that `src/main.rs` embeds with
+`include_bytes!` and links into executable and `--run` builds that use its
+directory, clock, sleeping, random, path, environment, or stderr/flush helpers,
+in both GC modes. `--check` and `--emit-llvm` only declare its ABI. Native
+standard-library and runtime symbols use the `vaca_std_*` prefix, which is
+reserved like `vaca_gc_*`.
 
 ## Compiler usage
 
@@ -113,11 +118,11 @@ passes.
 
 Precise tracing collection, a non-moving mark/sweep heap, is the default and can
 also be selected explicitly with `--gc=precise`. `--gc=off` selects the legacy
-leak-until-exit allocation behavior. Executable and `--run` builds compile and
-link the embedded `runtime/gc.c` when precise GC is enabled and
-`runtime/stdlib.c` when the program uses native standard-library helpers;
-`--check` and `--emit-llvm` declare the same runtime ABI without linking it.
-The mode may be specified only once.
+leak-until-exit allocation behavior. Executable and `--run` builds link the
+embedded object built by `build.rs` from `runtime/gc.c` when precise GC is
+enabled and the embedded object built from `runtime/stdlib.c` when the program
+uses native standard-library helpers; `--check` and `--emit-llvm` declare the
+same runtime ABI without linking it. The mode may be specified only once.
 
 The default executable is `a.out`. The object file is derived from the
 executable path unless `--emit-obj` is given (`-o bar` writes `bar.o`).
