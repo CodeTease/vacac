@@ -421,6 +421,35 @@ fn math_integer_helpers_and_constants_work() {
 }
 
 #[test]
+fn math_gcd_handles_extreme_signed_values() {
+    let result = compile_and_run(
+        r#"
+        use std::math::{I64_MIN, gcd};
+
+        fn main() -> i64 {
+            if gcd(I64_MIN, 1) != 1 || gcd(I64_MIN, -1) != 1 { return 1; }
+            if gcd(I64_MIN, 2) != 2 || gcd(I64_MIN, 4) != 4 { return 2; }
+            if gcd(I64_MIN, 3) != 1 || gcd(-1, I64_MIN) != 1 { return 3; }
+            if gcd(0, 7) != 7 || gcd(7, 0) != 7 || gcd(0, 0) != 0 { return 4; }
+            0
+        }
+        "#,
+        "stdlib-math-gcd-extremes",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    for expression in ["gcd(I64_MIN, 0)", "gcd(I64_MIN, I64_MIN)"] {
+        let result = compile_and_run(
+            &format!(
+                "use std::math::{{I64_MIN, gcd}};\nfn main() -> i64 {{ let value = {expression}; 0 }}\n"
+            ),
+            "stdlib-math-gcd-overflow",
+        );
+        assert_eq!(result.status.code(), Some(1), "{expression}");
+    }
+}
+
+#[test]
 fn math_invalid_clamp_and_negative_exponent_trap() {
     for (expression, label) in [("clamp(0, 5, 1)", "clamp"), ("pow_i64(2, -1)", "pow")] {
         let result = compile_and_run(

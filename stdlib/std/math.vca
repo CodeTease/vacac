@@ -18,14 +18,25 @@ pub fn max(left: i64, right: i64) -> i64 {
 }
 
 pub fn gcd(left: i64, right: i64) -> i64 {
-    let first = abs(left);
-    let second = abs(right);
+    // Keep magnitudes nonpositive so I64_MIN stays representable until the
+    // final range check.
+    let first = if left > 0 { -left } else { left };
+    let second = if right > 0 { -right } else { right };
     while second != 0 {
+        if second == -1 {
+            return 1;
+        }
         let remainder = first % second;
         first = second;
         second = remainder;
     }
-    first
+    if first == I64_MIN {
+        exit(1);
+    }
+    if first == 0 {
+        return 0;
+    }
+    -first
 }
 
 pub fn lcm(left: i64, right: i64) -> i64 {
