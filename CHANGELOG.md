@@ -6,6 +6,17 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `build.rs` precompiles `runtime/gc.c` and `runtime/stdlib.c` once when the
+  compiler is built, and `vacac` embeds the resulting objects instead of
+  recompiling the C sources for every executable or `--run` build. This removes
+  roughly half a second of C compilation from a typical precise-GC program
+  build. The C sources remain available for manual relinking and sanitizer
+  builds.
+
 ## [0.12.0] - 2026-12-02
 
 Standard-library completion finishes the corresponding roadmap item, covering
@@ -62,12 +73,6 @@ debugging, trait, and collection helpers.
 
 ### Changed
 
-- `build.rs` precompiles `runtime/gc.c` and `runtime/stdlib.c` once when the
-  compiler is built, and `vacac` embeds the resulting objects instead of
-  recompiling the C sources for every executable or `--run` build. This removes
-  roughly half a second of C compilation from a typical precise-GC program
-  build. The C sources remain available for manual relinking and sanitizer
-  builds.
 - Standard-library globals are pruned with unused functions and impls before
   semantic analysis and generic specialization, so unreachable constants no
   longer reach the specialized program.
