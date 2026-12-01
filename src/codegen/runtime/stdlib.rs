@@ -352,6 +352,91 @@ impl<'ctx> Codegen<'ctx> {
             "__std_i64_to_str".into(),
             (vec![ValueType::I64], ValueType::Str),
         );
+
+        let snprintf = self
+            .module
+            .get_function("snprintf")
+            .ok_or("missing snprintf runtime declaration")?;
+        let f64_type = self.context.f64_type();
+        let f32_type = self.context.f32_type();
+        for (name, format, is_f32) in [
+            ("__std_f64_to_str", "%.17g", false),
+            ("__std_f32_to_str", "%.9g", true),
+        ] {
+            let scalar = if is_f32 {
+                f32_type.into()
+            } else {
+                f64_type.into()
+            };
+            let function_type = pointer.fn_type(&[scalar], false);
+            let function = self.module.add_function(
+                if is_f32 {
+                    "vaca_std_f32_to_str"
+                } else {
+                    "vaca_std_f64_to_str"
+                },
+                function_type,
+                None,
+            );
+            let entry = self.context.append_basic_block(function, "entry");
+            self.builder.position_at_end(entry);
+            let allocate = self.byte_allocator()?;
+            let buffer = self
+                .builder
+                .build_call(
+                    allocate,
+                    &[
+                        pointer.const_null().into(),
+                        i64_type.const_int(32, false).into(),
+                    ],
+                    "float.string.buffer",
+                )
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("allocator returned void")?
+                .into_pointer_value();
+            let format = self
+                .builder
+                .build_global_string_ptr(format, "vaca_std_float_format")
+                .map_err(|error| error.to_string())?
+                .as_pointer_value();
+            let mut value = function.get_nth_param(0).ok_or("missing float")?;
+            if is_f32 {
+                value = self
+                    .builder
+                    .build_float_ext(value.into_float_value(), f64_type, "float.string.promoted")
+                    .map_err(|error| error.to_string())?
+                    .into();
+            }
+            self.builder
+                .build_call(
+                    snprintf,
+                    &[
+                        buffer.into(),
+                        i64_type.const_int(32, false).into(),
+                        format.into(),
+                        value.into(),
+                    ],
+                    "float.string.format",
+                )
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_return(Some(&buffer))
+                .map_err(|error| error.to_string())?;
+            self.functions.insert(name.into(), function);
+            self.signatures.insert(
+                name.into(),
+                (
+                    vec![if is_f32 {
+                        ValueType::F32
+                    } else {
+                        ValueType::F64
+                    }],
+                    ValueType::Str,
+                ),
+            );
+        }
         Ok(())
     }
 
@@ -376,6 +461,7 @@ impl<'ctx> Codegen<'ctx> {
         )?;
         let f64_type = self.context.f64_type();
         let f32_type = self.context.f32_type();
+        let i64_type = self.i64_type();
         for (name, intrinsic, result, arguments) in [
             ("__std_sqrt_f64", "llvm.sqrt.f64", ValueType::F64, 1),
             ("__std_sqrt_f32", "llvm.sqrt.f32", ValueType::F32, 1),
@@ -411,6 +497,205 @@ impl<'ctx> Codegen<'ctx> {
             self.signatures
                 .insert(name.into(), (vec![result; arguments], result));
         }
+
+        let to_f64 = self.module.add_function(
+            "vaca_std_i64_to_f64",
+            f64_type.fn_type(&[i64_type.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(to_f64, "entry");
+        self.builder.position_at_end(entry);
+        let value = to_f64
+            .get_nth_param(0)
+            .ok_or("missing integer")?
+            .into_int_value();
+        let converted = self
+            .builder
+            .build_signed_int_to_float(value, f64_type, "i64.to.f64")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_return(Some(&converted))
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_i64_to_f64".into(), to_f64);
+        self.signatures.insert(
+            "__std_i64_to_f64".into(),
+            (vec![ValueType::I64], ValueType::F64),
+        );
+
+        let to_f32 = self.module.add_function(
+            "vaca_std_i64_to_f32",
+            f32_type.fn_type(&[i64_type.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(to_f32, "entry");
+        self.builder.position_at_end(entry);
+        let value = to_f32
+            .get_nth_param(0)
+            .ok_or("missing integer")?
+            .into_int_value();
+        let converted = self
+            .builder
+            .build_signed_int_to_float(value, f32_type, "i64.to.f32")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_return(Some(&converted))
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_i64_to_f32".into(), to_f32);
+        self.signatures.insert(
+            "__std_i64_to_f32".into(),
+            (vec![ValueType::I64], ValueType::F32),
+        );
+
+        // f64 can represent 2^63 exactly. Values in [-2^63, 2^63) convert
+        // exactly to i64 after truncation; everything else traps (strict) or
+        // saturates (lossy).
+        let minimum = f64_type.const_float(-9_223_372_036_854_775_808.0);
+        let upper_bound = f64_type.const_float(9_223_372_036_854_775_808.0);
+        let exit = self
+            .module
+            .get_function(self.runtime_exit_name())
+            .ok_or("missing runtime exit declaration")?;
+
+        let to_i64 = self.module.add_function(
+            "vaca_std_f64_to_i64",
+            i64_type.fn_type(&[f64_type.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(to_i64, "entry");
+        let trap = self.context.append_basic_block(to_i64, "trap");
+        let convert = self.context.append_basic_block(to_i64, "convert");
+        self.builder.position_at_end(entry);
+        let value = to_i64
+            .get_nth_param(0)
+            .ok_or("missing float")?
+            .into_float_value();
+        let nan = self
+            .builder
+            .build_float_compare(FloatPredicate::UNO, value, value, "f64.nan")
+            .map_err(|error| error.to_string())?;
+        let below = self
+            .builder
+            .build_float_compare(FloatPredicate::OLT, value, minimum, "f64.below")
+            .map_err(|error| error.to_string())?;
+        let above = self
+            .builder
+            .build_float_compare(FloatPredicate::OGE, value, upper_bound, "f64.above")
+            .map_err(|error| error.to_string())?;
+        let range = self
+            .builder
+            .build_or(below, above, "f64.out.of.range")
+            .map_err(|error| error.to_string())?;
+        let invalid = self
+            .builder
+            .build_or(nan, range, "f64.invalid")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(invalid, trap, convert)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(trap);
+        self.builder
+            .build_call(
+                exit,
+                &[self.context.i32_type().const_int(1, false).into()],
+                "f64.conversion.exit",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(convert);
+        let converted = self
+            .builder
+            .build_float_to_signed_int(value, i64_type, "f64.to.i64")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_return(Some(&converted))
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_f64_to_i64".into(), to_i64);
+        self.signatures.insert(
+            "__std_f64_to_i64".into(),
+            (vec![ValueType::F64], ValueType::I64),
+        );
+
+        let to_i64_lossy = self.module.add_function(
+            "vaca_std_f64_to_i64_lossy",
+            i64_type.fn_type(&[f64_type.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(to_i64_lossy, "entry");
+        self.builder.position_at_end(entry);
+        let value = to_i64_lossy
+            .get_nth_param(0)
+            .ok_or("missing float")?
+            .into_float_value();
+        let nan = self
+            .builder
+            .build_float_compare(FloatPredicate::UNO, value, value, "f64.lossy.nan")
+            .map_err(|error| error.to_string())?;
+        let below = self
+            .builder
+            .build_float_compare(FloatPredicate::OLT, value, minimum, "f64.lossy.below")
+            .map_err(|error| error.to_string())?;
+        let above = self
+            .builder
+            .build_float_compare(FloatPredicate::OGE, value, upper_bound, "f64.lossy.above")
+            .map_err(|error| error.to_string())?;
+        let zero_float = f64_type.const_float(0.0);
+        let finite = self
+            .builder
+            .build_select(above, zero_float, value, "f64.lossy.high")
+            .map_err(|error| error.to_string())?
+            .into_float_value();
+        let finite = self
+            .builder
+            .build_select(below, zero_float, finite, "f64.lossy.low")
+            .map_err(|error| error.to_string())?
+            .into_float_value();
+        let finite = self
+            .builder
+            .build_select(nan, zero_float, finite, "f64.lossy.nan.value")
+            .map_err(|error| error.to_string())?
+            .into_float_value();
+        let converted = self
+            .builder
+            .build_float_to_signed_int(finite, i64_type, "f64.lossy.convert")
+            .map_err(|error| error.to_string())?;
+        let result = self
+            .builder
+            .build_select(
+                above,
+                i64_type.const_int(i64::MAX as u64, false),
+                converted,
+                "f64.lossy.max",
+            )
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let result = self
+            .builder
+            .build_select(
+                below,
+                i64_type.const_int(i64::MIN as u64, false),
+                result,
+                "f64.lossy.min",
+            )
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let result = self
+            .builder
+            .build_select(nan, i64_type.const_zero(), result, "f64.lossy.zero")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        self.builder
+            .build_return(Some(&result))
+            .map_err(|error| error.to_string())?;
+        self.functions
+            .insert("__std_f64_to_i64_lossy".into(), to_i64_lossy);
+        self.signatures.insert(
+            "__std_f64_to_i64_lossy".into(),
+            (vec![ValueType::F64], ValueType::I64),
+        );
         Ok(())
     }
 

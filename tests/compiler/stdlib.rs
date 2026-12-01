@@ -625,6 +625,64 @@ fn unused_std_functions_and_runtime_are_not_emitted() {
 }
 
 #[test]
+fn numeric_conversions_formatting_and_radix_helpers_work() {
+    let result = compile_and_run(
+        r#"
+        use std::math::{to_f32, to_f64, to_i64, to_i64_lossy};
+        use std::str::{to_string_bool, to_string_f32, to_string_f64, to_string_radix};
+
+        fn main() -> i64 {
+            if to_f64(42) != 42.0 { return 1; }
+            if to_f32(-7) != -7.0f32 { return 2; }
+            if to_i64(3.9) != 3 { return 3; }
+            if to_i64(-3.9) != -3 { return 4; }
+            if to_i64_lossy(1.0e300) != 9223372036854775807 { return 5; }
+            if to_i64_lossy(-1.0e300) != -9223372036854775808 { return 6; }
+            let nan = 0.0 / 0.0;
+            if to_i64_lossy(nan) != 0 { return 7; }
+            if to_string_f64(1.5) != "1.5" { return 8; }
+            if to_string_f32(1.5f32) != "1.5" { return 9; }
+            if to_string_bool(true) != "true" { return 10; }
+            if to_string_bool(false) != "false" { return 11; }
+            let hex = match to_string_radix(255, 16) { Some(value) => { value }, None => { "" } };
+            if hex != "ff" { return 12; }
+            let binary = match to_string_radix(10, 2) { Some(value) => { value }, None => { "" } };
+            if binary != "1010" { return 13; }
+            let minimum = match to_string_radix(-9223372036854775808, 16) { Some(value) => { value }, None => { "" } };
+            if minimum != "-8000000000000000" { return 14; }
+            let invalid = match to_string_radix(1, 1) { Some(_) => { true }, None => { false } };
+            if invalid { return 15; }
+            0
+        }
+        "#,
+        "stdlib-numeric-formatting",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn strict_float_to_integer_conversion_traps_out_of_range_and_nan() {
+    for (expression, label) in [
+        ("to_i64(1.0e300)", "overflow"),
+        ("to_i64(-1.0e300)", "underflow"),
+        ("to_i64(0.0 / 0.0)", "nan"),
+    ] {
+        let result = compile_and_run(
+            &format!(
+                "use std::math::to_i64;\nfn main() -> i64 {{ let value = {expression}; 0 }}\n"
+            ),
+            &format!("stdlib-to-i64-{label}"),
+        );
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{expression}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
+#[test]
 fn the_std_namespace_is_reserved() {
     assert_compile_error(
         "mod std;\nfn main() -> i64 { 0 }",

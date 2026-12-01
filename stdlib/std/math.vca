@@ -10,6 +10,25 @@ pub fn max(left: i64, right: i64) -> i64 {
     if left > right { left } else { right }
 }
 
+pub fn to_f64(value: i64) -> f64 {
+    __std_i64_to_f64(value)
+}
+
+pub fn to_f32(value: i64) -> f32 {
+    __std_i64_to_f32(value)
+}
+
+/// Truncates toward zero. NaN, infinities, and values outside the signed
+/// 64-bit range terminate the process with status 1.
+pub fn to_i64(value: f64) -> i64 {
+    __std_f64_to_i64(value)
+}
+
+/// Truncates toward zero, saturates out-of-range values, and maps NaN to zero.
+pub fn to_i64_lossy(value: f64) -> i64 {
+    __std_f64_to_i64_lossy(value)
+}
+
 pub fn abs_f64(value: f64) -> f64 {
     __std_abs_f64(value)
 }

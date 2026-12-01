@@ -163,6 +163,42 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         IntrinsicType::F32,
     ),
     fixed(
+        "__std_i64_to_f64",
+        "std::math",
+        &[IntrinsicType::I64],
+        IntrinsicType::F64,
+    ),
+    fixed(
+        "__std_i64_to_f32",
+        "std::math",
+        &[IntrinsicType::I64],
+        IntrinsicType::F32,
+    ),
+    fixed(
+        "__std_f64_to_i64",
+        "std::math",
+        &[IntrinsicType::F64],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_f64_to_i64_lossy",
+        "std::math",
+        &[IntrinsicType::F64],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_f64_to_str",
+        "std::str",
+        &[IntrinsicType::F64],
+        IntrinsicType::Str,
+    ),
+    fixed(
+        "__std_f32_to_str",
+        "std::str",
+        &[IntrinsicType::F32],
+        IntrinsicType::Str,
+    ),
+    fixed(
         "__std_exit",
         "std::process",
         &[IntrinsicType::I64],

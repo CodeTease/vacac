@@ -118,6 +118,52 @@ pub fn to_string(value: i64) -> str {
     __std_i64_to_str(value)
 }
 
+pub fn to_string_f64(value: f64) -> str {
+    __std_f64_to_str(value)
+}
+
+pub fn to_string_f32(value: f32) -> str {
+    __std_f32_to_str(value)
+}
+
+pub fn to_string_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+/// Formats `value` in `radix` 2 through 36 using lowercase digits. Negative
+/// values get a leading `-`, and `i64::MIN` is supported.
+pub fn to_string_radix(value: i64, radix: i64) -> Option<str> {
+    if radix < 2 || radix > 36 {
+        return None;
+    }
+    if value == 0 {
+        return Some("0");
+    }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    let negative = value < 0;
+    let number = if negative { value } else { -value };
+    let pieces: Vec<str> = vec_new();
+    while number != 0 {
+        let digit = -(number % radix);
+        let piece = match slice(digits, digit, digit + 1) {
+            Some(value) => { value },
+            None => { "" },
+        };
+        if str_len(piece) == 0 {
+            return None;
+        }
+        vec_push(pieces, piece);
+        number = number / radix;
+    }
+    let result = "";
+    let index = len(pieces) - 1;
+    while index >= 0 {
+        result = result + pieces[index];
+        index = index - 1;
+    }
+    if negative { Some("-" + result) } else { Some(result) }
+}
+
 pub fn is_valid_utf8(value: str) -> bool {
     let length = str_len(value);
     let index = 0;
