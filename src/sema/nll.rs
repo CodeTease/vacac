@@ -540,27 +540,27 @@ mod tests {
     fn loop_back_edge_keeps_a_loan_live_throughout_the_body() {
         let mut state = graph();
         let bind = state.binding_id(0, "r");
-        // entry -> n1 (def r) -> header -> body_write -> body_use -> header
+        // entry -> n1 (def r) -> header -> body_use -> body_write -> header
         let n1 = state.new_node();
         let header = state.new_node();
-        let body_write = state.new_node();
         let body_use = state.new_node();
+        let body_write = state.new_node();
         let exit = state.new_node();
         state.link(0, n1);
         state.link(n1, header);
-        state.link(header, body_write);
-        state.link(body_write, body_use);
-        state.link(body_use, header);
+        state.link(header, body_use);
+        state.link(body_use, body_write);
+        state.link(body_write, header);
         state.link(header, exit);
         def_at(&mut state, n1, bind);
         use_at(&mut state, body_use, bind);
         let live = state.live_nodes(bind);
         assert!(live[header]);
+        assert!(live[body_use]);
         assert!(
             live[body_write],
-            "the back edge makes the use reachable from the earlier body point"
+            "the back edge makes the next iteration's use reachable from the later body point"
         );
-        assert!(live[body_use]);
         assert!(!live[exit]);
     }
 
