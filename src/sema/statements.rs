@@ -486,7 +486,7 @@ impl Checker {
                 let end_type = self.check_expr(end, false)?;
                 self.expect_type(end_type, ValueType::I64, span_of_expr(end), "for range end")?;
 
-                let header = self.nll.current().expect("statement point exists");
+                let header = self.nll.fork();
                 self.scopes
                     .push(HashMap::from([(name.clone(), ValueType::I64)]));
                 self.immutable_scopes
