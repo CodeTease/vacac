@@ -1103,6 +1103,68 @@ fn hash_map_representation_is_private() {
 }
 
 #[test]
+fn standard_library_collection_internals_stay_private() {
+    assert_compile_error(
+        "use std::collections::Bucket;\nfn main() -> i64 { 0 }\n",
+        "stdlib-bucket-private",
+        "enum `std::collections::Bucket` is private",
+    );
+    assert_compile_error(
+        r#"
+        use std::collections::{HashSet, hash_set_new};
+        fn main() -> i64 {
+            let set: HashSet<i64> = hash_set_new();
+            len(set.map)
+        }
+        "#,
+        "stdlib-hash-set-opaque",
+        "the fields of `std::collections::HashSet::<i64>` are private to the standard library",
+    );
+    assert_compile_error(
+        r#"
+        use std::collections::{Deque, deque_new};
+        fn main() -> i64 {
+            let queue: Deque<i64> = deque_new();
+            len(queue.values)
+        }
+        "#,
+        "stdlib-deque-opaque",
+        "the fields of `std::collections::Deque::<i64>` are private to the standard library",
+    );
+}
+
+#[test]
+fn std_env_args_error_is_a_struct_with_an_index() {
+    let result = compile_and_run(
+        r#"
+        use std::env::{args, ArgsError};
+
+        fn index_of(error: ArgsError) -> i64 {
+            error.index
+        }
+
+        fn main() -> i64 {
+            match args() {
+                Ok(_) => { 0 },
+                Err(error) => { index_of(error) + 1 },
+            }
+        }
+        "#,
+        "stdlib-args-error-struct",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn std_io_error_no_longer_has_a_closed_variant() {
+    assert_compile_error(
+        "use std::io::IoError;\nfn main() -> i64 { match IoError::Closed { _ => { 0 } } }\n",
+        "stdlib-io-error-closed",
+        "enum `std::io::IoError` has no variant `Closed`",
+    );
+}
+
+#[test]
 fn std_prelude_types_remain_addressable_when_shadowed() {
     let result = compile_and_run(
         r#"

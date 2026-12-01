@@ -6,7 +6,6 @@ pub enum IoError {
     Write,
     InvalidText,
     Path,
-    Closed,
 }
 
 pub fn write_err(value: str) -> Result<unit, IoError> {
