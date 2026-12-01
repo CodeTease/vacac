@@ -1200,6 +1200,7 @@ fn unused_std_functions_and_runtime_are_not_emitted() {
     let ir = std::fs::read_to_string(directory.join("minimal.ll")).unwrap();
     assert!(!ir.contains("std::"), "{ir}");
     assert!(!ir.contains("vaca_std_"), "{ir}");
+    assert!(!ir.contains("vaca.global.std"), "{ir}");
     let _ = std::fs::remove_dir_all(directory);
 }
 

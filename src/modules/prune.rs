@@ -28,11 +28,20 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         .filter(|declaration| is_std_module(&declaration.module))
         .map(|declaration| declaration.name.clone())
         .collect();
+    let std_globals: HashSet<String> = program
+        .globals
+        .iter()
+        .filter(|global| is_std_module(&global.module))
+        .map(|global| global.name.clone())
+        .collect();
     let mut refs = References {
         std_names,
         std_traits,
+        std_globals,
         reachable: HashSet::new(),
         pending: Vec::new(),
+        reachable_globals: HashSet::new(),
+        pending_globals: Vec::new(),
         traits: HashSet::new(),
     };
 
@@ -86,7 +95,13 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         .filter(|function| is_std_module(&function.module))
         .map(|function| (function.name.as_str(), function))
         .collect();
-    refs.drain(&by_name);
+    let by_global: HashMap<&str, &crate::ast::GlobalDecl> = program
+        .globals
+        .iter()
+        .filter(|global| is_std_module(&global.module))
+        .map(|global| (global.name.as_str(), global))
+        .collect();
+    refs.drain(&by_name, &by_global);
 
     let std_impls_present = program
         .impls
@@ -115,11 +130,14 @@ pub(super) fn prune_unused_std(program: &mut Program) {
                 }
             }
         }
-        refs.drain(&by_name);
+        refs.drain(&by_name, &by_global);
     }
 
     program.functions.retain(|function| {
         !is_std_module(&function.module) || refs.reachable.contains(&function.name)
+    });
+    program.globals.retain(|global| {
+        !is_std_module(&global.module) || refs.reachable_globals.contains(&global.name)
     });
     program
         .impls
@@ -129,19 +147,37 @@ pub(super) fn prune_unused_std(program: &mut Program) {
 struct References {
     std_names: HashSet<String>,
     std_traits: HashSet<String>,
+    std_globals: HashSet<String>,
     reachable: HashSet<String>,
     pending: Vec<String>,
+    reachable_globals: HashSet<String>,
+    pending_globals: Vec<String>,
     traits: HashSet<String>,
 }
 
 impl References {
-    fn drain(&mut self, by_name: &HashMap<&str, &Function>) {
-        while let Some(name) = self.pending.pop() {
-            let Some(function) = by_name.get(name.as_str()) else {
+    fn drain(
+        &mut self,
+        by_name: &HashMap<&str, &Function>,
+        by_global: &HashMap<&str, &crate::ast::GlobalDecl>,
+    ) {
+        loop {
+            if let Some(name) = self.pending.pop() {
+                let Some(function) = by_name.get(name.as_str()) else {
+                    continue;
+                };
+                self.block(&function.body);
+                self.bounds(&function.generic_params);
                 continue;
-            };
-            self.block(&function.body);
-            self.bounds(&function.generic_params);
+            }
+            if let Some(name) = self.pending_globals.pop() {
+                let Some(global) = by_global.get(name.as_str()) else {
+                    continue;
+                };
+                self.expr(&global.value);
+                continue;
+            }
+            break;
         }
     }
 
@@ -167,6 +203,13 @@ impl References {
         let name = name.strip_prefix("::").unwrap_or(name);
         if self.std_names.contains(name) && self.reachable.insert(name.to_owned()) {
             self.pending.push(name.to_owned());
+        }
+    }
+
+    fn mark_global(&mut self, name: &str) {
+        let name = name.strip_prefix("::").unwrap_or(name);
+        if self.std_globals.contains(name) && self.reachable_globals.insert(name.to_owned()) {
+            self.pending_globals.push(name.to_owned());
         }
     }
 
@@ -221,7 +264,10 @@ impl References {
 
     fn expr(&mut self, expression: &Expr) {
         match expression {
-            Expr::Variable(name, _) => self.mark(name),
+            Expr::Variable(name, _) => {
+                self.mark(name);
+                self.mark_global(name);
+            }
             Expr::Call { name, args, .. } => {
                 self.mark(name);
                 for argument in args {
