@@ -741,6 +741,40 @@ fn string_hash_does_not_collide_on_fixed_byte_differences() {
 }
 
 #[test]
+fn composite_trait_impls_cover_option_vec_and_bool() {
+    let result = compile_and_run(
+        r#"
+        use std::cmp::{Eq, max_of, min_of};
+        use std::hash::Hash;
+
+        fn main() -> i64 {
+            let a: Option<i64> = Some(3);
+            let b: Option<i64> = Some(3);
+            let c: Option<i64> = Some(4);
+            let n: Option<i64> = None;
+            if !Eq::eq(a, b) || Eq::eq(a, c) || Eq::eq(a, n) { return 1; }
+            if Hash::hash(a) != Hash::hash(b) || Hash::hash(a) == Hash::hash(c) || Hash::hash(a) == Hash::hash(n) { return 2; }
+            let v1: Vec<i64> = vec_new();
+            let v2: Vec<i64> = vec_new();
+            vec_push(v1, 1);
+            vec_push(v1, 2);
+            vec_push(v2, 1);
+            vec_push(v2, 2);
+            if !Eq::eq(v1, v2) || Hash::hash(v1) != Hash::hash(v2) { return 3; }
+            vec_push(v2, 3);
+            if Eq::eq(v1, v2) || Hash::hash(v1) == Hash::hash(v2) { return 4; }
+            if min_of(3, 5) != 3 || max_of(3, 5) != 5 { return 5; }
+            if min_of(false, true) != false || max_of(false, true) != true { return 6; }
+            if min_of("a", "b") != "a" || max_of("a", "b") != "b" { return 7; }
+            0
+        }
+        "#,
+        "stdlib-composite-traits",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn ord_and_generic_vector_sorting_use_static_dispatch() {
     let result = compile_and_run(
         r#"
