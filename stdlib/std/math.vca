@@ -78,6 +78,21 @@ pub fn pow_i64(base: i64, exponent: i64) -> i64 {
     if exponent < 0 {
         exit(1);
     }
+    if base == 0 {
+        if exponent == 0 {
+            return 1;
+        }
+        return 0;
+    }
+    if base == 1 {
+        return 1;
+    }
+    if base == -1 {
+        if exponent % 2 == 0 {
+            return 1;
+        }
+        return -1;
+    }
     let result = 1;
     let index = 0;
     while index < exponent {

@@ -410,6 +410,8 @@ fn math_integer_helpers_and_constants_work() {
             if I64_MIN + I64_MAX + 1 != 0 { return 9; }
             if PI < 3.14 || PI > 3.15 { return 10; }
             if E < 2.71 || E > 2.72 { return 11; }
+            if pow_i64(0, I64_MAX) != 0 || pow_i64(1, I64_MAX) != 1 { return 12; }
+            if pow_i64(-1, I64_MAX) != -1 || pow_i64(-1, I64_MAX - 1) != 1 { return 13; }
             0
         }
         "#,
