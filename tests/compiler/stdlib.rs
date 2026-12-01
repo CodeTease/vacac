@@ -1148,9 +1148,16 @@ fn composite_trait_impls_cover_option_vec_and_bool() {
             if !Eq::eq(v1, v2) || Hash::hash(v1) != Hash::hash(v2) { return 3; }
             vec_push(v2, 3);
             if Eq::eq(v1, v2) || Hash::hash(v1) == Hash::hash(v2) { return 4; }
-            if min_of(3, 5) != 3 || max_of(3, 5) != 5 { return 5; }
-            if min_of(false, true) != false || max_of(false, true) != true { return 6; }
-            if min_of("a", "b") != "a" || max_of("a", "b") != "b" { return 7; }
+            let high: Vec<i64> = vec_new();
+            let low: Vec<i64> = vec_new();
+            vec_push(high, -9223372036854775808);
+            vec_push(high, 9223372036854775807);
+            vec_push(low, 0);
+            vec_push(low, -1);
+            if Hash::hash(high) != Hash::hash(low) { return 5; }
+            if min_of(3, 5) != 3 || max_of(3, 5) != 5 { return 6; }
+            if min_of(false, true) != false || max_of(false, true) != true { return 7; }
+            if min_of("a", "b") != "a" || max_of("a", "b") != "b" { return 8; }
             0
         }
         "#,

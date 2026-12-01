@@ -65,7 +65,7 @@ impl<T: Hash> Hash for Vec<T> {
 }
 
 fn mix(hash: i64, value: i64) -> i64 {
-    ((hash ^ value) * 16777619) & 4294967295
+    ((hash ^ (value & 4294967295)) * 16777619) & 4294967295
 }
 
 fn avalanche(hash: i64) -> i64 {
