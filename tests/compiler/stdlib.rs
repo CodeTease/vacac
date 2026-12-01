@@ -609,8 +609,8 @@ fn std_env_exposes_variables_and_current_directory() {
     );
     assert_eq!(result.status.code(), Some(0));
     assert_eq!(
-        String::from_utf8_lossy(&result.stdout).trim_end(),
-        expected.to_string_lossy()
+        String::from_utf8_lossy(&result.stdout),
+        format!("{}\n", expected.to_string_lossy())
     );
 }
 
