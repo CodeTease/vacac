@@ -525,6 +525,8 @@ def main(argv=None):
     result_path = args.json or output / "results.json"
     if args.baseline and same_file(result_path, args.baseline):
         parser.error("--baseline and the JSON result file must name different files")
+    if args.save_baseline and same_file(result_path, args.save_baseline):
+        parser.error("--save-baseline and the JSON result file must name different files")
     if args.baseline and args.save_baseline and same_file(args.baseline, args.save_baseline):
         parser.error("--baseline and --save-baseline must name different files")
     if not args.compiler.is_file():
