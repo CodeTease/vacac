@@ -296,6 +296,15 @@ def main():
         compiler, "mutable loan blocks overlapping write", "mutable_loan_conflict.vca",
         "cannot access `value` while it is mutably borrowed",
     ))
+    record(check_result(
+        "unused reference bindings hold no loan",
+        run([compiler, CORPUS / "nll_dead_loan.vca", "--run"]),
+    ))
+    record(diagnostic_case(
+        compiler, "a loan used later in a loop stays live across the back edge",
+        "nll_loop_back_edge.vca",
+        "cannot access `value` while it is mutably borrowed",
+    ))
     record(diagnostic_case(
         compiler, "overlapping mutable call arguments are rejected", "mutable_alias_call.vca",
         "overlapping mutable references cannot be passed to the same call",

@@ -14,6 +14,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and for the run time of the GC workloads, run on every pull request and push
   to `main` by `.github/workflows/codspeed.yml` on a CodSpeed macro runner.
 
+### Changed
+
+- Reference loans are non-lexical: a loan now ends at the last use of the
+  references derived from it instead of at the end of the enclosing block.
+  Liveness is tracked per program point, so a loan used in one `if` or `match`
+  arm does not block sibling arms, a use inside a loop keeps the loan live
+  across the back edge, and a reference that is never used holds no loan.
+  Call-scoped borrows, parameter loans, named lifetimes, reference storage
+  rules, and the one-call overlap check are unchanged. `examples/nll.vca`,
+  `tests/compiler/nll.rs`, and `tests/fuzz/nll_*.vca` cover the new behavior.
+
+### Fixed
+
+- Non-lexical lifetime liveness now keeps reference uses reachable where they
+  occur. Reference arguments are uses at call invocation, so a write in a later
+  argument no longer slips past a live loan; assignment targets and the index
+  expressions that compute them stay live through the right-hand side; the skip
+  path of `&&`/`||` remains reachable; and a `while` condition completes before
+  the body reads start.
+- Range and collection `for` loops start their loop header after the bounds or
+  iterable are evaluated, so their one-time uses are not reachable through the
+  back edge while uses later in the body still keep a loan live across
+  iterations.
+- A wildcard reference binding (`let _ = reference`) registers no loan, since
+  it can never use the reference; the unknown-origin validation is unchanged.
+
 ## [0.10.0] - 2026-12-01
 
 ### Added

@@ -1,3 +1,4 @@
+use super::nll::ConflictKind;
 use super::*;
 
 impl Checker {
@@ -732,6 +733,7 @@ impl Checker {
                     "`if` expression branches must end with a value expression",
                 ));
             };
+            self.nll.fork();
             let ty = self.check_expr(tail, false)?;
             let origin = self
                 .reference_origin(tail)?
@@ -863,7 +865,7 @@ impl Checker {
     /// A lambda reads all of its captured sources when it is evaluated. Shared
     /// loans permit that read; an overlapping mutable loan does not.
     pub(super) fn validate_lambda_capture_borrows(
-        &self,
+        &mut self,
         captures: &[LambdaCapture],
         borrow_snapshot: &[Vec<ActiveLoan>],
         span: Span,
@@ -876,18 +878,21 @@ impl Checker {
                 continue;
             }
             let place = BorrowPlace::local(capture.scope_index, capture.name.clone());
-            if borrow_snapshot
+            let candidates: Vec<usize> = borrow_snapshot
                 .iter()
                 .flatten()
-                .any(|loan| loan.kind == BorrowKind::Mutable && loan.place.overlaps(&place))
-            {
-                return Err(at(
+                .filter(|loan| loan.kind == BorrowKind::Mutable)
+                .filter(|loan| loan.place.overlaps(&place))
+                .map(|loan| loan.id)
+                .collect();
+            if !candidates.is_empty() {
+                self.nll.record_conflict(
                     span,
-                    format!(
-                        "cannot capture `{}` while it is mutably borrowed",
-                        capture.name
-                    ),
-                ));
+                    ConflictKind::Capture {
+                        name: capture.name.clone(),
+                    },
+                    candidates,
+                );
             }
         }
         Ok(())
@@ -973,130 +978,97 @@ impl Checker {
         }
     }
 
-    pub(super) fn is_place_mutably_borrowed(
-        &self,
-        expr: &Expr,
-        span: Span,
-    ) -> Result<bool, Diagnostic> {
-        let place = self.borrow_place(expr, span)?;
-        Ok(self
-            .loans
+    fn loan_candidates(&self, place: &BorrowPlace, kind: Option<BorrowKind>) -> Vec<usize> {
+        self.loans
             .iter()
             .flatten()
-            .any(|loan| loan.kind == BorrowKind::Mutable && loan.place.overlaps(&place)))
+            .filter(|loan| loan.place.overlaps(place))
+            .filter(|loan| kind.is_none_or(|kind| loan.kind == kind))
+            .map(|loan| loan.id)
+            .collect()
     }
 
-    pub(super) fn is_place_borrowed(&self, expr: &Expr, span: Span) -> Result<bool, Diagnostic> {
-        let place = self.borrow_place(expr, span)?;
-        Ok(self
-            .loans
-            .iter()
-            .flatten()
-            .any(|loan| loan.place.overlaps(&place)))
+    pub(super) fn mutably_borrowed_candidates(&self, place: &BorrowPlace) -> Vec<usize> {
+        self.loan_candidates(place, Some(BorrowKind::Mutable))
     }
 
-    pub(super) fn is_place_shared_borrowed(
-        &self,
-        expr: &Expr,
-        span: Span,
-    ) -> Result<bool, Diagnostic> {
-        let place = self.borrow_place(expr, span)?;
-        Ok(self
-            .loans
-            .iter()
-            .flatten()
-            .any(|loan| loan.kind == BorrowKind::Shared && loan.place.overlaps(&place)))
+    pub(super) fn borrowed_candidates(&self, place: &BorrowPlace) -> Vec<usize> {
+        self.loan_candidates(place, None)
+    }
+
+    pub(super) fn shared_borrowed_candidates(&self, place: &BorrowPlace) -> Vec<usize> {
+        self.loan_candidates(place, Some(BorrowKind::Shared))
     }
 
     pub(super) fn reject_mutably_borrowed_place(
-        &self,
+        &mut self,
         expr: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
         let place = self.borrow_place(expr, span)?;
-        if self
-            .loans
-            .iter()
-            .flatten()
-            .any(|loan| loan.kind == BorrowKind::Mutable && loan.place.overlaps(&place))
-        {
-            Err(at(
-                span,
-                format!(
-                    "cannot access `{}` while it is mutably borrowed",
-                    place.root_name()
-                ),
-            ))
-        } else {
-            Ok(())
+        let candidates = self.mutably_borrowed_candidates(&place);
+        if !candidates.is_empty() {
+            let name = place.root_name().to_owned();
+            self.nll
+                .record_conflict(span, ConflictKind::MutablePlaceAccess { name }, candidates);
         }
+        Ok(())
     }
 
-    pub(super) fn reject_borrowed_place(&self, expr: &Expr, span: Span) -> Result<(), Diagnostic> {
+    pub(super) fn reject_borrowed_place(
+        &mut self,
+        expr: &Expr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
         let place = self.borrow_place(expr, span)?;
-        if self
-            .loans
-            .iter()
-            .flatten()
-            .any(|loan| loan.place.overlaps(&place))
-        {
-            Err(at(
-                span,
-                format!("cannot modify `{}` while it is borrowed", place.root_name()),
-            ))
-        } else {
-            Ok(())
+        let candidates = self.borrowed_candidates(&place);
+        if !candidates.is_empty() {
+            let name = place.root_name().to_owned();
+            self.nll
+                .record_conflict(span, ConflictKind::WritePlace { name }, candidates);
         }
+        Ok(())
     }
 
-    pub(super) fn reject_borrowed(&self, name: &str, span: Span) -> Result<(), Diagnostic> {
+    pub(super) fn reject_borrowed(&mut self, name: &str, span: Span) -> Result<(), Diagnostic> {
         let Some((scope_index, _)) = self.lookup_local_with_scope(name) else {
             return Ok(());
         };
         let place = BorrowPlace::local(scope_index, name);
-        let is_mutably_borrowed = self
-            .loans
-            .iter()
-            .flatten()
-            .any(|loan| loan.kind == BorrowKind::Mutable && loan.place.overlaps(&place));
-        if is_mutably_borrowed {
-            Err(at(
+        let mut candidates = self.mutably_borrowed_candidates(&place);
+        candidates.extend(self.shared_borrowed_candidates(&place));
+        if !candidates.is_empty() {
+            self.nll.record_conflict(
                 span,
-                format!("cannot access `{name}` while it is mutably borrowed"),
-            ))
-        } else if self
-            .loans
-            .iter()
-            .flatten()
-            .any(|loan| loan.kind == BorrowKind::Shared && loan.place.overlaps(&place))
-        {
-            Err(at(
-                span,
-                format!("cannot modify `{name}` while it is borrowed"),
-            ))
-        } else {
-            Ok(())
+                ConflictKind::WriteBinding {
+                    name: name.to_owned(),
+                },
+                candidates,
+            );
         }
+        Ok(())
     }
 
-    pub(super) fn reject_mutably_borrowed(&self, name: &str, span: Span) -> Result<(), Diagnostic> {
-        let borrowed = if let Some((scope_index, _)) = self.lookup_local_with_scope(name) {
-            let place = BorrowPlace::local(scope_index, name);
-            self.loans
-                .iter()
-                .flatten()
-                .any(|loan| loan.kind == BorrowKind::Mutable && loan.place.overlaps(&place))
-        } else {
-            false
+    pub(super) fn reject_mutably_borrowed(
+        &mut self,
+        name: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some((scope_index, _)) = self.lookup_local_with_scope(name) else {
+            return Ok(());
         };
-        if borrowed {
-            Err(at(
+        let place = BorrowPlace::local(scope_index, name);
+        let candidates = self.mutably_borrowed_candidates(&place);
+        if !candidates.is_empty() {
+            self.nll.record_conflict(
                 span,
-                format!("cannot access `{name}` while it is mutably borrowed"),
-            ))
-        } else {
-            Ok(())
+                ConflictKind::MutablePlaceAccess {
+                    name: name.to_owned(),
+                },
+                candidates,
+            );
         }
+        Ok(())
     }
 
     pub(super) fn place_is_mutable(&mut self, expr: &Expr) -> Result<bool, Diagnostic> {

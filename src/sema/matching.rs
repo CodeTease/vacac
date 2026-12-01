@@ -52,6 +52,8 @@ impl Checker {
         let mut result_type = None;
         let mut result_origins = Vec::new();
         let mut budget = MATRIX_BUDGET;
+        let fork = self.nll.current();
+        let join = self.nll.new_node();
         for (index, arm) in arms.iter().enumerate() {
             let mut bindings = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -73,7 +75,13 @@ impl Checker {
             if !useful {
                 return Err(self.unreachable_arm(arms, index, value_type, &row, &rows));
             }
+            let arm_entry = self.nll.new_node();
+            if let Some(fork) = fork {
+                self.nll.link(fork, arm_entry);
+            }
+            self.nll.set_current(Some(arm_entry));
             let (actual, origin) = self.check_match_arm_body(arm, bindings)?;
+            self.nll.link_current(join);
             result_origins.push(origin);
             if let Some(expected) = result_type {
                 self.expect_type(actual, expected, arm.span, "match arm result")?;
@@ -82,6 +90,7 @@ impl Checker {
             }
             rows.push(vec![row]);
         }
+        self.nll.set_current(Some(join));
         let exhaustive = !self
             .is_useful(
                 &rows,
@@ -120,6 +129,10 @@ impl Checker {
         arm: &MatchArm,
         bindings: Vec<(String, ValueType)>,
     ) -> Result<(ValueType, ReferenceProvenance), Diagnostic> {
+        let arm_scope = self.scopes.len();
+        for (name, _) in &bindings {
+            self.nll.record_def(arm_scope, name);
+        }
         self.scopes
             .push(bindings.into_iter().collect::<HashMap<_, _>>());
         let arm_scope = self.scopes.len() - 1;

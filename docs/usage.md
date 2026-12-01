@@ -116,9 +116,9 @@ closure, aggregate, or raw pointer stored there remains reachable.
 Safe references (`&T` and `&mut T`) do not appear in those scanners because
 Vaca does not currently allow a reference to be captured, stored in an
 aggregate or global, or returned through a function value. References are
-lexical loans over stack or global places and are not themselves managed
+non-lexical loans over stack or global places and are not themselves managed
 objects. Adding reference-bearing managed aggregates requires the corresponding
-safe-reference storage rules (and benefits from NLL); until then such a program
+safe-reference storage rules; until then such a program
 is rejected by the type checker rather than leaving an untraced pointer behind.
 **Requires safe references in managed aggregates.**
 

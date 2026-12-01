@@ -1,4 +1,5 @@
-// A mutable loan is conservatively held until the lexical block ends.
+// A mutable loan ends at the reference's last use, so a write before that use
+// still conflicts even though the loan is non-lexical.
 fn main() -> i64 {
     let value = 41;
     if true {

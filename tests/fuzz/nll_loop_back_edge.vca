@@ -1,0 +1,13 @@
+// A loan that is used later in the loop body stays live across the back edge,
+// so the earlier write in the same body conflicts with it.
+fn main() -> i64 {
+    let value = 0;
+    const reference: &mut i64 = &mut value;
+    let index = 0;
+    while index < 3 {
+        *reference = 2;
+        value = 1;
+        index = index + 1;
+    }
+    value
+}

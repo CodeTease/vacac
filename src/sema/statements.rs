@@ -1,4 +1,5 @@
 use super::borrows::ReferencePlaceAccess;
+use super::nll::ConflictKind;
 use super::*;
 
 impl Checker {
@@ -32,6 +33,7 @@ impl Checker {
         }
 
         if let Some(tail) = &block.tail {
+            self.nll.fork();
             let tail_type = if function_body {
                 self.check_expr_expected(tail, return_type)?
             } else {
@@ -70,6 +72,7 @@ impl Checker {
         statement: &Stmt,
         return_type: ValueType,
     ) -> Result<bool, Diagnostic> {
+        self.nll.fork();
         match statement {
             Stmt::Let {
                 pattern,
@@ -157,11 +160,16 @@ impl Checker {
                             "mutable borrowing requires a mutable local binding",
                         ));
                     }
-                    if self.is_place_mutably_borrowed(borrowed, span_of_expr(borrowed))? {
-                        return Err(at(
+                    let borrow_place = self.borrow_place(borrowed, span_of_expr(borrowed))?;
+                    let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                    if !candidates.is_empty() {
+                        self.nll.record_conflict(
                             span_of_expr(borrowed),
-                            format!("`{source}` is already mutably borrowed"),
-                        ));
+                            ConflictKind::AlreadyMutablyBorrowed {
+                                name: source.to_owned(),
+                            },
+                            candidates,
+                        );
                     }
                 }
                 if matches!(
@@ -204,14 +212,29 @@ impl Checker {
                     ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
                     _ => None,
                 };
-                let bound_origin = reference_kind
-                    .map(|kind| {
-                        let provenance = self
-                            .reference_origin(value)?
-                            .unwrap_or_else(ReferenceProvenance::unknown);
-                        self.bind_reference(provenance, kind, *span)
-                    })
-                    .transpose()?;
+                let bound_origin = if let Some(kind) = reference_kind {
+                    let provenance = self
+                        .reference_origin(value)?
+                        .unwrap_or_else(ReferenceProvenance::unknown);
+                    if bindings.is_empty() {
+                        // A wildcard binding can never be used, so it must not
+                        // keep a loan registered for the rest of the scope.
+                        self.validate_reference_binding(&provenance, kind, *span)?;
+                        None
+                    } else {
+                        Some(self.bind_reference(provenance, kind, *span)?)
+                    }
+                } else {
+                    None
+                };
+                for (name, _) in &bindings {
+                    self.nll_record_local_def(current_scope_index, name);
+                }
+                if let Some(origin) = &bound_origin {
+                    for (name, _) in &bindings {
+                        self.nll_record_reference_binding(current_scope_index, name, origin);
+                    }
+                }
                 let immutable_scope = self
                     .immutable_scopes
                     .last_mut()
@@ -233,6 +256,7 @@ impl Checker {
             }
             Stmt::Assign { name, value, span } => {
                 let captured = self.is_captured_binding(name);
+                self.nll_record_local_use(name);
                 if !captured {
                     self.reject_borrowed(name, *span)?;
                 }
@@ -310,6 +334,7 @@ impl Checker {
                     return Err(at(*span, format!("undefined variable `{root}`")));
                 };
                 self.record_capture_use(root, *span)?;
+                self.nll_record_local_use(root);
                 let target_type = if through_pointer {
                     match self.reference_place_access(target, *span)? {
                         Some(ReferencePlaceAccess::Raw { target_type }) => target_type,
@@ -361,6 +386,7 @@ impl Checker {
                         span_of_expr(value),
                         "vector element assignment",
                     )?;
+                    self.nll_record_target_uses(target);
                     return Ok(false);
                 }
                 let is_global = self.lookup_local(root).is_none();
@@ -383,6 +409,7 @@ impl Checker {
                     _ => format!("assignment to `{root}`"),
                 };
                 self.expect_type(value_type, target_type, span_of_expr(value), &context)?;
+                self.nll_record_target_uses(target);
                 Ok(false)
             }
             Stmt::If {
@@ -398,17 +425,31 @@ impl Checker {
                     span_of_expr(condition),
                     "if condition",
                 )?;
+                let fork = self.nll.current();
+                let then_entry = self.nll.new_node();
+                let else_entry = self.nll.new_node();
+                let join = self.nll.new_node();
+                if let Some(fork) = fork {
+                    self.nll.link(fork, then_entry);
+                    self.nll.link(fork, else_entry);
+                }
+                self.nll.set_current(Some(then_entry));
                 let then_returns = self.check_block(then_block, return_type, false)?;
+                self.nll.link_current(join);
+                self.nll.set_current(Some(else_entry));
                 let else_returns = if let Some(block) = else_block {
                     self.check_block(block, return_type, false)?
                 } else {
                     false
                 };
+                self.nll.link_current(join);
+                self.nll.set_current(Some(join));
                 Ok(then_returns && else_returns)
             }
             Stmt::While {
                 condition, body, ..
             } => {
+                let header = self.nll.current().expect("statement point exists");
                 let condition_type = self.check_expr(condition, false)?;
                 self.expect_type(
                     condition_type,
@@ -416,12 +457,24 @@ impl Checker {
                     span_of_expr(condition),
                     "while condition",
                 )?;
+                let condition_exit = self.nll.current();
+                let body_entry = self.nll.new_node();
+                let exit = self.nll.new_node();
+                if let Some(condition_exit) = condition_exit {
+                    self.nll.link(condition_exit, body_entry);
+                    self.nll.link(condition_exit, exit);
+                }
+                self.nll.push_loop(header, exit);
+                self.nll.set_current(Some(body_entry));
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
                 });
                 let body_result = self.check_block(body, return_type, false);
                 self.loop_contexts.pop();
+                self.nll.link_current(header);
+                self.nll.pop_loop();
+                self.nll.set_current(Some(exit));
                 body_result?;
                 Ok(false)
             }
@@ -442,12 +495,21 @@ impl Checker {
                 let end_type = self.check_expr(end, false)?;
                 self.expect_type(end_type, ValueType::I64, span_of_expr(end), "for range end")?;
 
+                let header = self.nll.fork();
                 self.scopes
                     .push(HashMap::from([(name.clone(), ValueType::I64)]));
                 self.immutable_scopes
                     .push(std::collections::HashSet::from([name.clone()]));
                 self.loop_scopes
                     .push(std::collections::HashSet::from([name.clone()]));
+                let loop_scope = self.scopes.len() - 1;
+                self.nll.record_def(loop_scope, name);
+                let body_entry = self.nll.new_node();
+                let exit = self.nll.new_node();
+                self.nll.link(header, body_entry);
+                self.nll.link(header, exit);
+                self.nll.push_loop(header, exit);
+                self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
@@ -455,6 +517,9 @@ impl Checker {
                 });
                 let body_result = self.check_block(body, return_type, false);
                 self.loop_contexts.pop();
+                self.nll.link_current(header);
+                self.nll.pop_loop();
+                self.nll.set_current(Some(exit));
                 body_result?;
                 self.scopes.pop();
                 self.immutable_scopes.pop();
@@ -474,12 +539,21 @@ impl Checker {
                     ValueType::Vector(index) => self.vector_shapes[index].element,
                     _ => return Err(at(*span, "array iteration requires an array or vector")),
                 };
+                let header = self.nll.fork();
                 self.scopes
                     .push(HashMap::from([(name.clone(), ValueType::from(element))]));
                 self.immutable_scopes
                     .push(std::collections::HashSet::from([name.clone()]));
                 self.loop_scopes
                     .push(std::collections::HashSet::from([name.clone()]));
+                let loop_scope = self.scopes.len() - 1;
+                self.nll.record_def(loop_scope, name);
+                let body_entry = self.nll.new_node();
+                let exit = self.nll.new_node();
+                self.nll.link(header, body_entry);
+                self.nll.link(header, exit);
+                self.nll.push_loop(header, exit);
+                self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
@@ -487,6 +561,9 @@ impl Checker {
                 });
                 let body_result = self.check_block(body, return_type, false);
                 self.loop_contexts.pop();
+                self.nll.link_current(header);
+                self.nll.pop_loop();
+                self.nll.set_current(Some(exit));
                 body_result?;
                 self.scopes.pop();
                 self.immutable_scopes.pop();
@@ -515,12 +592,18 @@ impl Checker {
                         ..
                     } = value
                         && let Expr::Variable(source, source_span) = borrowed.as_ref()
-                        && self.is_place_mutably_borrowed(borrowed, *source_span)?
                     {
-                        return Err(at(
-                            *source_span,
-                            format!("`{source}` is already mutably borrowed"),
-                        ));
+                        let borrow_place = self.borrow_place(borrowed, *source_span)?;
+                        let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                        if !candidates.is_empty() {
+                            self.nll.record_conflict(
+                                *source_span,
+                                ConflictKind::AlreadyMutablyBorrowed {
+                                    name: source.clone(),
+                                },
+                                candidates,
+                            );
+                        }
                     }
                     let value_type = self.check_expr(value, false)?;
                     if matches!(
@@ -547,12 +630,20 @@ impl Checker {
                         self.loop_contexts.last_mut().unwrap().result_type = Some(value_type);
                     }
                 }
+                if let Some(exit) = self.nll.loop_exit() {
+                    self.nll.link_current(exit);
+                }
+                self.nll.set_current(None);
                 Ok(false)
             }
             Stmt::Continue { span } => {
                 if self.loop_contexts.is_empty() {
                     return Err(at(*span, "`continue` is only valid inside a loop"));
                 }
+                if let Some(header) = self.nll.loop_header() {
+                    self.nll.link_current(header);
+                }
+                self.nll.set_current(None);
                 Ok(false)
             }
             Stmt::Return { value, span } => {
@@ -572,11 +663,136 @@ impl Checker {
                         "`return;` is only valid in a function returning `unit`",
                     ));
                 }
+                self.nll.set_current(None);
                 Ok(true)
             }
             Stmt::Expr(expr) => {
                 self.check_expr(expr, false)?;
                 Ok(false)
+            }
+        }
+    }
+
+    /// Record every local read an assignment target performs at the current
+    /// program point. The target is evaluated before the value, but its uses
+    /// must stay live through the right-hand side because the result is stored
+    /// into it; index expressions can read references too.
+    fn nll_record_target_uses(&mut self, target: &Expr) {
+        self.nll_record_expr_uses(target);
+    }
+
+    fn nll_record_expr_uses(&mut self, expr: &Expr) {
+        let mut pending = vec![expr];
+        while let Some(expr) = pending.pop() {
+            match expr {
+                Expr::Variable(name, _) => self.nll_record_local_use(name),
+                Expr::Tuple(elements, _) | Expr::Array(elements, _) => pending.extend(elements),
+                Expr::Index { array, index, .. } => {
+                    pending.push(array);
+                    pending.push(index);
+                }
+                Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
+                    pending.push(value)
+                }
+                Expr::Binary { left, right, .. } => {
+                    pending.push(left);
+                    pending.push(right);
+                }
+                Expr::Call { name, args, .. } => {
+                    self.nll_record_local_use(name);
+                    pending.extend(args);
+                }
+                Expr::TraitCall { args, .. } => pending.extend(args),
+                Expr::CallValue { callee, args, .. } => {
+                    pending.push(callee);
+                    pending.extend(args);
+                }
+                Expr::Struct { fields, .. } => {
+                    pending.extend(fields.iter().map(|(_, value, _)| value));
+                }
+                Expr::Variant { payload, .. } => {
+                    if let Some(payload) = payload {
+                        pending.extend(payload);
+                    }
+                }
+                Expr::If {
+                    condition,
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    pending.push(condition);
+                    self.nll_record_block_uses(then_block);
+                    self.nll_record_block_uses(else_block);
+                }
+                Expr::Match { value, arms, .. } => {
+                    pending.push(value);
+                    for arm in arms {
+                        self.nll_record_block_uses(&arm.body);
+                    }
+                }
+                Expr::Loop { body, .. } => self.nll_record_block_uses(body),
+                Expr::Integer(_, _)
+                | Expr::Float32(_, _)
+                | Expr::Float(_, _)
+                | Expr::Bool(_, _)
+                | Expr::String(_, _)
+                | Expr::Null { .. }
+                | Expr::Unit(_)
+                | Expr::Lambda { .. } => {}
+            }
+        }
+    }
+
+    fn nll_record_block_uses(&mut self, block: &Block) {
+        for statement in &block.statements {
+            self.nll_record_statement_uses(statement);
+        }
+        if let Some(tail) = &block.tail {
+            self.nll_record_expr_uses(tail);
+        }
+    }
+
+    fn nll_record_statement_uses(&mut self, statement: &Stmt) {
+        match statement {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                self.nll_record_expr_uses(value);
+            }
+            Stmt::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                self.nll_record_expr_uses(condition);
+                self.nll_record_block_uses(then_block);
+                if let Some(else_block) = else_block {
+                    self.nll_record_block_uses(else_block);
+                }
+            }
+            Stmt::While { condition, body } => {
+                self.nll_record_expr_uses(condition);
+                self.nll_record_block_uses(body);
+            }
+            Stmt::For {
+                start, end, body, ..
+            } => {
+                self.nll_record_expr_uses(start);
+                self.nll_record_expr_uses(end);
+                self.nll_record_block_uses(body);
+            }
+            Stmt::ForArray { array, body, .. } => {
+                self.nll_record_expr_uses(array);
+                self.nll_record_block_uses(body);
+            }
+            Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    self.nll_record_expr_uses(value);
+                }
+            }
+            Stmt::Continue { .. } => {}
+            Stmt::AssignPlace { target, value, .. } => {
+                self.nll_record_target_uses(target);
+                self.nll_record_expr_uses(value);
             }
         }
     }

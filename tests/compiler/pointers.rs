@@ -259,17 +259,17 @@ fn raw_subplace_mutability_and_place_rules_are_checked() {
             "raw pointers cannot target safe references",
         ),
         (
-            "fn main() -> i64 { let value = 1; const r: &i64 = &value; const q: *mut i64 = &raw mut value; 0 }",
+            "fn main() -> i64 { let value = 1; const r: &i64 = &value; const q: *mut i64 = &raw mut value; *r }",
             "raw-subplace-shared-borrow",
             "cannot take a mutable raw pointer to `value` while it is borrowed",
         ),
         (
-            "fn main() -> i64 { let value = 1; if true { const r: &mut i64 = &mut value; const q: *const i64 = &raw const value; } else {} 0 }",
+            "fn main() -> i64 { let value = 1; if true { const r: &mut i64 = &mut value; const q: *const i64 = &raw const value; *r; } else {} 0 }",
             "raw-pointer-mutable-borrow",
             "cannot access `value` while it is mutably borrowed",
         ),
         (
-            "struct P { x: i64 } fn main() -> i64 { let p = P { x: 1 }; const r: &i64 = &p.x; const q: *mut i64 = &raw mut p.x; 0 }",
+            "struct P { x: i64 } fn main() -> i64 { let p = P { x: 1 }; const r: &i64 = &p.x; const q: *mut i64 = &raw mut p.x; *r }",
             "raw-pointer-overlapping-subplace",
             "cannot take a mutable raw pointer to `p` while it is borrowed",
         ),
@@ -338,7 +338,7 @@ fn raw_pointer_mutability_and_unsupported_escapes_are_checked() {
             "cannot take a mutable raw pointer to an immutable binding",
         ),
         (
-            "fn main() -> i64 { let value = 1; const reference: &i64 = &value; const pointer: *mut i64 = &raw mut value; 0 }",
+            "fn main() -> i64 { let value = 1; const reference: &i64 = &value; const pointer: *mut i64 = &raw mut value; *reference }",
             "raw-pointer-shared-borrow",
             "cannot take a mutable raw pointer to `value` while it is borrowed",
         ),
@@ -402,17 +402,17 @@ fn mutable_references_write_through_and_reserve_the_source_to_scope_end() {
     assert_eq!(sibling_scope.status.code(), Some(0));
 
     assert_compile_error(
-        "fn main() -> i64 { let value = 1; if true { const reference: &mut i64 = &mut value; value = 2; } else {} 0 }",
+        "fn main() -> i64 { let value = 1; if true { const reference: &mut i64 = &mut value; value = 2; *reference; } else {} 0 }",
         "mutable-reference-blocks-write",
         "cannot access `value` while it is mutably borrowed",
     );
     assert_compile_error(
-        "fn main() -> i64 { let value = 1; if true { const reference: &mut i64 = &mut value; let copy = value; } else {} 0 }",
+        "fn main() -> i64 { let value = 1; if true { const reference: &mut i64 = &mut value; let copy = value; *reference; } else {} 0 }",
         "mutable-reference-blocks-read",
         "cannot access `value` while it is mutably borrowed",
     );
     assert_compile_error(
-        "fn main() -> i64 { let value = 1; if true { const first: &mut i64 = &mut value; const second: &mut i64 = &mut value; } else {} 0 }",
+        "fn main() -> i64 { let value = 1; if true { const first: &mut i64 = &mut value; const second: &mut i64 = &mut value; *first; } else {} 0 }",
         "mutable-reference-double-borrow",
         "`value` is already mutably borrowed",
     );

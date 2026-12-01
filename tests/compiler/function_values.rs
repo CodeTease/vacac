@@ -348,7 +348,7 @@ fn immutable_captures_still_reject_assignment() {
 #[test]
 fn captures_require_a_whole_binding_snapshot_free_of_mutable_loans() {
     assert_compile_error(
-        "struct Pair { left: i64, right: i64 } fn main() -> i64 { let pair = Pair { left: 1, right: 2 }; const reference: &mut i64 = &mut pair.left; let closure = fn() -> i64 { pair.right }; closure() }",
+        "struct Pair { left: i64, right: i64 } fn main() -> i64 { let pair = Pair { left: 1, right: 2 }; const reference: &mut i64 = &mut pair.left; let closure = fn() -> i64 { pair.right }; closure() + *reference }",
         "function-values-mutably-borrowed-capture",
         "cannot capture `pair` while it is mutably borrowed",
     );

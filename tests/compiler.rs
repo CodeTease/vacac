@@ -32,6 +32,8 @@ mod matching_loops;
 mod modules;
 #[path = "compiler/nested_matching.rs"]
 mod nested_matching;
+#[path = "compiler/nll.rs"]
+mod nll;
 #[path = "compiler/optimization.rs"]
 mod optimization;
 #[path = "compiler/pointers.rs"]

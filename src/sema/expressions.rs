@@ -1,4 +1,5 @@
 use super::borrows::ReferencePlaceAccess;
+use super::nll::ConflictKind;
 use super::*;
 
 impl Checker {
@@ -111,6 +112,7 @@ impl Checker {
                 self.reject_mutably_borrowed(name, *span)?;
                 if let Some((_, ty)) = self.lookup_local_with_scope(name) {
                     self.record_capture_use(name, *span)?;
+                    self.nll_record_local_use(name);
                     Ok(ty)
                 } else if let Some(global) = self.find_global_name(name) {
                     let declaration = self.global_declarations[&global].clone();
@@ -353,11 +355,14 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
-                    if self.is_place_mutably_borrowed(value, *span)? {
-                        return Err(at(
+                    let borrow_place = self.borrow_place(value, *span)?;
+                    let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                    if !candidates.is_empty() {
+                        self.nll.record_conflict(
                             *span,
-                            "cannot immutably borrow an already mutably borrowed place",
-                        ));
+                            ConflictKind::ImmutableBorrowBlocked,
+                            candidates,
+                        );
                     }
                     if matches!(
                         target_type,
@@ -428,8 +433,16 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
-                    if self.is_place_borrowed(value, *span)? {
-                        return Err(at(*span, format!("`{name}` is already mutably borrowed")));
+                    let borrow_place = self.borrow_place(value, *span)?;
+                    let candidates = self.borrowed_candidates(&borrow_place);
+                    if !candidates.is_empty() {
+                        self.nll.record_conflict(
+                            *span,
+                            ConflictKind::AlreadyMutablyBorrowed {
+                                name: name.to_owned(),
+                            },
+                            candidates,
+                        );
                     }
                     if self
                         .lambda_scope_boundaries
@@ -517,7 +530,24 @@ impl Checker {
                 span,
             } => {
                 let left_type = self.check_expr(left, false)?;
+                let short_circuit_join = if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    // The right operand is evaluated conditionally. Keep a direct
+                    // path from the left operand to the continuation so it stays
+                    // reachable when the right operand cannot complete.
+                    let join = self.nll.new_node();
+                    self.nll.link_current(join);
+                    let rhs = self.nll.new_node();
+                    self.nll.link_current(rhs);
+                    self.nll.set_current(Some(rhs));
+                    Some(join)
+                } else {
+                    None
+                };
                 let right_type = self.check_expr(right, false)?;
+                if let Some(join) = short_circuit_join {
+                    self.nll.link_current(join);
+                    self.nll.set_current(Some(join));
+                }
                 if left_type != right_type {
                     return Err(at(
                         *span,
@@ -731,12 +761,18 @@ impl Checker {
                             ..
                         } = arg
                             && let Expr::Variable(source, source_span) = value.as_ref()
-                            && self.is_place_mutably_borrowed(value, *source_span)?
                         {
-                            return Err(at(
-                                *source_span,
-                                format!("`{source}` is already mutably borrowed"),
-                            ));
+                            let borrow_place = self.borrow_place(value, *source_span)?;
+                            let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                            if !candidates.is_empty() {
+                                self.nll.record_conflict(
+                                    *source_span,
+                                    ConflictKind::AlreadyMutablyBorrowed {
+                                        name: source.clone(),
+                                    },
+                                    candidates,
+                                );
+                            }
                         }
                         let previous_shared_borrow_permission = self.allow_shared_borrow;
                         if matches!(*expected, ValueType::Reference(_)) {
@@ -761,6 +797,7 @@ impl Checker {
                         origins.push(origin);
                     }
                     self.reject_overlapping_reference_arguments(args, &params, &origins)?;
+                    self.record_reference_argument_uses(&origins, &params);
                     Ok(())
                 })();
                 self.pop_loan_scope();
@@ -837,7 +874,10 @@ impl Checker {
                 let previous_return_type = self.current_return_type;
                 let previous_loops = std::mem::take(&mut self.loop_contexts);
                 self.current_return_type = return_type;
+                let saved_point = self.nll.current();
+                let _ = self.nll.new_entry();
                 let checked = self.check_block(body, return_type, true);
+                self.nll.set_current(saved_point);
                 self.current_callable_id = previous_callable_id;
                 self.current_return_type = previous_return_type;
                 self.loop_contexts = previous_loops;
@@ -878,8 +918,21 @@ impl Checker {
                     span_of_expr(condition),
                     "if condition",
                 )?;
+                let fork = self.nll.current();
+                let then_entry = self.nll.new_node();
+                let else_entry = self.nll.new_node();
+                let join = self.nll.new_node();
+                if let Some(fork) = fork {
+                    self.nll.link(fork, then_entry);
+                    self.nll.link(fork, else_entry);
+                }
+                self.nll.set_current(Some(then_entry));
                 let (then_type, then_origin) = self.check_block_result(then_block, *span)?;
+                self.nll.link_current(join);
+                self.nll.set_current(Some(else_entry));
                 let (else_type, else_origin) = self.check_block_result(else_block, *span)?;
+                self.nll.link_current(join);
+                self.nll.set_current(Some(join));
                 if then_type != else_type {
                     return Err(at(
                         *span,
@@ -1055,12 +1108,23 @@ impl Checker {
             }
             Expr::Match { value, arms, span } => self.check_match_expr(value, arms, *span),
             Expr::Loop { body, span } => {
+                let fork = self.nll.current();
+                let entry = self.nll.new_node();
+                let join = self.nll.new_node();
+                if let Some(fork) = fork {
+                    self.nll.link(fork, entry);
+                }
+                self.nll.push_loop(entry, join);
+                self.nll.set_current(Some(entry));
                 self.loop_contexts.push(LoopContext {
                     value_loop: true,
                     result_type: None,
                 });
                 let body_result = self.check_block(body, self.current_return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
+                self.nll.link_current(entry);
+                self.nll.pop_loop();
+                self.nll.set_current(Some(join));
                 body_result?;
                 context.result_type.ok_or_else(|| {
                     at(
@@ -1112,11 +1176,43 @@ impl Checker {
                 origins.push(origin);
             }
             self.reject_overlapping_reference_arguments(args, &shape.params, &origins)?;
+            self.record_reference_argument_uses(&origins, &shape.params);
             Ok(())
         })();
         self.pop_loan_scope();
         checked_arguments?;
         Ok(shape.return_type)
+    }
+
+    /// Record an invocation-time use for every reference argument after all
+    /// arguments have been evaluated. This covers existing reference bindings,
+    /// which do not need a temporary reservation while later arguments run but
+    /// must still stay loaned until the call actually happens.
+    fn record_reference_argument_uses(
+        &mut self,
+        origins: &[Option<ReferenceProvenance>],
+        params: &[ValueType],
+    ) {
+        let mut loans = Vec::new();
+        for (origin, expected) in origins.iter().zip(params) {
+            if !matches!(
+                expected,
+                ValueType::Reference(_) | ValueType::MutableReference(_)
+            ) {
+                continue;
+            }
+            let Some(origin) = origin else {
+                continue;
+            };
+            for source in &origin.sources {
+                for &loan in source.loans() {
+                    if !loans.contains(&loan) {
+                        loans.push(loan);
+                    }
+                }
+            }
+        }
+        self.nll.record_loan_carrier_uses(&loans);
     }
 
     fn reserve_reference_argument_for_type(

@@ -192,7 +192,7 @@ fn generic_mutable_references_infer_types_without_weakening_borrow_rules() {
     );
 
     assert_compile_error(
-        "fn set<'a, T>(value: &'a mut T, replacement: T) -> unit { *value = replacement; } fn main() -> i64 { let value = 1; if true { const reference: &mut i64 = &mut value; set(reference, 2); value; } else { 0 } 0 }",
+        "fn set<'a, T>(value: &'a mut T, replacement: T) -> unit { *value = replacement; } fn main() -> i64 { let value = 1; if true { const reference: &mut i64 = &mut value; set(reference, 2); value; *reference } else { 0 } 0 }",
         "references-generic-mutable-loan-blocks-access",
         "cannot access `value` while it is mutably borrowed",
     );
@@ -370,7 +370,7 @@ fn shared_references_can_be_reborrowed_through_direct_dereferences() {
     assert_eq!(result.status.code(), Some(0));
 
     assert_compile_error(
-        "fn main() -> i64 { let answer = 42; const mutable: &mut i64 = &mut answer; const shared: &i64 = &*mutable; *mutable = 1; 0 }",
+        "fn main() -> i64 { let answer = 42; const mutable: &mut i64 = &mut answer; const shared: &i64 = &*mutable; *mutable = 1; *shared }",
         "references-shared-reborrow-blocks-parent-write",
         "cannot modify `answer` while it is borrowed",
     );
@@ -382,7 +382,7 @@ fn shared_references_can_be_reborrowed_through_direct_dereferences() {
 }
 
 #[test]
-fn mutable_reborrows_nest_and_keep_parent_loans_lexical() {
+fn mutable_reborrows_nest_and_release_parent_loans_at_last_use() {
     let result = compile_and_run(
         r#"
         fn main() -> i64 {
@@ -398,7 +398,7 @@ fn mutable_reborrows_nest_and_keep_parent_loans_lexical() {
             value - 42
         }
         "#,
-        "references-mutable-reborrow-lexical-release",
+        "references-mutable-reborrow-scope-release",
     );
     assert_eq!(result.status.code(), Some(0));
 
@@ -472,7 +472,7 @@ fn mutable_reborrows_nest_and_keep_parent_loans_lexical() {
             "cannot access `value` while it is mutably borrowed",
         ),
         (
-            "fn main() -> i64 { let value = 0; const parent: &mut i64 = &mut value; const first: &mut i64 = &mut *parent; const second: &mut i64 = &mut *parent; 0 }",
+            "fn main() -> i64 { let value = 0; const parent: &mut i64 = &mut value; const first: &mut i64 = &mut *parent; const second: &mut i64 = &mut *parent; *first }",
             "references-mutable-reborrow-sibling",
             "`value` is already mutably borrowed",
         ),
@@ -778,7 +778,7 @@ fn borrow_overlap_distinguishes_parameter_roots_and_known_places() {
             const parent: &mut i64 = &mut value;
             const shared: &i64 = &*parent;
             set(parent);
-            0
+            *shared
         }
         "#,
         "references-by-value-mutable-argument-blocks-shared",
@@ -915,12 +915,12 @@ fn shared_references_borrow_mutable_local_bindings() {
     assert_eq!(result.status.code(), Some(0));
 
     assert_compile_error(
-        "fn main() -> i64 { let answer = 1; const reference: &i64 = &answer; answer = 2; 0 }",
+        "fn main() -> i64 { let answer = 1; const reference: &i64 = &answer; answer = 2; *reference }",
         "shared-reference-blocks-write",
         "cannot modify `answer` while it is borrowed",
     );
     assert_compile_error(
-        "fn main() -> i64 { let answer = 1; const reference: &i64 = &answer; const mutable: &mut i64 = &mut answer; 0 }",
+        "fn main() -> i64 { let answer = 1; const reference: &i64 = &answer; const mutable: &mut i64 = &mut answer; *reference }",
         "shared-reference-blocks-mutable-borrow",
         "`answer` is already mutably borrowed",
     );
@@ -1029,22 +1029,22 @@ fn references_borrow_struct_fields_and_track_projection_overlap() {
 
     for (source, name, diagnostic) in [
         (
-            "struct Point { x: i64, y: i64 } fn main() -> i64 { let point = Point { x: 1, y: 2 }; const field: &i64 = &point.x; point.x = 3; 0 }",
+            "struct Point { x: i64, y: i64 } fn main() -> i64 { let point = Point { x: 1, y: 2 }; const field: &i64 = &point.x; point.x = 3; *field }",
             "shared-reference-struct-field-blocks-write",
             "cannot modify `point` while it is borrowed",
         ),
         (
-            "struct Point { x: i64, y: i64 } fn main() -> i64 { let point = Point { x: 1, y: 2 }; const field: &i64 = &point.x; point = Point { x: 3, y: 4 }; 0 }",
+            "struct Point { x: i64, y: i64 } fn main() -> i64 { let point = Point { x: 1, y: 2 }; const field: &i64 = &point.x; point = Point { x: 3, y: 4 }; *field }",
             "shared-reference-struct-field-blocks-whole-write",
             "cannot modify `point` while it is borrowed",
         ),
         (
-            "struct Point { x: i64, y: i64 } fn main() -> i64 { let point = Point { x: 1, y: 2 }; const field: &mut i64 = &mut point.x; const other: &mut i64 = &mut point.x; 0 }",
+            "struct Point { x: i64, y: i64 } fn main() -> i64 { let point = Point { x: 1, y: 2 }; const field: &mut i64 = &mut point.x; const other: &mut i64 = &mut point.x; *field }",
             "mutable-reference-same-struct-field-overlap",
             "`point` is already mutably borrowed",
         ),
         (
-            "struct Point { x: i64, y: i64 } fn main() -> i64 { let point = Point { x: 1, y: 2 }; const field: &mut i64 = &mut point.x; point.x; 0 }",
+            "struct Point { x: i64, y: i64 } fn main() -> i64 { let point = Point { x: 1, y: 2 }; const field: &mut i64 = &mut point.x; point.x; *field }",
             "mutable-reference-struct-field-blocks-read",
             "cannot access `point` while it is mutably borrowed",
         ),
@@ -1089,17 +1089,17 @@ fn references_borrow_fixed_array_elements_and_track_index_overlap() {
 
     for (source, name, diagnostic) in [
         (
-            "fn main() -> i64 { let values = [1, 2]; const first: &i64 = &values[0]; values[0] = 3; 0 }",
+            "fn main() -> i64 { let values = [1, 2]; const first: &i64 = &values[0]; values[0] = 3; *first }",
             "shared-reference-array-element-blocks-write",
             "cannot modify `values` while it is borrowed",
         ),
         (
-            "fn main() -> i64 { let values = [1, 2]; const first: &i64 = &values[0]; values = [3, 4]; 0 }",
+            "fn main() -> i64 { let values = [1, 2]; const first: &i64 = &values[0]; values = [3, 4]; *first }",
             "shared-reference-array-element-blocks-whole-write",
             "cannot modify `values` while it is borrowed",
         ),
         (
-            "fn main() -> i64 { let values = [1, 2]; let index = 0; const first: &mut i64 = &mut values[index]; const other: &mut i64 = &mut values[1]; 0 }",
+            "fn main() -> i64 { let values = [1, 2]; let index = 0; const first: &mut i64 = &mut values[index]; const other: &mut i64 = &mut values[1]; *first }",
             "mutable-reference-unknown-array-index-overlap",
             "`values` is already mutably borrowed",
         ),
@@ -1112,7 +1112,7 @@ fn references_borrow_fixed_array_elements_and_track_index_overlap() {
 fn references_reject_unsafe_or_unsupported_uses() {
     for (source, name, diagnostic) in [
         (
-            "fn main() -> i64 { let value = 1; const reference: &i64 = &value; value = 2; 0 }",
+            "fn main() -> i64 { let value = 1; const reference: &i64 = &value; value = 2; *reference }",
             "references-shared-loan-write",
             "cannot modify `value` while it is borrowed",
         ),
