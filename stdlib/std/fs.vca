@@ -35,3 +35,86 @@ pub fn write_string(path: str, contents: str) -> Result<unit, IoError> {
         }
     }
 }
+
+pub fn exists(path: str) -> bool {
+    __std_fs_exists(path) != 0
+}
+
+/// Removes a file or symbolic link. Use `remove_dir` for directories.
+pub fn remove_file(path: str) -> Result<unit, IoError> {
+    if __std_fs_remove(path) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Path)
+    }
+}
+
+pub fn rename(from: str, to: str) -> Result<unit, IoError> {
+    if __std_fs_rename(from, to) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Path)
+    }
+}
+
+/// Appends, creating the file if needed. A write or close failure can leave
+/// partial output, and the error does not report how many bytes were written.
+pub fn append_string(path: str, contents: str) -> Result<unit, IoError> {
+    let status = __std_fs_append(path, contents);
+    if status == 0 {
+        Ok(())
+    } else {
+        if status == 1 {
+            Err(IoError::Open)
+        } else {
+            Err(IoError::Write)
+        }
+    }
+}
+
+pub fn create_dir(path: str) -> Result<unit, IoError> {
+    if __std_fs_mkdir(path) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Path)
+    }
+}
+
+pub fn remove_dir(path: str) -> Result<unit, IoError> {
+    if __std_fs_rmdir(path) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Path)
+    }
+}
+
+/// Returns the direct children of `path`, excluding `.` and `..`. The order is
+/// whatever the operating system reports. Entries that are not valid UTF-8
+/// report `InvalidText`.
+pub fn read_dir(path: str) -> Result<Vec<str>, IoError> {
+    let handle = __std_fs_dir_open(path);
+    if handle == 0 {
+        return Err(IoError::Open);
+    }
+    let result: Vec<str> = vec_new();
+    while true {
+        let name: str = "";
+        let status = __std_fs_dir_next(handle, &raw mut name);
+        if status == 1 {
+            break;
+        }
+        if status != 0 {
+            __std_fs_dir_close(handle);
+            return Err(IoError::Read);
+        }
+        if !is_valid_utf8(name) {
+            __std_fs_dir_close(handle);
+            return Err(IoError::InvalidText);
+        }
+        vec_push(result, name);
+    }
+    if __std_fs_dir_close(handle) != 0 {
+        return Err(IoError::Read);
+    }
+    Ok(result)
+}

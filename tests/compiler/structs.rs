@@ -9,12 +9,12 @@ fn structs_support_construction_field_reads_and_value_passing() {
             active: bool,
             name: str,
         }
-        fn rename(user: User) -> User {
+        fn rename_user(user: User) -> User {
             User { id: user.id, active: user.active, name: "Vaca" }
         }
         fn main() -> i64 {
             let user = User { name: "Ada", active: true, id: 42 };
-            let renamed = rename(user);
+            let renamed = rename_user(user);
             print_i64(renamed.id);
             println(renamed.name);
             if renamed.active { 0 } else { 1 }

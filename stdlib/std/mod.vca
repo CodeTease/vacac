@@ -1,3 +1,5 @@
+mod option;
+mod result;
 mod str;
 mod vec;
 mod math;
@@ -8,4 +10,7 @@ mod process;
 mod cmp;
 mod hash;
 mod collections;
+mod time;
+mod random;
+mod debug;
 mod gc;

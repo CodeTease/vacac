@@ -44,6 +44,19 @@ fn first(value: str) -> Option<str> {
 `Result<T, E>?` keeps its existing same-error-type propagation rule. `Option?`
 and `Result?` do not implicitly convert to each other.
 
+## `std::option` and `std::result`
+
+| Function | Behavior |
+|---|---|
+| `option_is_some(value) -> bool` | Whether the value is `Some`. |
+| `option_unwrap_or(value, fallback) -> T` | Returns the payload or the fallback. |
+| `option_map(value, map) -> Option<U>` | Applies a function to a `Some` payload. |
+| `option_ok_or(value, error) -> Result<T, E>` | Converts `Some` to `Ok`, and `None` to `Err(error)`. |
+| `result_is_ok(value) -> bool` | Whether the value is `Ok`. |
+| `result_unwrap_or(value, fallback) -> T` | Returns the success payload or the fallback. |
+
+All helpers are ordinary Vaca functions and dispatch statically.
+
 ## `std::str`
 
 | Function | Behavior |
@@ -56,8 +69,25 @@ and `Result?` do not implicitly convert to each other.
 | `find(value, needle, start) -> Option<i64>` | First byte offset at or after `start`. |
 | `contains(value, needle) -> bool` | Substring test. |
 | `starts_with`, `ends_with` | Prefix and suffix tests. |
+| `trim`, `trim_start`, `trim_end` | Removes ASCII whitespace from the selected ends. |
+| `strip_prefix`, `strip_suffix` | Return the remaining string, or `None`. |
+| `split(value, separator) -> Vec<str>` | Splits on a separator. An empty separator yields Unicode scalar pieces. |
+| `split_whitespace(value) -> Vec<str>` | Splits on runs of ASCII whitespace. |
+| `join(parts, separator) -> str` | Concatenates with separators between parts. |
+| `replace(value, from, to) -> str` | Replaces non-overlapping occurrences. An empty `from` leaves the value unchanged. |
+| `rfind(value, needle) -> Option<i64>` | Last occurrence; an empty needle returns `None`. |
+| `find_all(value, needle) -> Vec<i64>` | Non-overlapping occurrence offsets; an empty needle returns an empty vector. |
+| `repeat(value, count) -> Option<str>` | Repetition; `None` for a negative count. |
+| `to_ascii_upper`, `to_ascii_lower` | ASCII-only case conversion; other bytes are unchanged. |
+| `reverse(value) -> str` | Reverses Unicode scalar values, preserving UTF-8 boundaries. |
+| `char_count(value) -> i64` | Counts Unicode scalar values. |
 | `parse_i64(value) -> Option<i64>` | Strict full-string signed decimal parse, including `i64::MIN`. |
+| `parse_bool(value) -> Option<bool>` | Accepts exactly `"true"` or `"false"`. |
+| `is_empty(value) -> bool` | Whether the byte length is zero. |
 | `to_string(value: i64) -> str` | Locale-independent decimal formatting. |
+| `to_string_radix(value, radix) -> Option<str>` | Radix 2–36 with lowercase digits; `None` for an invalid radix. Supports `i64::MIN`. |
+| `to_string_f64`, `to_string_f32` | Floating-point formatting using the same precision as `print_f64` and `print_f32`. |
+| `to_string_bool(value) -> str` | `"true"` or `"false"`. |
 | `is_valid_utf8(value) -> bool` | UTF-8 validation. |
 
 String APIs use byte offsets, not character counts. Slicing copies the selected
@@ -77,12 +107,23 @@ the same contents. The library adds:
 | `vec_clear(values) -> unit` | Retains capacity and sets the length to zero. |
 | `vec_insert(values, index, value) -> bool` | Inserts at `0..=len`. |
 | `vec_remove(values, index) -> Option<T>` | Removes and shifts the suffix. |
+| `vec_contains`, `vec_index_of` | Search using `std::cmp::Eq`. |
+| `vec_reverse(values) -> unit` | Reverses in place. |
+| `vec_extend(values, other) -> unit` | Appends copies of the other vector's elements. |
+| `vec_clone(values) -> Vec<T>` | Creates a new vector with the same element handles. |
+| `vec_first`, `vec_last` | Return `Option<T>` for the selected end. |
+| `vec_is_empty(values) -> bool` | Whether the length is zero. |
+| `vec_fill(values, value) -> unit` | Replaces every existing element; empty vectors are unchanged. |
+| `vec_binary_search<T: Ord>(values, value) -> Option<i64>` | Searches an ascending vector and returns any matching index. |
+| `vec_swap(values, left, right) -> unit` | Swaps two existing elements; invalid indexes trap. |
 | `vec_sort_by(values, compare) -> unit` | In-place unstable heapsort with `fn(T, T) -> i64`. |
 | `vec_sort<T: Ord>(values) -> unit` | In-place sort through `std::cmp::Ord`. |
 
 `vec_sort_by` is not stable; equal elements may reorder. The comparator must be
 consistent and must not mutate the vector being sorted. Structural changes
-through an alias can invalidate raw element pointers.
+through an alias can invalidate raw element pointers. `vec_binary_search`
+assumes the vector was sorted with the same `Ord` ordering and does not report
+an insertion point.
 
 `for value in vector` still starts with the length at loop entry, so appends do
 not extend the iteration. Clear, pop, and remove are observed between
@@ -90,36 +131,168 @@ iterations: shrinking can end the loop early.
 
 ## `std::math`
 
-Integer helpers are `abs`, `min`, and `max`; `abs(i64::MIN)` follows the normal
-signed-overflow trap. Floating-point helpers come in `f64` and `_f32` forms:
+Integer helpers are `abs`, `min`, `max`, `gcd`, `lcm`, `clamp`, `sign`,
+`is_even`, `div_euclid`, `rem_euclid`, and `pow_i64`.
+
+- `abs(i64::MIN)`, `gcd(i64::MIN, 0)`, `lcm` overflow, and `pow_i64` overflow
+  follow the normal signed-overflow trap.
+- `div_euclid` and `rem_euclid` use a non-negative remainder.
+- `pow_i64` requires a non-negative exponent; `0^0` is 1.
+- `clamp` requires `low <= high` and exits 1 for invalid bounds.
+
+The module also exposes `I64_MIN`, `I64_MAX`, `PI`, and `E` as constants.
+
+Numeric conversions are:
+
+| Function | Behavior |
+|---|---|
+| `to_f64(value: i64) -> f64` | Signed integer conversion; values beyond 2^53 may round. |
+| `to_f32(value: i64) -> f32` | Signed integer conversion; values may round. |
+| `to_i64(value: f64) -> i64` | Truncates toward zero; NaN, infinities, and out-of-range values exit 1. |
+| `to_i64_lossy(value: f64) -> i64` | Truncates toward zero; NaN becomes 0 and out-of-range values saturate. |
+
+Floating-point helpers come in `f64` and `_f32` forms:
 
 - `sqrt`, `pow`, `floor`, `ceil`, `round`, `trunc`
+- `exp`, `ln`, `log2`, `log10`
+- `sin`, `cos`, `tan`, `atan2`
+- `hypot`, `copysign`
 - `abs_f64`, `abs_f32`
 - `min_f64`, `min_f32`, `max_f64`, `max_f32`
 
-The scalar functions use LLVM floating-point intrinsics. `min`/`max` variants
-return the right operand when the comparison is false, so NaN behavior follows
-ordinary Vaca comparisons.
+`atan2(y, x)` and `hypot(x, y)` follow the usual argument order. The scalar
+functions use LLVM floating-point intrinsics; `hypot` uses a scaled `sqrt` form
+to avoid intermediate overflow. `min`/`max` variants return the right operand
+when the comparison is false, so NaN behavior follows ordinary Vaca
+comparisons. `std::math::min` and `max` remain `i64`-only; use
+`std::cmp::min_of`/`max_of` for other `Ord` types.
+
+Floats deliberately have no `Eq` or `Ord` implementation because NaN breaks
+their laws. Use `vec_sort_by` with a float-aware comparator when ordering floats.
+
+## `std::cmp`
+
+`std::cmp::Eq`, `std::cmp::Ord`, and `std::hash::Hash` are ordinary Vaca traits.
+Implementations exist for `i64`, `bool`, and `str`; `Ord` also covers `bool`.
+`Eq` and `Hash` cover `Option<T>` and `Vec<T>` when their element types implement
+the corresponding trait, so composite map and set keys work. `min_of` and
+`max_of` are generic over `Ord`.
 
 ## `std::io`, `std::fs`, and `std::process`
 
-`std::io::IoError` has `Open`, `Read`, `Write`, `InvalidText`, and `Closed`
+`std::io::IoError` has `Open`, `Read`, `Write`, `InvalidText`, and `Path`
 variants.
 
 | Function | Behavior |
 |---|---|
 | `io::read_line() -> Result<Option<str>, IoError>` | Reads one line, strips LF and CRLF, returns `Ok(None)` at clean EOF. Blank lines are `Ok(Some(""))`. Embedded NUL and invalid UTF-8 report `InvalidText`. |
+| `io::read_to_string() -> Result<str, IoError>` | Reads all of stdin. Embedded NUL and invalid UTF-8 report `InvalidText`. |
+| `io::write_err(value) -> Result<unit, IoError>` | Writes a string to stderr without adding a newline. |
+| `io::flush() -> Result<unit, IoError>` | Flushes stdout. |
 | `fs::read_to_string(path) -> Result<str, IoError>` | Reads a complete regular file and rejects NUL or invalid UTF-8. |
 | `fs::write_string(path, contents) -> Result<unit, IoError>` | Replaces the destination. A write or close failure can leave partial output. |
+| `fs::append_string(path, contents) -> Result<unit, IoError>` | Appends, creating the file if needed. A write or close failure can leave partial output without reporting how many bytes were written, so a blind retry may duplicate data. |
+| `fs::exists(path) -> bool` | Whether the path is accessible for existence checking. |
+| `fs::remove_file(path) -> Result<unit, IoError>` | Removes a file or symbolic link; use `remove_dir` for directories. |
+| `fs::rename(from, to) -> Result<unit, IoError>` | Renames or moves a path. |
+| `fs::create_dir(path) -> Result<unit, IoError>` | Creates one directory, non-recursively. |
+| `fs::remove_dir(path) -> Result<unit, IoError>` | Removes an empty directory. |
+| `fs::read_dir(path) -> Result<Vec<str>, IoError>` | Returns direct child names, excluding `.` and `..`, in unspecified order. Non-UTF-8 names report `InvalidText`. |
 | `process::exit(code) -> unit` | Exits with the low eight bits of `code`, matching a return from `main`. |
 
 The line reader uses the same C stdin stream as `read_i64()`, so the two can be
-mixed.
+mixed. `read_to_string` consumes stdin through EOF. The file helpers do not
+retain handles after they return; each call opens, uses, and closes the file
+before reporting success or failure. Vaca has no finalizers or destructors, so
+native resources obtained through C FFI must be released by explicit calls. See
+[Resource lifetime and finalizers](usage.md#resource-lifetime-and-finalizers).
 
-The file helpers do not retain handles after they return; each call opens, uses,
-and closes the file before reporting success or failure. Vaca has no finalizers
-or destructors, so native resources obtained through C FFI must be released by
-explicit calls. See [Resource lifetime and finalizers](usage.md#resource-lifetime-and-finalizers).
+## `std::env`
+
+`std::env::args() -> Result<Vec<str>, ArgsError>` returns the complete process
+argument vector, including `argv[0]`. `ArgsError` has an `index` field that
+identifies the first argument that is not valid UTF-8. `var(name)` reads an
+environment variable and returns `None` when it is missing or not valid UTF-8.
+`current_dir()` returns the process working directory.
+
+Runtime arguments can be passed through `--run`:
+
+```sh
+vacac app.vca --run -- alpha "two words"
+```
+
+Arguments after the separator are forwarded unchanged as operating-system
+strings. Without `--run`, program arguments are rejected.
+
+## `std::time` and `std::random`
+
+| Function | Behavior |
+|---|---|
+| `time::monotonic_millis() -> i64` | Monotonic millisecond clock. |
+| `time::sleep_millis(milliseconds) -> unit` | Sleeps for at least the requested duration; non-positive values return immediately. |
+| `random::next_i64() -> i64` | Non-cryptographic pseudo-random value. |
+| `random::range(low, high) -> i64` | Half-open `[low, high)`; exits 1 when the range is empty or overflows. |
+
+The random module is suitable for simulations, sampling, and tests, not for
+cryptographic keys or security-sensitive tokens.
+
+## `std::debug`
+
+| Function | Behavior |
+|---|---|
+| `debug::assert(condition) -> unit` | Exits 1 with a message when the condition is false. |
+| `debug::assert_eq(left, right) -> unit` | Exits 1 when `Eq::eq` reports false. |
+| `debug::panic(message) -> unit` | Writes `panic: <message>` to stderr and exits 1. |
+
+Assertions report to stderr and are ordinary library calls, not compiler or
+runtime guarantees.
+
+## Traits and `std::collections`
+
+`std::cmp::Eq`, `std::cmp::Ord`, and `std::hash::Hash` are ordinary Vaca traits
+with implementations for primitive types. `Eq::eq` and `Ord::compare` return a
+boolean or a negative/zero/positive ordering; `Hash::hash` returns `i64`.
+Hash equality is required for equal keys: values that compare equal must hash
+the same, and both operations must remain stable while a key is stored.
+
+`std::collections::HashMap<K: Eq + Hash, V>` is an open-addressed map backed by
+a shared vector handle. Its fields are private to the standard library. Lookups,
+replacement, and removal return `Option<V>` where applicable:
+
+```vaca
+use std::collections::{HashMap, hash_map_get, hash_map_insert, hash_map_new};
+
+fn main() -> i64 {
+    let map: HashMap<str, i64> = hash_map_new();
+    hash_map_insert(map, "answer", 41);
+    hash_map_insert(map, "answer", 42);
+    match hash_map_get(map, "answer") {
+        Some(value) => { value - 42 },
+        None => { 1 },
+    }
+}
+```
+
+Available functions are `hash_map_new`, `hash_map_len`, `hash_map_get`,
+`hash_map_contains_key`, `hash_map_insert`, `hash_map_remove`, `hash_map_keys`,
+`hash_map_values`, `hash_map_entries`, `hash_map_clear`, and
+`hash_map_is_empty`. Capacity starts at eight slots and grows by doubling before
+the occupied load factor reaches three quarters. Removal uses a tombstone so
+later keys in the same probe chain remain reachable. Clear retains capacity.
+Traversal order is unspecified.
+
+`HashSet<K: Eq + Hash>` is backed by a `HashMap<K, bool>` rather than using
+`unit` as a value. Functions are `hash_set_new`, `hash_set_insert`,
+`hash_set_contains`, `hash_set_remove`, `hash_set_len`, `hash_set_is_empty`,
+`hash_set_clear`, and `hash_set_values`. Insert and remove return whether the
+set changed.
+
+`Deque<T>` supports both stack and queue use. It is backed by a vector plus a
+shared head-index holder. Functions are `deque_new`, `deque_len`,
+`deque_is_empty`, `deque_push_back`, `deque_push_front`, `deque_pop_back`,
+`deque_pop_front`, `deque_get`, and `deque_clear`. Use back push/pop for a
+stack and back push/front pop for a queue. Removed front storage is compacted
+periodically.
 
 ## `std::gc`
 
@@ -157,61 +330,18 @@ fn main() -> i64 {
 }
 ```
 
-## `std::env`
-
-`std::env::args() -> Result<Vec<str>, ArgsError>` returns the complete process
-argument vector, including `argv[0]`. `ArgsError::NotUnicode(index)` identifies
-the first argument that is not valid UTF-8. The program entry point remains
-`fn main() -> i64`.
-
-Runtime arguments can be passed through `--run`:
-
-```sh
-vacac app.vca --run -- alpha "two words"
-```
-
-Arguments after the separator are forwarded unchanged as operating-system
-strings. Without `--run`, program arguments are rejected.
-
-## Traits and `std::collections`
-
-`std::cmp::Eq`, `std::cmp::Ord`, and `std::hash::Hash` are ordinary Vaca traits
-with implementations for primitive types. `Eq::eq` and `Ord::compare` return a
-boolean or a negative/zero/positive ordering; `Hash::hash` returns `i64`.
-Hash equality is required for equal keys: values that compare equal must hash
-the same, and both operations must remain stable while a key is stored.
-
-`std::collections::HashMap<K: Eq + Hash, V>` is an open-addressed map backed by
-a shared vector handle. Its fields are private to the standard library. Lookups,
-replacement, and removal return `Option<V>` where applicable:
-
-```vaca
-use std::collections::{HashMap, hash_map_get, hash_map_insert, hash_map_new};
-
-fn main() -> i64 {
-    let map: HashMap<str, i64> = hash_map_new::<str, i64>();
-    hash_map_insert(map, "answer", 41);
-    hash_map_insert(map, "answer", 42);
-    match hash_map_get(map, "answer") {
-        Some(value) => { value - 42 },
-        None => { 1 },
-    }
-}
-```
-
-Available functions are `hash_map_new`, `hash_map_len`, `hash_map_get`,
-`hash_map_contains_key`, `hash_map_insert`, and `hash_map_remove`. The
-constructor needs explicit type arguments because function return types do not
-participate in generic inference. Capacity starts at eight slots and grows by
-doubling before the occupied load factor reaches three quarters. Removal uses a
-tombstone so later keys in the same probe chain remain reachable.
-
 ## Loading and emitted code
 
 The standard-library sources are compiled into the `vacac` binary. Loading them
-only makes their names available: after name resolution, functions and impls
-that cannot be reached from user declarations are removed before semantic
-analysis and specialization. Native helper functions are emitted only for
-library modules that survive that pass. A program that does not use the library
-therefore has the same generic-instance budget and IR surface as before the
-standard library existed.
+only makes their names available: after name resolution, functions, impls, and
+constants that cannot be reached from user declarations are removed before
+semantic analysis and specialization. Native helper functions are emitted only
+for library modules that survive that pass. A program that does not use the
+library therefore has the same generic-instance budget and IR surface as before
+the standard library existed.
+
+`vacac` links a small native support file, `runtime/stdlib.c`, into executable
+and `--run` builds that use directory, clock, sleeping, random, or simple
+path/environment helpers, in both GC modes. Precise builds also link
+`runtime/gc.c`. When relinking an emitted object yourself, include the
+corresponding runtime sources; see [Linking](usage.md#linking-native-code).

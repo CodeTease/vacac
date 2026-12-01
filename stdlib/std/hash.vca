@@ -30,12 +30,48 @@ impl Hash for str {
             hash = ((hash ^ byte) * 16777619) & 4294967295;
             index = index + 1;
         }
-        // Avalanche the state into the low bits used for bucket selection.
-        hash = hash ^ (hash >> 16);
-        hash = (hash * 16777619) & 4294967295;
-        hash = hash ^ (hash >> 13);
-        hash = (hash * 16777619) & 4294967295;
-        hash = hash ^ (hash >> 16);
-        hash
+        avalanche(hash)
     }
+}
+
+impl<T: Hash> Hash for Option<T> {
+    fn hash(value: Option<T>) -> i64 {
+        let hash = 2166136261;
+        match value {
+            Some(inner) => {
+                hash = mix(hash, 1);
+                hash = mix(hash, Hash::hash(inner));
+                ()
+            },
+            None => {
+                hash = mix(hash, 0);
+                ()
+            },
+        };
+        avalanche(hash)
+    }
+}
+
+impl<T: Hash> Hash for Vec<T> {
+    fn hash(value: Vec<T>) -> i64 {
+        let hash = 2166136261;
+        hash = mix(hash, 2);
+        hash = mix(hash, len(value));
+        for inner in value {
+            hash = mix(hash, Hash::hash(inner));
+        }
+        avalanche(hash)
+    }
+}
+
+fn mix(hash: i64, value: i64) -> i64 {
+    ((hash ^ (value & 4294967295)) * 16777619) & 4294967295
+}
+
+fn avalanche(hash: i64) -> i64 {
+    let value = hash ^ (hash >> 16);
+    value = (value * 16777619) & 4294967295;
+    value = value ^ (value >> 13);
+    value = (value * 16777619) & 4294967295;
+    value ^ (value >> 16)
 }

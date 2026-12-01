@@ -290,6 +290,7 @@ impl Specializer {
                 span,
                 ..
             } => {
+                let expected_return = self.expected_call_return.take();
                 let local_callee = variables.contains_key(name);
                 // A leading `::` is an imported root declaration's identity; look
                 // it up exactly so it is not confused with a same-named local.
@@ -335,6 +336,13 @@ impl Specializer {
                         ));
                     }
                     let mut inferred = HashMap::new();
+                    if type_arguments.is_empty()
+                        && let Some(expected) = expected_return.as_ref()
+                    {
+                        let expected =
+                            self.normalize_type(expected.clone(), substitutions, *span)?;
+                        self.unify(&template.return_type, &expected, &mut inferred, *span)?;
+                    }
                     for (parameter, argument) in template.params.iter().zip(args.iter()) {
                         if let Some(actual) = self.infer_expr_type(argument, variables) {
                             self.unify(&parameter.ty, &actual, &mut inferred, *span)?;

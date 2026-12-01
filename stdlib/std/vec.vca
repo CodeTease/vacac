@@ -64,7 +64,97 @@ pub fn vec_remove<T>(values: Vec<T>, index: i64) -> Option<T> {
     Some(removed)
 }
 
-fn vec_swap<T>(values: Vec<T>, left: i64, right: i64) -> unit {
+pub fn vec_contains<T: Eq>(values: Vec<T>, value: T) -> bool {
+    match vec_index_of(values, value) {
+        Some(_) => { true },
+        None => { false },
+    }
+}
+
+pub fn vec_index_of<T: Eq>(values: Vec<T>, value: T) -> Option<i64> {
+    let length = len(values);
+    let index = 0;
+    while index < length {
+        if Eq::eq(values[index], value) {
+            return Some(index);
+        }
+        index = index + 1;
+    }
+    None
+}
+
+pub fn vec_reverse<T>(values: Vec<T>) -> unit {
+    let left = 0;
+    let right = len(values) - 1;
+    while left < right {
+        vec_swap(values, left, right);
+        left = left + 1;
+        right = right - 1;
+    }
+}
+
+pub fn vec_extend<T>(values: Vec<T>, other: Vec<T>) -> unit {
+    for value in other {
+        vec_push(values, value);
+    }
+}
+
+pub fn vec_clone<T>(values: Vec<T>) -> Vec<T> {
+    let result: Vec<T> = vec_new();
+    vec_extend(result, values);
+    result
+}
+
+pub fn vec_first<T>(values: Vec<T>) -> Option<T> {
+    if len(values) == 0 {
+        None
+    } else {
+        Some(values[0])
+    }
+}
+
+pub fn vec_last<T>(values: Vec<T>) -> Option<T> {
+    let length = len(values);
+    if length == 0 {
+        None
+    } else {
+        Some(values[length - 1])
+    }
+}
+
+pub fn vec_is_empty<T>(values: Vec<T>) -> bool {
+    len(values) == 0
+}
+
+pub fn vec_fill<T>(values: Vec<T>, value: T) -> unit {
+    let length = len(values);
+    let index = 0;
+    while index < length {
+        values[index] = value;
+        index = index + 1;
+    }
+}
+
+pub fn vec_binary_search<T: Ord>(values: Vec<T>, value: T) -> Option<i64> {
+    let low = 0;
+    let high = len(values) - 1;
+    while low <= high {
+        let middle = (low + high) / 2;
+        let ordering = Ord::compare(values[middle], value);
+        if ordering < 0 {
+            low = middle + 1;
+        } else {
+            if ordering > 0 {
+                high = middle - 1;
+            } else {
+                return Some(middle);
+            }
+        }
+    }
+    None
+}
+
+pub fn vec_swap<T>(values: Vec<T>, left: i64, right: i64) -> unit {
     let temporary = values[left];
     values[left] = values[right];
     values[right] = temporary;
@@ -92,7 +182,7 @@ fn vec_sift_down<T>(
     }
 }
 
-use std::cmp::Ord;
+use std::cmp::{Eq, Ord};
 
 fn vec_sift_down_ord<T: Ord>(values: Vec<T>, start: i64, end: i64) -> unit {
     let root = start;

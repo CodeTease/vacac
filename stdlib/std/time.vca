@@ -1,0 +1,10 @@
+/// Monotonic milliseconds since an unspecified process-local origin.
+pub fn monotonic_millis() -> i64 {
+    __std_monotonic_millis()
+}
+
+/// Sleeps for at least the requested duration. Non-positive values return
+/// immediately.
+pub fn sleep_millis(milliseconds: i64) -> unit {
+    __std_sleep_millis(milliseconds)
+}

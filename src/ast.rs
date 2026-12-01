@@ -9,44 +9,17 @@ pub fn is_prelude_enum(name: &str, short_name: &str) -> bool {
 
 /// Standard-library types whose representation is private outside `std`.
 pub fn is_std_opaque_struct(name: &str) -> bool {
-    name == "std::collections::HashMap" || name.starts_with("std::collections::HashMap::<")
+    matches!(
+        name,
+        "std::collections::HashMap" | "std::collections::HashSet" | "std::collections::Deque"
+    ) || name.starts_with("std::collections::HashMap::<")
+        || name.starts_with("std::collections::HashSet::<")
+        || name.starts_with("std::collections::Deque::<")
 }
 
 /// Compiler-provided primitives behind the Vaca-written standard library.
 pub fn is_std_intrinsic(name: &str) -> bool {
-    matches!(
-        name,
-        "__std_str_len"
-            | "__std_str_cmp"
-            | "__std_str_byte"
-            | "__std_str_slice"
-            | "__std_str_find"
-            | "__std_i64_to_str"
-            | "__std_vec_truncate"
-            | "__std_sqrt_f64"
-            | "__std_sqrt_f32"
-            | "__std_pow_f64"
-            | "__std_pow_f32"
-            | "__std_floor_f64"
-            | "__std_floor_f32"
-            | "__std_ceil_f64"
-            | "__std_ceil_f32"
-            | "__std_round_f64"
-            | "__std_round_f32"
-            | "__std_trunc_f64"
-            | "__std_trunc_f32"
-            | "__std_abs_f64"
-            | "__std_abs_f32"
-            | "__std_exit"
-            | "__std_arg_count"
-            | "__std_arg_at"
-            | "__std_read_line"
-            | "__std_fs_read"
-            | "__std_fs_write"
-            | "__std_gc_collect"
-            | "__std_gc_is_precise"
-            | "__std_gc_stat"
-    )
+    crate::intrinsics::is_intrinsic(name)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

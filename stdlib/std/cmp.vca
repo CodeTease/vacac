@@ -26,9 +26,46 @@ impl Eq for str {
     }
 }
 
+impl<T: Eq> Eq for Option<T> {
+    fn eq(left: Option<T>, right: Option<T>) -> bool {
+        match (left, right) {
+            (Some(first), Some(second)) => { Eq::eq(first, second) },
+            (None, None) => { true },
+            _ => { false },
+        }
+    }
+}
+
+impl<T: Eq> Eq for Vec<T> {
+    fn eq(left: Vec<T>, right: Vec<T>) -> bool {
+        let length = len(left);
+        if length != len(right) {
+            return false;
+        }
+        let index = 0;
+        while index < length {
+            if !Eq::eq(left[index], right[index]) {
+                return false;
+            }
+            index = index + 1;
+        }
+        true
+    }
+}
+
 impl Ord for i64 {
     fn compare(left: i64, right: i64) -> i64 {
         if left < right { -1 } else { if left > right { 1 } else { 0 } }
+    }
+}
+
+impl Ord for bool {
+    fn compare(left: bool, right: bool) -> i64 {
+        if left == right {
+            0
+        } else {
+            if left { 1 } else { -1 }
+        }
     }
 }
 
@@ -36,4 +73,12 @@ impl Ord for str {
     fn compare(left: str, right: str) -> i64 {
         compare_strings(left, right)
     }
+}
+
+pub fn min_of<T: Ord>(left: T, right: T) -> T {
+    if Ord::compare(left, right) <= 0 { left } else { right }
+}
+
+pub fn max_of<T: Ord>(left: T, right: T) -> T {
+    if Ord::compare(left, right) >= 0 { left } else { right }
 }

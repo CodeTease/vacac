@@ -372,6 +372,12 @@ impl Specializer {
                 }
                 Ok(())
             }
+            Expr::Call { .. } => {
+                let previous = self.expected_call_return.replace(expected.clone());
+                let result = self.process_expr(expr, substitutions, variables);
+                self.expected_call_return = previous;
+                result
+            }
             _ => self.process_expr(expr, substitutions, variables),
         }
     }

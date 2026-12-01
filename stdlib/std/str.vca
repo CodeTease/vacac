@@ -118,6 +118,303 @@ pub fn to_string(value: i64) -> str {
     __std_i64_to_str(value)
 }
 
+pub fn to_string_f64(value: f64) -> str {
+    __std_f64_to_str(value)
+}
+
+pub fn to_string_f32(value: f32) -> str {
+    __std_f32_to_str(value)
+}
+
+pub fn to_string_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+/// Formats `value` in `radix` 2 through 36 using lowercase digits. Negative
+/// values get a leading `-`, and `i64::MIN` is supported.
+pub fn to_string_radix(value: i64, radix: i64) -> Option<str> {
+    if radix < 2 || radix > 36 {
+        return None;
+    }
+    if value == 0 {
+        return Some("0");
+    }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    let negative = value < 0;
+    let number = if negative { value } else { -value };
+    let pieces: Vec<str> = vec_new();
+    while number != 0 {
+        let digit = -(number % radix);
+        let piece = match slice(digits, digit, digit + 1) {
+            Some(value) => { value },
+            None => { "" },
+        };
+        if str_len(piece) == 0 {
+            return None;
+        }
+        vec_push(pieces, piece);
+        number = number / radix;
+    }
+    let result = "";
+    let index = len(pieces) - 1;
+    while index >= 0 {
+        result = result + pieces[index];
+        index = index - 1;
+    }
+    if negative { Some("-" + result) } else { Some(result) }
+}
+
+pub fn is_empty(value: str) -> bool {
+    str_len(value) == 0
+}
+
+pub fn trim(value: str) -> str {
+    let start = trim_start(value);
+    trim_end(start)
+}
+
+pub fn trim_start(value: str) -> str {
+    let length = str_len(value);
+    let index = 0;
+    while index < length && is_space(__std_str_byte(value, index)) {
+        index = index + 1;
+    }
+    match slice(value, index, length) {
+        Some(part) => { part },
+        None => { value },
+    }
+}
+
+pub fn trim_end(value: str) -> str {
+    let length = str_len(value);
+    let index = length;
+    while index > 0 && is_space(__std_str_byte(value, index - 1)) {
+        index = index - 1;
+    }
+    match slice(value, 0, index) {
+        Some(part) => { part },
+        None => { value },
+    }
+}
+
+pub fn strip_prefix(value: str, prefix: str) -> Option<str> {
+    if !starts_with(value, prefix) {
+        return None;
+    }
+    slice(value, str_len(prefix), str_len(value))
+}
+
+pub fn strip_suffix(value: str, suffix: str) -> Option<str> {
+    if !ends_with(value, suffix) {
+        return None;
+    }
+    slice(value, 0, str_len(value) - str_len(suffix))
+}
+
+pub fn split(value: str, separator: str) -> Vec<str> {
+    let result: Vec<str> = vec_new();
+    let length = str_len(value);
+    let separator_length = str_len(separator);
+    if separator_length == 0 {
+        let index = 0;
+        while index < length {
+            let next = next_character_end(value, index, length);
+            match slice(value, index, next) {
+                Some(part) => { vec_push(result, part); () },
+                None => { () },
+            };
+            index = next;
+        }
+        return result;
+    }
+    let start = 0;
+    while true {
+        let found = match find(value, separator, start) {
+            Some(index) => { index },
+            None => { -1 },
+        };
+        if found < 0 {
+            match slice(value, start, length) {
+                Some(part) => { vec_push(result, part); () },
+                None => { () },
+            };
+            break;
+        }
+        match slice(value, start, found) {
+            Some(part) => { vec_push(result, part); () },
+            None => { () },
+        };
+        start = found + separator_length;
+    }
+    result
+}
+
+pub fn split_whitespace(value: str) -> Vec<str> {
+    let result: Vec<str> = vec_new();
+    let length = str_len(value);
+    let index = 0;
+    while index < length {
+        while index < length && is_space(__std_str_byte(value, index)) {
+            index = index + 1;
+        }
+        let start = index;
+        while index < length && !is_space(__std_str_byte(value, index)) {
+            index = index + 1;
+        }
+        if start < index {
+            match slice(value, start, index) {
+                Some(part) => { vec_push(result, part); () },
+                None => { () },
+            };
+        }
+    }
+    result
+}
+
+pub fn join(parts: Vec<str>, separator: str) -> str {
+    let result = "";
+    let index = 0;
+    for part in parts {
+        if index > 0 {
+            result = result + separator;
+        }
+        result = result + part;
+        index = index + 1;
+    }
+    result
+}
+
+pub fn replace(value: str, from: str, to: str) -> str {
+    let from_length = str_len(from);
+    if from_length == 0 {
+        return value;
+    }
+    let length = str_len(value);
+    let result = "";
+    let start = 0;
+    while true {
+        let found = match find(value, from, start) {
+            Some(index) => { index },
+            None => { -1 },
+        };
+        if found < 0 {
+            match slice(value, start, length) {
+                Some(tail) => { result = result + tail; () },
+                None => { () },
+            };
+            break;
+        }
+        match slice(value, start, found) {
+            Some(before) => { result = result + before + to; () },
+            None => { result = result + to; () },
+        };
+        start = found + from_length;
+    }
+    result
+}
+
+pub fn rfind(value: str, needle: str) -> Option<i64> {
+    if str_len(needle) == 0 {
+        return None;
+    }
+    let last: Option<i64> = None;
+    let start = 0;
+    while true {
+        let found = match find(value, needle, start) {
+            Some(index) => { index },
+            None => { -1 },
+        };
+        if found < 0 {
+            break;
+        }
+        last = Some(found);
+        start = found + 1;
+    }
+    last
+}
+
+pub fn find_all(value: str, needle: str) -> Vec<i64> {
+    let result: Vec<i64> = vec_new();
+    let needle_length = str_len(needle);
+    if needle_length == 0 {
+        return result;
+    }
+    let start = 0;
+    while true {
+        let found = match find(value, needle, start) {
+            Some(index) => { index },
+            None => { -1 },
+        };
+        if found < 0 {
+            break;
+        }
+        vec_push(result, found);
+        start = found + needle_length;
+    }
+    result
+}
+
+pub fn repeat(value: str, count: i64) -> Option<str> {
+    if count < 0 {
+        return None;
+    }
+    if count == 0 || str_len(value) == 0 {
+        return Some("");
+    }
+    let result = "";
+    let index = 0;
+    while index < count {
+        result = result + value;
+        index = index + 1;
+    }
+    Some(result)
+}
+
+pub fn to_ascii_upper(value: str) -> str {
+    __std_str_ascii_upper(value)
+}
+
+pub fn to_ascii_lower(value: str) -> str {
+    __std_str_ascii_lower(value)
+}
+
+pub fn reverse(value: str) -> str {
+    __std_str_reverse(value)
+}
+
+pub fn char_count(value: str) -> i64 {
+    let length = str_len(value);
+    let count = 0;
+    let index = 0;
+    while index < length {
+        if (__std_str_byte(value, index) & 192) != 128 {
+            count = count + 1;
+        }
+        index = index + 1;
+    }
+    count
+}
+
+pub fn parse_bool(value: str) -> Option<bool> {
+    if value == "true" {
+        Some(true)
+    } else {
+        if value == "false" { Some(false) } else { None }
+    }
+}
+
+fn is_space(byte: i64) -> bool {
+    byte == 32 || byte == 9 || byte == 10 || byte == 13 || byte == 11 || byte == 12
+}
+
+fn next_character_end(value: str, index: i64, length: i64) -> i64 {
+    let cursor = index + 1;
+    while cursor < length && (__std_str_byte(value, cursor) & 192) == 128 {
+        cursor = cursor + 1;
+    }
+    cursor
+}
+
 pub fn is_valid_utf8(value: str) -> bool {
     let length = str_len(value);
     let index = 0;

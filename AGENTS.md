@@ -44,13 +44,19 @@ Pipeline stages, all entered through `src/main.rs`:
 2. **parser.rs** - Pratt parser producing `Program`; split across `parser/declarations.rs`, `expressions.rs`, `matching.rs`, `statements.rs`
 3. **modules/loader.rs** - loads the root and nested module sources, plus the in-binary `stdlib/` tree, into one `Program`
 4. **modules/resolve.rs** - resolves per-module `use` imports, qualifies names, and enforces module visibility
-5. **modules/prune.rs** - removes unreachable `std` functions and impls before sema and generic specialization; native std helpers are emitted only for surviving modules
+5. **modules/prune.rs** - removes unreachable `std` functions, impls, and globals before sema and generic specialization; native std helpers are emitted only for surviving modules
 6. **modules/traits.rs** - validates traits and impls, checks coherence, lowers impl functions, and materializes inherited default bodies as specialized impl functions
 7. **modules/generics/** - specializes functions, structs, and enums; inference, validation, trait bounds, and static trait dispatch (512 instance limit)
 8. **sema.rs** - type checker: scopes, signatures, immutability, place-based borrows, named lifetimes, return paths and unreachable code; split across `sema/` (declarations, expressions, matching, places, statements, types)
 9. **aggregate_validation.rs** - rejects recursive by-value struct/enum/array layouts; called from sema
 10. **codegen.rs** - Inkwell/LLVM 23 backend; builds and verifies the module, applies the selected `default<O1>`/`default<O2>`/`default<O3>` pass pipeline and matching target-machine optimization level, emits an object file, then links with external `cc`; split across `codegen/`, with `codegen/gc.rs` emitting typed scanners, root frames, and collector calls for `--gc=precise`
 11. **diagnostic.rs** - structured diagnostics with human-readable and JSON rendering
+
+`src/intrinsics.rs` is the single declaration table for compiler-provided
+`__std_*` primitives: names, owning standard-library modules, and fixed
+signatures. Sema derives visibility and signatures from it, and
+`is_std_intrinsic` delegates to it. Code generation still supplies each native
+body in `codegen/runtime/stdlib.rs`.
 
 Trait calls and bounds are fully resolved to ordinary direct calls during module
 loading and generic specialization; there are no trait objects or runtime
@@ -78,6 +84,13 @@ the typed scanners and root metadata that the C runtime walks, and
 barrier. Standard-library growable byte buffers push a native root slot for the
 whole helper call so an incremental cycle cannot free them between growths.
 
+`runtime/stdlib.c` is the small native support layer for the standard library.
+It is embedded with `include_bytes!` and linked into executable and `--run`
+builds that use its directory, clock, sleeping, random, path, environment, or
+stderr/flush helpers, in both GC modes. `--check` and `--emit-llvm` only declare
+its ABI. Native standard-library and runtime symbols use the `vaca_std_*`
+prefix, which is reserved like `vaca_gc_*`.
+
 ## Compiler usage
 
 ```
@@ -101,8 +114,10 @@ passes.
 Precise tracing collection, a non-moving mark/sweep heap, is the default and can
 also be selected explicitly with `--gc=precise`. `--gc=off` selects the legacy
 leak-until-exit allocation behavior. Executable and `--run` builds compile and
-link the embedded `runtime/gc.c`; `--check` and `--emit-llvm` declare the same
-runtime ABI without linking it. The mode may be specified only once.
+link the embedded `runtime/gc.c` when precise GC is enabled and
+`runtime/stdlib.c` when the program uses native standard-library helpers;
+`--check` and `--emit-llvm` declare the same runtime ABI without linking it.
+The mode may be specified only once.
 
 The default executable is `a.out`. The object file is derived from the
 executable path unless `--emit-obj` is given (`-o bar` writes `bar.o`).
@@ -179,8 +194,8 @@ and exit statuses and fails on a compiler panic or unexpected success. Its
 - `print_i64`, `print`, `println`, `vec_push` return unit; their results cannot be bound or used as values. `unit` is not a parameter, struct field, vector element, or enum payload type.
 - Empty array literals need an explicit array type. Array and vector indexes are `i64`; negative or out-of-range indexes exit with status 1.
 - Structs and enums support by-value fields containing arrays, tuples, enums, and other structs. Recursive by-value layouts are rejected; vectors and pointers break the cycle because they are indirect.
-- Reserved names: `print_i64`, `print_f32`, `print_f64`, `print`, `println`, `read_i64`, `len`, `vec_new`, `vec_push`, `printf`, `strcmp`, `vaca_main`, `getchar`, `exit`, `strlen`, `malloc`, `realloc`, `memcpy`, `vaca_alloc`, `vaca_str_concat`, `vaca_vec_new`, `vaca_vec_push`, every name with the `vaca_gc_` prefix, and the compiler-owned `__std_*` intrinsics. The whole `vaca_gc_` prefix is reserved by sema and generic specialization even in `--gc=off` builds. `Self` cannot name a user type, the top-level `std` namespace is reserved for the embedded library, and extern C symbols may not collide with these or `main`.
-- The prelude defines `Option<T>` and `Result<T, E>` in `std::prelude`; ordinary user declarations can shadow their short names. `std` sources live under `stdlib/std/` and are embedded with `include_str!`; unreachable std functions and impls are pruned before sema, and only used std runtime helpers are emitted.
+- Reserved names: `print_i64`, `print_f32`, `print_f64`, `print`, `println`, `read_i64`, `len`, `vec_new`, `vec_push`, `printf`, `strcmp`, `vaca_main`, `getchar`, `exit`, `strlen`, `malloc`, `realloc`, `memcpy`, `vaca_alloc`, `vaca_str_concat`, `vaca_vec_new`, `vaca_vec_push`, every name with the `vaca_gc_` prefix, every name with the `vaca_std_` prefix, and the compiler-owned `__std_*` intrinsics. The whole `vaca_gc_` and `vaca_std_` prefixes are reserved by sema and generic specialization even in `--gc=off` builds. `Self` cannot name a user type, the top-level `std` namespace is reserved for the embedded library, and extern C symbols may not collide with these or `main`.
+- The prelude defines `Option<T>` and `Result<T, E>` in `std::prelude`; ordinary user declarations can shadow their short names. `std` sources live under `stdlib/std/` and are embedded with `include_str!`; unreachable std functions, impls, and globals are pruned before sema, and only used std runtime helpers are emitted.
 - Shift and bitwise operators require `i64` operands; arithmetic and comparisons are type-matched with no float/int mixing. `&&` and `||` short-circuit. Float `match` patterns use IEEE equality, treat signed zeros as equal for duplicate checks, never match NaN, and require a wildcard arm.
 - `match` arms are ordered and only the first matching arm runs. Scalar, tuple, array, struct, and enum patterns nest to any supported depth, and an aggregate scrutinee may use several arms. Exhaustiveness and unreachability are computed from the whole pattern matrix, so covering each field independently is not enough; booleans and enums need every constructor, while integer and float positions still need a catch-all. `let`/`const` patterns remain irrefutable and reject variants and literals.
 - Traits use nominal `impl Trait for Type` blocks and static dispatch. Traits and trait functions may declare type parameters; an impl is identified by the trait, `Self`, and every trait argument, while function type arguments only select a specialized member. Trait arguments and function arguments are inferred from value arguments or supplied with `<Type as Trait<A>>::function::<U>(...)`; `Trait::<A>::function` is rejected as ambiguous. Bounds are checked per concrete instantiation, including trait parameter bounds and impl parameter bounds, with a bounded proof-depth guard for expanding chains. Impl functions are rewritten to unspellable internal names, and overlapping impl heads (target plus trait arguments) are rejected conservatively. Trait functions may end in a default body; an impl that omits the function inherits a copy specialized with `Self` replaced by the impl target, trait parameters replaced by the impl's trait arguments, and function parameters renamed on collision with impl parameters. Inherited bodies keep the trait's module for privacy checks, call sibling functions through `<Self as Trait<...>>::function(...)`, and are type-checked once per implementation (a trait with no impls only has its bodies resolved). Explicit impls override defaults and must match the trait signature, including function generic arity and bounds. No `dyn Trait`, method syntax, orphan rule, supertraits, associated items, lifetime-generic trait functions, or reference trait arguments yet.

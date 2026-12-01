@@ -1,0 +1,20 @@
+use std::process::exit;
+
+/// Non-cryptographic 64-bit pseudo-random value.
+pub fn next_i64() -> i64 {
+    __std_random_i64()
+}
+
+/// Returns a value in the half-open range `[low, high)`.
+pub fn range(low: i64, high: i64) -> i64 {
+    let span = high - low;
+    if span <= 0 {
+        exit(1);
+    }
+    let limit = 9223372036854775807 - (9223372036854775807 % span);
+    let accepted = next_i64() & 9223372036854775807;
+    while accepted >= limit {
+        accepted = next_i64() & 9223372036854775807;
+    }
+    low + accepted % span
+}

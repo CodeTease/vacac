@@ -1,0 +1,13 @@
+pub fn result_is_ok<T, E>(value: Result<T, E>) -> bool {
+    match value {
+        Ok(_) => { true },
+        Err(_) => { false },
+    }
+}
+
+pub fn result_unwrap_or<T, E>(value: Result<T, E>, fallback: T) -> T {
+    match value {
+        Ok(inner) => { inner },
+        Err(_) => { fallback },
+    }
+}
