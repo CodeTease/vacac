@@ -1,0 +1,41 @@
+// A loan ends at the last use of the references derived from it, not at the end
+// of the enclosing block. Uses are tracked per program point, so a loan used in
+// one branch does not block the other, while a use inside a loop keeps the loan
+// live across iterations.
+
+fn increment(value: &mut i64) -> unit {
+    *value = *value + 1;
+}
+
+fn main() -> i64 {
+    let counter = 0;
+    const mutable: &mut i64 = &mut counter;
+    increment(mutable);
+    *mutable = *mutable + 1;
+    // The mutable loan ended with its last use, so the binding is usable again.
+    counter = counter + 1;
+
+    // A shared loan is released at its last read.
+    const shared: &i64 = &counter;
+    let snapshot = *shared;
+    counter = snapshot + 1;
+
+    // A reference used only inside one branch does not block the other one.
+    let total = 0;
+    const branch: &mut i64 = &mut total;
+    if snapshot > 0 {
+        *branch = *branch + 2;
+    } else {
+        total = 1;
+    }
+    total = total + 1;
+
+    // The previous loan is dead, so a new mutable borrow can start.
+    const reused: &mut i64 = &mut total;
+    *reused = *reused + 1;
+
+    if counter != 4 { return 1; }
+    if snapshot != 3 { return 2; }
+    if total != 4 { return 3; }
+    0
+}

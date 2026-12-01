@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and for the run time of the GC workloads, run on every pull request and push
   to `main` by `.github/workflows/codspeed.yml` on a CodSpeed macro runner.
 
+### Changed
+
+- Reference loans are non-lexical: a loan now ends at the last use of the
+  references derived from it instead of at the end of the enclosing block.
+  Liveness is tracked per program point, so a loan used in one `if` or `match`
+  arm does not block sibling arms, a use inside a loop keeps the loan live
+  across the back edge, and a reference that is never used holds no loan.
+  Call-scoped borrows, parameter loans, named lifetimes, reference storage
+  rules, and the one-call overlap check are unchanged. `examples/nll.vca`,
+  `tests/compiler/nll.rs`, and `tests/fuzz/nll_*.vca` cover the new behavior.
+
 ## [0.10.0] - 2026-12-01
 
 ### Added

@@ -28,8 +28,9 @@ fn main() -> i64 {
     let first = 40;
     let second = 42;
 
-    // Each reference result may borrow either argument, and the loan lasts
-    // through this block even after its last apparent use (NLL is deferred).
+    // Each reference result may borrow either argument. The loans end at the
+    // last use of each selected reference inside this block, so `first` and
+    // `second` are usable again as soon as the block finishes with them.
     let selected_sum = if true {
         const selected_if = choose(false, &first, &second);
         const selected_match = select_match(true, &first, &second);
