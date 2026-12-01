@@ -52,9 +52,19 @@ fi
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
-printf '%s\0' "${examples[@]}" > "$tmp_dir/list.txt"
+log_dir="$tmp_dir/logs"
+mkdir -p "$log_dir"
 
-run_single_test() {
+# Pair each example with a numeric index so its log has a collision-free name.
+{
+    index=0
+    for example in "${examples[@]}"; do
+        printf '%s\0%s\0' "$index" "$example"
+        index=$((index + 1))
+    done
+} > "$tmp_dir/list.txt"
+
+run_example() {
     local example="$1"
     local name="${example#"$EXAMPLES_DIR"/}"
     local -a gc_args=()
@@ -84,15 +94,46 @@ run_single_test() {
     printf '%s[PASS]%s  %s\n' "$GREEN" "$RESET" "$name"
     return 0
 }
-export -f run_single_test
-export VACAC EXAMPLES_DIR VACAC_GC BLUE YELLOW GREEN RED RESET
+
+# Capture each example's output and record its exit status. Nothing is printed
+# while the suite runs; failed logs are replayed once every job has finished.
+run_single_test() {
+    local index="$1"
+    local example="$2"
+    local log="$log_dir/$index.log"
+    local status
+
+    run_example "$example" >"$log" 2>&1
+    status=$?
+    printf '%s\n' "$status" > "$log_dir/$index.status"
+    return "$status"
+}
+export -f run_example run_single_test
+export VACAC EXAMPLES_DIR VACAC_GC BLUE YELLOW GREEN RED RESET log_dir
 
 jobs_count=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
-xargs -0 -P "$jobs_count" -I {} bash -c 'run_single_test "$@"' _ {} < "$tmp_dir/list.txt"
-exit_code=$?
+xargs -0 -n 2 -P "$jobs_count" bash -c 'run_single_test "$@"' _ < "$tmp_dir/list.txt"
+xargs_status=$?
 
-if (( exit_code != 0 )); then
+failed=0
+for index in "${!examples[@]}"; do
+    status_file="$log_dir/$index.status"
+    status=1
+    if [[ -f "$status_file" ]]; then
+        status="$(<"$status_file")"
+    fi
+    if [[ "$status" != "0" ]]; then
+        failed=$((failed + 1))
+        example="${examples[$index]}"
+        printf '\n%s===== %s =====%s\n' "$RED" "${example#"$EXAMPLES_DIR"/}" "$RESET"
+        if [[ -f "$log_dir/$index.log" ]]; then
+            cat "$log_dir/$index.log"
+        fi
+    fi
+done
+
+if (( failed != 0 || xargs_status != 0 )); then
     printf '\n%sSome example check/run failure(s).%s\n' "$RED" "$RESET"
     exit 1
 fi
