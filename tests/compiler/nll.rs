@@ -53,6 +53,27 @@ fn unused_reference_bindings_hold_no_loan() {
 }
 
 #[test]
+fn wildcard_reference_bindings_hold_no_loan() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let first = 1;
+            const _: &i64 = &first;
+            first = 2;
+
+            let second = 1;
+            const _: &mut i64 = &mut second;
+            second = 2;
+
+            first + second - 4
+        }
+        "#,
+        "nll-wildcard-reference-release",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn a_loan_survives_any_later_use() {
     assert_compile_error(
         "fn main() -> i64 { let value = 1; const reference: &i64 = &value; value = 2; *reference }",
@@ -265,6 +286,69 @@ fn loops_keep_loans_live_across_the_back_edge() {
         "nll-loop-local-redefinition",
     );
     assert_eq!(result.status.code(), Some(0));
+}
+
+/// Range bounds are evaluated once before the loop, so their uses must not be
+/// reachable through the loop body's back edge.
+#[test]
+fn range_bounds_end_before_the_loop_body() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 2;
+            const reference: &mut i64 = &mut value;
+            let sum = 0;
+            for index in 0..*reference {
+                value = 1;
+                sum = sum + index;
+            }
+            value + sum
+        }
+        "#,
+        "nll-range-bounds-before-body",
+    );
+    assert_eq!(result.status.code(), Some(2));
+}
+
+/// The short-circuit skip path must remain reachable when the right operand
+/// cannot complete normally.
+#[test]
+fn short_circuit_skip_path_keeps_left_operand_uses_live() {
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            let flag = (if true { value = 2; true } else { true })
+                && loop { continue; break true; };
+            *reference + if flag { 0 } else { 1 }
+        }
+        "#,
+        "nll-short-circuit-skip-path",
+        "cannot access `value` while it is mutably borrowed",
+    );
+}
+
+/// The loop body reads from the end of the condition, so a write inside the
+/// condition is live even though the condition itself has internal joins.
+#[test]
+fn while_body_starts_after_the_condition_completes() {
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            let index = 0;
+            while index < 3 && (if true { value = 2; true } else { true }) {
+                let seen = *reference;
+                index = index + seen;
+            }
+            value
+        }
+        "#,
+        "nll-while-condition-completion",
+        "cannot access `value` while it is mutably borrowed",
+    );
 }
 
 #[test]
