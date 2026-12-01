@@ -163,6 +163,55 @@ fn vector_helpers_mutate_grow_shrink_and_sort() {
 }
 
 #[test]
+fn vector_helpers_search_extend_clone_fill_and_binary_search() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::{vec_binary_search, vec_clone, vec_contains, vec_extend, vec_fill, vec_first, vec_index_of, vec_is_empty, vec_last, vec_reverse, vec_swap};
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            if !vec_is_empty(values) { return 1; }
+            vec_push(values, 30);
+            vec_push(values, 10);
+            vec_push(values, 20);
+            if !vec_contains(values, 10) || vec_contains(values, 99) { return 2; }
+            let index = match vec_index_of(values, 20) { Some(v) => { v }, None => { -1 } };
+            if index != 2 { return 3; }
+            vec_reverse(values);
+            if values[0] != 20 || values[1] != 10 || values[2] != 30 { return 4; }
+            let first = match vec_first(values) { Some(v) => { v }, None => { -1 } };
+            let last = match vec_last(values) { Some(v) => { v }, None => { -1 } };
+            if first != 20 || last != 30 { return 5; }
+            let other: Vec<i64> = vec_new();
+            vec_push(other, 40);
+            vec_push(other, 50);
+            vec_extend(values, other);
+            if len(values) != 5 || values[3] != 40 || values[4] != 50 { return 6; }
+            let cloned = vec_clone(values);
+            if len(cloned) != 5 || cloned[0] != 20 { return 7; }
+            vec_push(cloned, 60);
+            if len(values) != 5 || len(cloned) != 6 { return 8; }
+            vec_fill(cloned, 7);
+            if cloned[0] != 7 || cloned[5] != 7 { return 9; }
+            let sorted: Vec<i64> = vec_new();
+            vec_push(sorted, 1);
+            vec_push(sorted, 3);
+            vec_push(sorted, 5);
+            vec_push(sorted, 7);
+            let found = match vec_binary_search(sorted, 5) { Some(v) => { v }, None => { -1 } };
+            if found != 2 { return 10; }
+            if match vec_binary_search(sorted, 4) { Some(_) => { true }, None => { false } } { return 11; }
+            vec_swap(sorted, 0, 3);
+            if sorted[0] != 7 || sorted[3] != 1 { return 12; }
+            0
+        }
+        "#,
+        "stdlib-vector-more-helpers",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn vector_iteration_observes_shrinks_but_not_appends() {
     let result = compile_and_run(
         r#"
