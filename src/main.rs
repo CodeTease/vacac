@@ -44,6 +44,29 @@ Options:
   -V, --version        Show version information
 ";
 
+/// C library symbols called by the always-linked standard-library runtime.
+const NATIVE_STDLIB_LIBC_SYMBOLS: &[&str] = &[
+    "access",
+    "clock_gettime",
+    "closedir",
+    "fclose",
+    "fflush",
+    "fopen",
+    "fwrite",
+    "getcwd",
+    "getenv",
+    "getpid",
+    "memcpy",
+    "mkdir",
+    "nanosleep",
+    "opendir",
+    "readdir",
+    "rename",
+    "rmdir",
+    "strlen",
+    "unlink",
+];
+
 enum OutputMode {
     Executable {
         output: PathBuf,
@@ -420,6 +443,24 @@ fn reject_output_collisions(
     Ok(())
 }
 
+/// The native standard-library runtime is linked into every executable, so a
+/// root Vaca function with one of its C dependency names would replace the
+/// libc symbol that the runtime calls.
+fn reject_native_runtime_collisions(program: &parser::Program) -> Result<(), Diagnostic> {
+    for function in &program.functions {
+        if NATIVE_STDLIB_LIBC_SYMBOLS.contains(&function.name.as_str()) {
+            return Err(Diagnostic::at(
+                function.span.into(),
+                format!(
+                    "function `{}` conflicts with a C library function used by the standard library",
+                    function.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Qualify relative paths that begin with `-` so the linker cannot mistake them
 /// for command-line options.
 fn linker_argument(path: &Path) -> OsString {
@@ -466,6 +507,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
             e.with_file(file.clone())
         }
     })?;
+    reject_native_runtime_collisions(&program)?;
 
     match mode {
         OutputMode::Check => {

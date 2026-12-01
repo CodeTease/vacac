@@ -290,11 +290,17 @@ fn direct_calls_to_standard_library_intrinsics_are_private() {
 
 #[test]
 fn standard_library_runtime_rejects_c_library_name_collisions() {
-    assert_compile_error(
-        "use std::fs::read_to_string;\nfn fopen(path: str) -> str { path }\nfn main() -> i64 { let result = read_to_string(\"missing\"); 0 }\n",
-        "stdlib-libc-name-collision",
-        "function `fopen` conflicts with a C library function used by the standard library",
-    );
+    for name in ["fopen", "access", "rename", "unlink", "getcwd"] {
+        assert_compile_error(
+            &format!(
+                "fn {name}(path: str) -> str {{ path }}\nfn main() -> i64 {{ 0 }}\n"
+            ),
+            "stdlib-libc-name-collision",
+            &format!(
+                "function `{name}` conflicts with a C library function used by the standard library"
+            ),
+        );
+    }
 }
 
 #[test]
