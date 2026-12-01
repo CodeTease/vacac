@@ -174,7 +174,11 @@ or follow arbitrary raw pointers into it. Pinning has no effect on stack
 addresses, literals, or native allocations. Raw pointers to Vaca locals are valid
 only while their lexical storage is live. Native code must release its own
 resources, must not free or directly resize Vaca-managed storage, and must finish
-using pinned addresses before Vaca exits. Unwinding across Vaca frames (e.g. with
+using pinned addresses before Vaca exits. A pin prevents collection while Vaca
+runs; it does not extend the allocation into process teardown. Vaca drains the
+managed heap before returning from `main` or `std::process::exit` and before libc
+runs C `atexit` handlers, so native cleanup that needs managed addresses must
+run before Vaca shuts down. Unwinding across Vaca frames (e.g. with
 `longjmp`) and reentry from another thread are unsupported. The collector and
 all native hooks are single-threaded; see
 [Threading and root frames](usage.md#threading-and-root-frames).

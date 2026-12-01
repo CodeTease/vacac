@@ -6,6 +6,9 @@
  * after pinning the allocation that contains it, and must unpin it when done.
  * Native code that owns a struct or array of managed pointers can instead
  * register a root scanner and mark each field with vaca_gc_mark_address().
+ * Pins prevent collection while Vaca runs; they do not preserve managed
+ * addresses through Vaca's final heap drain, which happens before libc
+ * process-exit handlers. Finish native cleanup before Vaca shuts down.
  *
  * These functions exist only in precise-GC binaries. Pin, unpin, and root
  * registration calls are balanced and must run on the single Vaca mutator
