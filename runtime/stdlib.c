@@ -23,69 +23,45 @@ static int skip_directory_entry(const char *name) {
            (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'));
 }
 
-int64_t vaca_std_fs_dir_count(const char *path) {
+int64_t vaca_std_fs_dir_open(const char *path) {
+    if (path == NULL) {
+        return 0;
+    }
     DIR *directory = opendir(path);
     if (directory == NULL) {
-        return -1;
+        return 0;
     }
-    int64_t count = 0;
-    errno = 0;
-    for (;;) {
-        struct dirent *entry = readdir(directory);
-        if (entry == NULL) {
-            if (errno != 0) {
-                closedir(directory);
-                return -2;
-            }
-            break;
-        }
-        if (!skip_directory_entry(entry->d_name)) {
-            ++count;
-        }
-    }
-    if (closedir(directory) != 0) {
-        return -2;
-    }
-    return count;
+    return (int64_t)(intptr_t)directory;
 }
 
-int64_t vaca_std_fs_dir_name(
-    const char *path,
-    int64_t wanted,
-    char *buffer,
-    int64_t capacity
-) {
-    if (wanted < 0 || buffer == NULL || capacity <= 0) {
+int64_t vaca_std_fs_dir_next(int64_t handle, char *buffer, int64_t capacity) {
+    if (handle == 0 || buffer == NULL || capacity <= 0) {
         return 2;
     }
-    DIR *directory = opendir(path);
-    if (directory == NULL) {
-        return 1;
-    }
-    int64_t index = 0;
-    errno = 0;
+    DIR *directory = (DIR *)(intptr_t)handle;
     for (;;) {
+        errno = 0;
         struct dirent *entry = readdir(directory);
         if (entry == NULL) {
-            int status = errno != 0 ? 4 : 2;
-            closedir(directory);
-            return status;
+            return errno != 0 ? 2 : 1;
         }
         if (skip_directory_entry(entry->d_name)) {
             continue;
         }
-        if (index == wanted) {
-            size_t length = strlen(entry->d_name);
-            if (length >= (size_t)capacity) {
-                closedir(directory);
-                return 3;
-            }
-            memcpy(buffer, entry->d_name, length + 1);
-            closedir(directory);
-            return 0;
+        size_t length = strlen(entry->d_name);
+        if (length >= (size_t)capacity) {
+            return 3;
         }
-        ++index;
+        memcpy(buffer, entry->d_name, length + 1);
+        return 0;
     }
+}
+
+int64_t vaca_std_fs_dir_close(int64_t handle) {
+    if (handle == 0) {
+        return 1;
+    }
+    return closedir((DIR *)(intptr_t)handle) == 0 ? 0 : 1;
 }
 
 int64_t vaca_std_fs_exists(const char *path) {

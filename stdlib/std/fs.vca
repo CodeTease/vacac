@@ -90,26 +90,29 @@ pub fn remove_dir(path: str) -> Result<unit, IoError> {
 /// whatever the operating system reports. Entries that are not valid UTF-8
 /// report `InvalidText`.
 pub fn read_dir(path: str) -> Result<Vec<str>, IoError> {
-    let count = __std_fs_dir_count(path);
-    if count < 0 {
-        return Err(if count == -1 { IoError::Open } else { IoError::Read });
+    let handle = __std_fs_dir_open(path);
+    if handle == 0 {
+        return Err(IoError::Open);
     }
     let result: Vec<str> = vec_new();
-    let index = 0;
-    while index < count {
+    while true {
         let name: str = "";
-        let status = __std_fs_dir_name(path, index, &raw mut name);
+        let status = __std_fs_dir_next(handle, &raw mut name);
+        if status == 1 {
+            break;
+        }
         if status != 0 {
-            if status == 1 {
-                return Err(IoError::Open);
-            }
+            __std_fs_dir_close(handle);
             return Err(IoError::Read);
         }
         if !is_valid_utf8(name) {
+            __std_fs_dir_close(handle);
             return Err(IoError::InvalidText);
         }
         vec_push(result, name);
-        index = index + 1;
+    }
+    if __std_fs_dir_close(handle) != 0 {
+        return Err(IoError::Read);
     }
     Ok(result)
 }

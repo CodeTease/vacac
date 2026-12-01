@@ -417,19 +417,21 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         IntrinsicType::I64,
     ),
     fixed(
-        "__std_fs_dir_count",
+        "__std_fs_dir_open",
         "std::fs",
         &[IntrinsicType::Str],
         IntrinsicType::I64,
     ),
     fixed(
-        "__std_fs_dir_name",
+        "__std_fs_dir_next",
         "std::fs",
-        &[
-            IntrinsicType::Str,
-            IntrinsicType::I64,
-            IntrinsicType::StrSlot,
-        ],
+        &[IntrinsicType::I64, IntrinsicType::StrSlot],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_dir_close",
+        "std::fs",
+        &[IntrinsicType::I64],
         IntrinsicType::I64,
     ),
     fixed(
