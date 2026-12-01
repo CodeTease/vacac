@@ -2903,11 +2903,121 @@ impl<'ctx> Codegen<'ctx> {
             (vec![ValueType::I64], ValueType::Str),
         );
 
-        let env_var = self.module.add_function(
+        let env_var_native = self.module.add_function(
             "vaca_std_env_var",
             i64_type.fn_type(&[pointer.into(), pointer.into()], false),
             None,
         );
+        let env_var = self.module.add_function(
+            "vaca_std_env_var_value",
+            i64_type.fn_type(&[pointer.into(), pointer.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(env_var, "entry");
+        let available = self
+            .context
+            .append_basic_block(env_var, "env.var.available");
+        let done = self.context.append_basic_block(env_var, "env.var.done");
+        self.builder.position_at_end(entry);
+        let name = env_var
+            .get_nth_param(0)
+            .ok_or("missing environment variable name")?;
+        let out_slot = env_var
+            .get_nth_param(1)
+            .ok_or("missing environment variable output slot")?
+            .into_pointer_value();
+        let native_value_slot = self
+            .builder
+            .build_alloca(pointer, "env.var.native.value")
+            .map_err(|error| error.to_string())?;
+        let status = self
+            .builder
+            .build_call(
+                env_var_native,
+                &[name.into(), native_value_slot.into()],
+                "env.var.status",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("environment variable helper returned void")?
+            .into_int_value();
+        let missing = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                i64_type.const_zero(),
+                "env.var.missing",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(missing, done, available)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(available);
+        let source = self
+            .builder
+            .build_load(pointer, native_value_slot, "env.var.source")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let strlen = self
+            .module
+            .get_function("strlen")
+            .ok_or("missing strlen runtime function")?;
+        let length = self
+            .builder
+            .build_call(strlen, &[source.into()], "env.var.length")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("strlen returned void")?
+            .into_int_value();
+        let size = self
+            .builder
+            .build_int_add(length, i64_type.const_int(1, false), "env.var.size")
+            .map_err(|error| error.to_string())?;
+        let allocate = self.byte_allocator()?;
+        let value = self
+            .builder
+            .build_call(
+                allocate,
+                &[pointer.const_null().into(), size.into()],
+                "env.var.value",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("allocator returned void")?
+            .into_pointer_value();
+        let copy = self
+            .module
+            .get_function("memcpy")
+            .ok_or("missing memcpy runtime function")?;
+        self.builder
+            .build_call(
+                copy,
+                &[value.into(), source.into(), size.into()],
+                "env.var.copy",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(out_slot, value)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(done)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(done);
+        let result = self
+            .builder
+            .build_phi(i64_type, "env.var.result")
+            .map_err(|error| error.to_string())?;
+        result.add_incoming(&[(&status, entry), (&status, available)]);
+        let result = result.as_basic_value();
+        self.builder
+            .build_return(Some(&result))
+            .map_err(|error| error.to_string())?;
         self.functions.insert("__std_env_var".into(), env_var);
         let slot_type = self.raw_pointer_type(ValueType::Str, true);
         self.signatures.insert(

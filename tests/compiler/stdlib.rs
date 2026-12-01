@@ -551,6 +551,36 @@ fn std_env_exposes_variables_and_current_directory() {
 }
 
 #[test]
+fn std_env_var_copies_values_away_from_the_environment_buffer() {
+    let result = compile_and_run(
+        r#"
+        extern "C" fn setenv(name: str, value: str, overwrite: i64) -> i64;
+
+        use std::env::var;
+
+        fn main() -> i64 {
+            if setenv("VACAC_STDLIB_ENV_COPY", "original", 1) != 0 { return 1; }
+            let original = match var("VACAC_STDLIB_ENV_COPY") {
+                Some(value) => { value },
+                None => { "" },
+            };
+            if original != "original" { return 2; }
+            if setenv("VACAC_STDLIB_ENV_COPY", "changed", 1) != 0 { return 3; }
+            if original != "original" { return 4; }
+            let changed = match var("VACAC_STDLIB_ENV_COPY") {
+                Some(value) => { value },
+                None => { "" },
+            };
+            if changed != "changed" { return 5; }
+            0
+        }
+        "#,
+        "stdlib-env-var-copy",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn std_debug_assertions_and_panic_report_to_stderr() {
     let result = compile_and_run(
         r#"
