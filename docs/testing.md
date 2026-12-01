@@ -83,4 +83,13 @@ python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --quick --opt O0 --
 
 A run can be saved with `--save-baseline` and compared later with `--baseline`; see [`bench/README.md`](../bench/README.md) for the workloads, metric definitions, and regression tolerances. The precise-GC CI job runs the quick matrix as a smoke test.
 
+## CodSpeed benchmarks
+
+[CodSpeed](https://codspeed.io) tracks compile time and the run time of the GC workloads on every pull request, on a dedicated bare-metal runner. The benchmarks are defined in [`codspeed.yml`](../codspeed.yml); see [`bench/codspeed/README.md`](../bench/codspeed/README.md). To run them locally with the CodSpeed CLI:
+
+```sh
+bench/codspeed/prepare.sh
+codspeed run -m walltime
+```
+
 Parser recovery reports multiple diagnostics when possible; their order reflects recovery and is not guaranteed to match source order. See [Diagnostics](diagnostics.md#parser-recovery).

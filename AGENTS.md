@@ -24,6 +24,7 @@ pipeline, and rules that are easy to break.
 | Check/run all examples | `scripts/test-examples.sh` (after `cargo build --release`) |
 | Adversarial corpus | `python3 tests/fuzz/run.py target/release/vacac` |
 | Optimized corpus | `python3 tests/fuzz/run.py target/release/vacac -O3` |
+| CodSpeed benchmarks | `bench/codspeed/prepare.sh && codspeed run -m walltime` (CI: `.github/workflows/codspeed.yml`) |
 
 `[lints.clippy]` in `Cargo.toml` allows exactly four lints (`result_large_err`,
 `too_many_arguments`, `type_complexity`, `enum_variant_names`), each with a

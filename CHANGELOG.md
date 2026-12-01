@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- CodSpeed benchmarks (`codspeed.yml`, `bench/codspeed/`) for compile time
+  and for the run time of the GC workloads, run on every pull request and push
+  to `main` by `.github/workflows/codspeed.yml` on a CodSpeed macro runner.
+
 ## [0.10.0] - 2026-12-01
 
 ### Added
