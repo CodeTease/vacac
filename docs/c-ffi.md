@@ -70,6 +70,8 @@ returning and unpin it when done. The public C-side declarations ship in
 ```c
 #include "vaca_gc.h"
 
+#include <stddef.h>
+
 static const char *held;
 
 void retain(const char *text) {
@@ -96,6 +98,8 @@ root scanner instead of pinning each field:
 ```c
 #include "vaca_gc.h"
 
+#include <stddef.h>
+
 typedef struct {
     const char *name;
     const void *vector;
@@ -105,7 +109,7 @@ static Holder holder;
 static vaca_gc_root *holder_root;
 
 static void scan_holder(const void *address) {
-    const Holder *value = address;
+    const Holder *value = (const Holder *)address;
     vaca_gc_mark_address(value->name);
     vaca_gc_mark_address(value->vector);
 }
@@ -113,6 +117,9 @@ static void scan_holder(const void *address) {
 void hold(const char *name, const void *vector) {
     holder.name = name;
     holder.vector = vector;
+    /* A null handle is a no-op, so the first call is safe and repeated calls
+       replace the earlier registration instead of stacking a second root. */
+    vaca_gc_root_unregister(holder_root);
     holder_root = vaca_gc_root_register(&holder, scan_holder);
 }
 
@@ -128,7 +135,9 @@ The scanner runs during every collection with the address passed to
 address, and it must not allocate, trigger a collection, or register or
 unregister roots. Keep the registered address and callback valid until
 `vaca_gc_root_unregister` is called, and unregister before freeing the C
-storage. A registered root keeps its marked allocations reachable while it
+storage. Passing a null handle is a no-op, so a release path may run before the
+first registration and re-registration may drop the previous handle. A
+registered root keeps its marked allocations reachable while it
 remains registered; it does not pin them permanently. The ordinary single-field
 pin/unpin hooks remain appropriate for short-lived native references.
 

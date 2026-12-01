@@ -64,7 +64,9 @@ int64_t vaca_gc_stat(int64_t field);
 /* Register a C-owned aggregate as a GC root. The address and scanner must stay
  * valid until vaca_gc_root_unregister() is called, and the scanner must mark the
  * aggregate's managed fields with vaca_gc_mark_address(). Returns a handle used
- * to unregister the root; registration does not pin the marked allocations. */
+ * to unregister the root; registration does not pin the marked allocations.
+ * A NULL handle is ignored, so a release path may be called when no root is
+ * registered and a re-registration may drop the previous handle first. */
 vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan);
 void vaca_gc_root_unregister(vaca_gc_root *root);
 
