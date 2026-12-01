@@ -1828,9 +1828,22 @@ impl<'ctx> Codegen<'ctx> {
             .build_load(i64_type, capacity_slot, "read.to.string.current.capacity")
             .map_err(|error| error.to_string())?
             .into_int_value();
+        let required = self
+            .builder
+            .build_int_add(
+                length,
+                i64_type.const_int(1, false),
+                "read.to.string.required",
+            )
+            .map_err(|error| error.to_string())?;
         let is_full = self
             .builder
-            .build_int_compare(IntPredicate::SGE, length, capacity, "read.to.string.full")
+            .build_int_compare(
+                IntPredicate::SGE,
+                required,
+                capacity,
+                "read.to.string.full",
+            )
             .map_err(|error| error.to_string())?;
         self.builder
             .build_conditional_branch(is_full, grow, store)

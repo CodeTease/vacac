@@ -710,6 +710,34 @@ fn std_io_read_to_string_rejects_embedded_nul() {
 }
 
 #[test]
+fn std_io_read_to_string_reserves_space_for_the_terminator() {
+    let input = vec![b'a'; 4096];
+    let result = compile_and_run_with_stdin(
+        r#"
+        use std::io::read_to_string;
+        use std::str::{byte_at, str_len};
+
+        fn main() -> i64 {
+            let contents = match read_to_string() {
+                Ok(value) => { value },
+                Err(_) => { "" },
+            };
+            if str_len(contents) != 4096 { return 1; }
+            let index = 0;
+            while index < 4096 {
+                if byte_at(contents, index) != 97 { return 3; }
+                index = index + 1;
+            }
+            0
+        }
+        "#,
+        "stdlib-io-read-to-string-capacity",
+        &input,
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn std_fs_reads_writes_and_reports_text_errors() {
     let directory = std::env::temp_dir().join(format!(
         "vacac-stdlib-fs-{}-{}",
