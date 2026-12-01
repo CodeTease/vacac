@@ -530,15 +530,24 @@ impl Checker {
                 span,
             } => {
                 let left_type = self.check_expr(left, false)?;
-                if matches!(op, BinaryOp::And | BinaryOp::Or) {
-                    // The right operand is evaluated conditionally; treating it
-                    // as a separate point keeps its uses reachable from the left
-                    // operand either way, which is conservative and sound.
+                let short_circuit_join = if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    // The right operand is evaluated conditionally. Keep a direct
+                    // path from the left operand to the continuation so it stays
+                    // reachable when the right operand cannot complete.
+                    let join = self.nll.new_node();
+                    self.nll.link_current(join);
                     let rhs = self.nll.new_node();
                     self.nll.link_current(rhs);
                     self.nll.set_current(Some(rhs));
-                }
+                    Some(join)
+                } else {
+                    None
+                };
                 let right_type = self.check_expr(right, false)?;
+                if let Some(join) = short_circuit_join {
+                    self.nll.link_current(join);
+                    self.nll.set_current(Some(join));
+                }
                 if left_type != right_type {
                     return Err(at(
                         *span,
