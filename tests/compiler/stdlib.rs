@@ -261,6 +261,46 @@ fn math_helpers_wrap_llvm_floating_point_intrinsics() {
 }
 
 #[test]
+fn math_integer_helpers_and_constants_work() {
+    let result = compile_and_run(
+        r#"
+        use std::math::{E, I64_MAX, I64_MIN, PI, clamp, div_euclid, gcd, is_even, lcm, pow_i64, rem_euclid, sign};
+
+        fn main() -> i64 {
+            if gcd(48, 18) != 6 || gcd(-48, 18) != 6 || gcd(0, 0) != 0 { return 1; }
+            if lcm(4, 6) != 12 || lcm(-4, 6) != 12 || lcm(0, 6) != 0 { return 2; }
+            if clamp(5, 1, 3) != 3 || clamp(-1, 1, 3) != 1 || clamp(2, 1, 3) != 2 { return 3; }
+            if sign(-5) != -1 || sign(0) != 0 || sign(5) != 1 { return 4; }
+            if !is_even(4) || is_even(5) { return 5; }
+            if div_euclid(-7, 3) != -3 || rem_euclid(-7, 3) != 2 { return 6; }
+            if div_euclid(7, -3) != -2 || rem_euclid(7, -3) != 1 { return 7; }
+            if pow_i64(2, 10) != 1024 || pow_i64(0, 0) != 1 { return 8; }
+            if I64_MIN + I64_MAX + 1 != 0 { return 9; }
+            if PI < 3.14 || PI > 3.15 { return 10; }
+            if E < 2.71 || E > 2.72 { return 11; }
+            0
+        }
+        "#,
+        "stdlib-math-integers",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn math_invalid_clamp_and_negative_exponent_trap() {
+    for (expression, label) in [("clamp(0, 5, 1)", "clamp"), ("pow_i64(2, -1)", "pow")] {
+        let result = compile_and_run(
+            &format!(
+                "use std::math::{{{}}};\nfn main() -> i64 {{ let value = {expression}; 0 }}\n",
+                if label == "clamp" { "clamp" } else { "pow_i64" }
+            ),
+            &format!("stdlib-math-trap-{label}"),
+        );
+        assert_eq!(result.status.code(), Some(1), "{label}");
+    }
+}
+
+#[test]
 fn math_float_transcendentals_and_special_operations_work() {
     let result = compile_and_run(
         r#"

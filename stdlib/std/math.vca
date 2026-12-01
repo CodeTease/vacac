@@ -1,3 +1,10 @@
+use std::process::exit;
+
+pub const I64_MIN: i64 = -9223372036854775808;
+pub const I64_MAX: i64 = 9223372036854775807;
+pub const PI: f64 = 3.141592653589793;
+pub const E: f64 = 2.718281828459045;
+
 pub fn abs(value: i64) -> i64 {
     if value < 0 { -value } else { value }
 }
@@ -8,6 +15,76 @@ pub fn min(left: i64, right: i64) -> i64 {
 
 pub fn max(left: i64, right: i64) -> i64 {
     if left > right { left } else { right }
+}
+
+pub fn gcd(left: i64, right: i64) -> i64 {
+    let first = abs(left);
+    let second = abs(right);
+    while second != 0 {
+        let remainder = first % second;
+        first = second;
+        second = remainder;
+    }
+    first
+}
+
+pub fn lcm(left: i64, right: i64) -> i64 {
+    if left == 0 || right == 0 {
+        return 0;
+    }
+    let value = (left / gcd(left, right)) * right;
+    abs(value)
+}
+
+pub fn clamp(value: i64, low: i64, high: i64) -> i64 {
+    if low > high {
+        exit(1);
+    }
+    if value < low {
+        low
+    } else {
+        if value > high { high } else { value }
+    }
+}
+
+pub fn sign(value: i64) -> i64 {
+    if value < 0 { -1 } else { if value > 0 { 1 } else { 0 } }
+}
+
+pub fn is_even(value: i64) -> bool {
+    value % 2 == 0
+}
+
+pub fn div_euclid(left: i64, right: i64) -> i64 {
+    let quotient = left / right;
+    let remainder = left % right;
+    if remainder < 0 {
+        if right > 0 { quotient - 1 } else { quotient + 1 }
+    } else {
+        quotient
+    }
+}
+
+pub fn rem_euclid(left: i64, right: i64) -> i64 {
+    let remainder = left % right;
+    if remainder < 0 {
+        if right > 0 { remainder + right } else { remainder - right }
+    } else {
+        remainder
+    }
+}
+
+pub fn pow_i64(base: i64, exponent: i64) -> i64 {
+    if exponent < 0 {
+        exit(1);
+    }
+    let result = 1;
+    let index = 0;
+    while index < exponent {
+        result = result * base;
+        index = index + 1;
+    }
+    result
 }
 
 pub fn to_f64(value: i64) -> f64 {
