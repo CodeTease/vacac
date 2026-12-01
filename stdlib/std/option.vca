@@ -1,0 +1,27 @@
+pub fn option_is_some<T>(value: Option<T>) -> bool {
+    match value {
+        Some(_) => { true },
+        None => { false },
+    }
+}
+
+pub fn option_unwrap_or<T>(value: Option<T>, fallback: T) -> T {
+    match value {
+        Some(inner) => { inner },
+        None => { fallback },
+    }
+}
+
+pub fn option_map<T, U>(value: Option<T>, map: fn(T) -> U) -> Option<U> {
+    match value {
+        Some(inner) => { Some(map(inner)) },
+        None => { None },
+    }
+}
+
+pub fn option_ok_or<T, E>(value: Option<T>, error: E) -> Result<T, E> {
+    match value {
+        Some(inner) => { Ok(inner) },
+        None => { Err(error) },
+    }
+}

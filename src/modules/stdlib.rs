@@ -6,6 +6,8 @@ pub(super) const ROOT: &str = "<stdlib>/std/mod.vca";
 
 pub(super) fn files() -> Vec<(PathBuf, &'static str)> {
     [
+        ("option.vca", include_str!("../../stdlib/std/option.vca")),
+        ("result.vca", include_str!("../../stdlib/std/result.vca")),
         ("str.vca", include_str!("../../stdlib/std/str.vca")),
         ("vec.vca", include_str!("../../stdlib/std/vec.vca")),
         ("math.vca", include_str!("../../stdlib/std/math.vca")),

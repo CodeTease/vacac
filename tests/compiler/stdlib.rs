@@ -261,6 +261,36 @@ fn math_helpers_wrap_llvm_floating_point_intrinsics() {
 }
 
 #[test]
+fn option_and_result_helpers_cover_common_flows() {
+    let result = compile_and_run(
+        r#"
+        use std::option::{option_is_some, option_map, option_ok_or, option_unwrap_or};
+        use std::result::{result_is_ok, result_unwrap_or};
+
+        fn main() -> i64 {
+            let nothing: Option<i64> = None;
+            if !option_is_some(Some(1)) || option_is_some(nothing) { return 1; }
+            if option_unwrap_or(Some(3), 9) != 3 { return 2; }
+            if option_unwrap_or(nothing, 9) != 9 { return 3; }
+            let mapped = option_map(Some(4), fn(value: i64) -> i64 { value + 1 });
+            if option_unwrap_or(mapped, 0) != 5 { return 4; }
+            let mapped_none = option_map(nothing, fn(value: i64) -> i64 { value + 1 });
+            if option_is_some(mapped_none) { return 5; }
+            let ok = option_ok_or(Some(7), "missing");
+            if !result_is_ok(ok) { return 6; }
+            if result_unwrap_or(ok, 0) != 7 { return 7; }
+            let bad = option_ok_or(nothing, "missing");
+            if result_is_ok(bad) { return 8; }
+            if result_unwrap_or(bad, 11) != 11 { return 9; }
+            0
+        }
+        "#,
+        "stdlib-option-result",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn math_integer_helpers_and_constants_work() {
     let result = compile_and_run(
         r#"
