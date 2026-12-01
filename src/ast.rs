@@ -9,7 +9,12 @@ pub fn is_prelude_enum(name: &str, short_name: &str) -> bool {
 
 /// Standard-library types whose representation is private outside `std`.
 pub fn is_std_opaque_struct(name: &str) -> bool {
-    name == "std::collections::HashMap" || name.starts_with("std::collections::HashMap::<")
+    matches!(
+        name,
+        "std::collections::HashMap" | "std::collections::HashSet" | "std::collections::Deque"
+    ) || name.starts_with("std::collections::HashMap::<")
+        || name.starts_with("std::collections::HashSet::<")
+        || name.starts_with("std::collections::Deque::<")
 }
 
 /// Compiler-provided primitives behind the Vaca-written standard library.

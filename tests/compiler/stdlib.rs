@@ -675,6 +675,82 @@ fn hash_map_supports_collisions_resizing_replacement_and_removal() {
 }
 
 #[test]
+fn hash_map_traversal_hash_set_and_deque_helpers_work() {
+    let result = compile_and_run(
+        r#"
+        use std::collections::{Deque, HashMap, HashSet, deque_clear, deque_get, deque_is_empty, deque_len, deque_new, deque_pop_back, deque_pop_front, deque_push_back, deque_push_front, hash_map_clear, hash_map_entries, hash_map_insert, hash_map_is_empty, hash_map_keys, hash_map_new, hash_map_values, hash_set_clear, hash_set_contains, hash_set_insert, hash_set_is_empty, hash_set_len, hash_set_new, hash_set_remove, hash_set_values};
+        use std::vec::vec_sort;
+
+        fn main() -> i64 {
+            let map: HashMap<i64, str> = hash_map_new();
+            hash_map_insert(map, 3, "c");
+            hash_map_insert(map, 1, "a");
+            hash_map_insert(map, 2, "b");
+            let keys = hash_map_keys(map);
+            vec_sort(keys);
+            if len(keys) != 3 || keys[0] != 1 || keys[2] != 3 { return 1; }
+            let values = hash_map_values(map);
+            if len(values) != 3 { return 2; }
+            let entries = hash_map_entries(map);
+            if len(entries) != 3 { return 3; }
+            let total = 0;
+            for entry in entries {
+                let (key, _) = entry;
+                total = total + key;
+            }
+            if total != 6 { return 4; }
+            if hash_map_is_empty(map) { return 5; }
+            hash_map_clear(map);
+            if !hash_map_is_empty(map) || len(hash_map_keys(map)) != 0 { return 6; }
+
+            let set: HashSet<str> = hash_set_new();
+            if !hash_set_insert(set, "a") || hash_set_insert(set, "a") { return 7; }
+            if !hash_set_contains(set, "a") || hash_set_contains(set, "b") { return 8; }
+            if hash_set_len(set) != 1 { return 9; }
+            if !hash_set_remove(set, "a") || hash_set_remove(set, "a") { return 10; }
+            if !hash_set_is_empty(set) { return 11; }
+            hash_set_insert(set, "x");
+            hash_set_insert(set, "y");
+            let set_values = hash_set_values(set);
+            if len(set_values) != 2 { return 12; }
+            hash_set_clear(set);
+            if !hash_set_is_empty(set) { return 13; }
+
+            let queue: Deque<i64> = deque_new();
+            deque_push_back(queue, 2);
+            deque_push_front(queue, 1);
+            deque_push_back(queue, 3);
+            if deque_len(queue) != 3 { return 14; }
+            let front = match deque_pop_front(queue) { Some(v) => { v }, None => { -1 } };
+            let back = match deque_pop_back(queue) { Some(v) => { v }, None => { -1 } };
+            if front != 1 || back != 3 { return 15; }
+            let middle = match deque_get(queue, 0) { Some(v) => { v }, None => { -1 } };
+            if middle != 2 { return 16; }
+            deque_clear(queue);
+            if !deque_is_empty(queue) { return 17; }
+
+            let many: Deque<i64> = deque_new();
+            let index = 0;
+            while index < 100 {
+                deque_push_back(many, index);
+                index = index + 1;
+            }
+            index = 0;
+            while index < 50 {
+                let value = match deque_pop_front(many) { Some(v) => { v }, None => { -1 } };
+                if value != index { return 18; }
+                index = index + 1;
+            }
+            if deque_len(many) != 50 { return 19; }
+            0
+        }
+        "#,
+        "stdlib-collections-traversal",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn hash_map_string_keys_with_shared_suffix_spread_across_initial_buckets() {
     let result = compile_and_run(
         r#"

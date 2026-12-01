@@ -1,8 +1,8 @@
 use std::cmp::Eq;
 use std::hash::Hash;
-use std::vec::vec_clear;
+use std::vec::{vec_clear, vec_insert, vec_remove};
 
-pub enum Bucket<K, V> {
+enum Bucket<K, V> {
     Empty,
     Occupied(i64, K, V),
     Tombstone,
@@ -113,6 +113,51 @@ pub fn hash_map_remove<K: Eq + Hash, V>(map: HashMap<K, V>, key: K) -> Option<V>
         occupied[0] = occupied[0] - 1;
     }
     result
+}
+
+pub fn hash_map_keys<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<K> {
+    let result: Vec<K> = vec_new();
+    for bucket in map.slots {
+        match bucket {
+            Bucket::Occupied(_, key, _) => { vec_push(result, key); () },
+            _ => { () },
+        };
+    }
+    result
+}
+
+pub fn hash_map_values<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<V> {
+    let result: Vec<V> = vec_new();
+    for bucket in map.slots {
+        match bucket {
+            Bucket::Occupied(_, _, value) => { vec_push(result, value); () },
+            _ => { () },
+        };
+    }
+    result
+}
+
+pub fn hash_map_entries<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<(K, V)> {
+    let result: Vec<(K, V)> = vec_new();
+    for bucket in map.slots {
+        match bucket {
+            Bucket::Occupied(_, key, value) => { vec_push(result, (key, value)); () },
+            _ => { () },
+        };
+    }
+    result
+}
+
+pub fn hash_map_clear<K: Eq + Hash, V>(map: HashMap<K, V>) -> unit {
+    let slots = map.slots;
+    let occupied = map.occupied;
+    let capacity = len(slots);
+    hash_map_fill(slots, capacity);
+    occupied[0] = 0;
+}
+
+pub fn hash_map_is_empty<K: Eq + Hash, V>(map: HashMap<K, V>) -> bool {
+    hash_map_len(map) == 0
 }
 
 fn hash_map_fill<K: Eq + Hash, V>(slots: Vec<Bucket<K, V>>, count: i64) -> unit {
@@ -229,4 +274,153 @@ fn hash_map_put<K: Eq + Hash, V>(
         occupied[0] = occupied[0] + 1;
         None
     }
+}
+
+pub struct HashSet<K: Eq + Hash> {
+    map: HashMap<K, bool>,
+}
+
+pub fn hash_set_new<K: Eq + Hash>() -> HashSet<K> {
+    HashSet::<K> { map: hash_map_new::<K, bool>() }
+}
+
+pub fn hash_set_insert<K: Eq + Hash>(set: HashSet<K>, value: K) -> bool {
+    match hash_map_insert(set.map, value, true) {
+        Some(_) => { false },
+        None => { true },
+    }
+}
+
+pub fn hash_set_contains<K: Eq + Hash>(set: HashSet<K>, value: K) -> bool {
+    hash_map_contains_key(set.map, value)
+}
+
+pub fn hash_set_remove<K: Eq + Hash>(set: HashSet<K>, value: K) -> bool {
+    match hash_map_remove(set.map, value) {
+        Some(_) => { true },
+        None => { false },
+    }
+}
+
+pub fn hash_set_len<K: Eq + Hash>(set: HashSet<K>) -> i64 {
+    hash_map_len(set.map)
+}
+
+pub fn hash_set_is_empty<K: Eq + Hash>(set: HashSet<K>) -> bool {
+    hash_map_is_empty(set.map)
+}
+
+pub fn hash_set_clear<K: Eq + Hash>(set: HashSet<K>) -> unit {
+    hash_map_clear(set.map)
+}
+
+pub fn hash_set_values<K: Eq + Hash>(set: HashSet<K>) -> Vec<K> {
+    hash_map_keys(set.map)
+}
+
+pub struct Deque<T> {
+    values: Vec<T>,
+    state: Vec<i64>,
+}
+
+pub fn deque_new<T>() -> Deque<T> {
+    let values: Vec<T> = vec_new();
+    let state: Vec<i64> = vec_new();
+    vec_push(state, 0);
+    Deque::<T> { values: values, state: state }
+}
+
+pub fn deque_len<T>(queue: Deque<T>) -> i64 {
+    len(queue.values) - queue.state[0]
+}
+
+pub fn deque_is_empty<T>(queue: Deque<T>) -> bool {
+    deque_len(queue) == 0
+}
+
+pub fn deque_push_back<T>(queue: Deque<T>, value: T) -> unit {
+    vec_push(queue.values, value);
+}
+
+pub fn deque_push_front<T>(queue: Deque<T>, value: T) -> unit {
+    let head = queue.state[0];
+    if head > 0 {
+        queue.state[0] = head - 1;
+        queue.values[head - 1] = value;
+    } else {
+        vec_insert(queue.values, 0, value);
+    }
+}
+
+pub fn deque_pop_front<T>(queue: Deque<T>) -> Option<T> {
+    let head = queue.state[0];
+    let length = len(queue.values);
+    if head >= length {
+        return None;
+    }
+    let value = queue.values[head];
+    let next = head + 1;
+    if next == length {
+        vec_clear(queue.values);
+        queue.state[0] = 0;
+    } else {
+        queue.state[0] = next;
+        if next >= length / 2 {
+            deque_compact(queue.values, queue.state);
+        }
+    }
+    Some(value)
+}
+
+pub fn deque_pop_back<T>(queue: Deque<T>) -> Option<T> {
+    let head = queue.state[0];
+    let length = len(queue.values);
+    if length <= head {
+        return None;
+    }
+    let value = queue.values[length - 1];
+    vec_remove(queue.values, length - 1);
+    let remaining = len(queue.values);
+    if remaining == head {
+        vec_clear(queue.values);
+        queue.state[0] = 0;
+    } else {
+        if head > 0 && head >= remaining / 2 {
+            deque_compact(queue.values, queue.state);
+        }
+    }
+    Some(value)
+}
+
+pub fn deque_get<T>(queue: Deque<T>, index: i64) -> Option<T> {
+    let length = deque_len(queue);
+    if index < 0 || index >= length {
+        None
+    } else {
+        Some(queue.values[queue.state[0] + index])
+    }
+}
+
+pub fn deque_clear<T>(queue: Deque<T>) -> unit {
+    vec_clear(queue.values);
+    queue.state[0] = 0;
+}
+
+fn deque_compact<T>(values: Vec<T>, state: Vec<i64>) -> unit {
+    let head = state[0];
+    if head == 0 {
+        return;
+    }
+    let length = len(values);
+    let compacted: Vec<T> = vec_new();
+    let index = head;
+    while index < length {
+        vec_push(compacted, values[index]);
+        index = index + 1;
+    }
+    vec_clear(values);
+    for value in compacted {
+        vec_push(values, value);
+    }
+    state[0] = 0;
 }
