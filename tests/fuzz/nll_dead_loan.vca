@@ -1,0 +1,8 @@
+// A reference binding that is never used holds no loan after its statement, so
+// the write is allowed by the non-lexical borrow checker.
+fn main() -> i64 {
+    let value = 1;
+    const reference: &mut i64 = &mut value;
+    value = 2;
+    value - 2
+}

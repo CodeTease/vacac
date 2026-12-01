@@ -43,15 +43,17 @@ additionally exercised with `--emit-llvm`.
 - Closure fixtures cover both a returned aggregate snapshot and a mutable
   counter whose aliases share environment state while separately created
   closures remain independent.
-- References are intentionally more limited than Rust: loans are lexical
-  (there is no NLL), references cannot be captured or stored in aggregates, and
-  lifetime contracts accept only the documented origins/propagation paths.
+- References are intentionally more limited than Rust: references cannot be
+  captured or stored in aggregates, and lifetime contracts accept only the
+  documented origins/propagation paths. Loans are non-lexical: a loan ends at
+  the last use of the references derived from it, so a discarded reference
+  holds no loan while a use later in a loop keeps it live across the back edge.
   The fixtures check shared and mutable reborrows, named mutable returns, and
   representative rejected origins/aliases. A child reborrow blocks overlapping
-  access through its parent until the child's lexical scope ends, while
-  disjoint field and constant-index projections remain usable. Place tracking
-  permits simultaneous work on known disjoint array indexes, but an unknown
-  index is treated as possibly overlapping an active loan.
+  access through its parent until the child's last use, while disjoint field
+  and constant-index projections remain usable. Place tracking permits
+  simultaneous work on known disjoint array indexes, but an unknown index is
+  treated as possibly overlapping an active loan.
 - The generic reproducer grows `Vec<T>` recursively until the documented
   512-concrete-instance limit is reached. Trait impls share that limit and
   overlapping impl targets are rejected before specialization. A separate case
