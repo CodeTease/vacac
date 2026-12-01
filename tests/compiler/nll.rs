@@ -324,6 +324,43 @@ fn assignment_target_stays_live_through_a_branching_rhs() {
     assert_eq!(result.status.code(), Some(0));
 }
 
+/// The array expression is evaluated once before the loop, so its reference
+/// uses are not reachable through the back edge; body uses still keep the loan
+/// live across it.
+#[test]
+fn array_iteration_ends_before_the_loop_body() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            for item in [*reference] {
+                value = 1;
+            }
+            value - 1
+        }
+        "#,
+        "nll-for-array-bounds-before-body",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            for item in [*reference] {
+                value = 1;
+                let seen = *reference;
+            }
+            0
+        }
+        "#,
+        "nll-for-array-body-use",
+        "cannot access `value` while it is mutably borrowed",
+    );
+}
+
 /// Range bounds are evaluated once before the loop, so their uses must not be
 /// reachable through the loop body's back edge.
 #[test]

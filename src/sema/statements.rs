@@ -539,7 +539,7 @@ impl Checker {
                     ValueType::Vector(index) => self.vector_shapes[index].element,
                     _ => return Err(at(*span, "array iteration requires an array or vector")),
                 };
-                let header = self.nll.current().expect("statement point exists");
+                let header = self.nll.fork();
                 self.scopes
                     .push(HashMap::from([(name.clone(), ValueType::from(element))]));
                 self.immutable_scopes
