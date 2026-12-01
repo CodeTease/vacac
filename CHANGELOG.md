@@ -6,6 +6,106 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Standard-library completion finishes the corresponding roadmap item, covering
+the remaining text, vector, math, I/O, filesystem, environment, time, random,
+debugging, trait, and collection helpers.
+
+### Added
+
+- `std::option` and `std::result` helper modules: `option_is_some`,
+  `option_unwrap_or`, `option_map`, `option_ok_or`, `result_is_ok`, and
+  `result_unwrap_or`.
+- `std::str` text helpers: `trim`, `trim_start`, `trim_end`, `strip_prefix`,
+  `strip_suffix`, `split`, `split_whitespace`, `join`, `replace`, `rfind`,
+  `find_all`, `repeat`, `to_ascii_upper`, `to_ascii_lower`, `reverse`,
+  `char_count`, `parse_bool`, `is_empty`, and `to_string_bool`, plus
+  `to_string_radix`, `to_string_f64`, and `to_string_f32` formatting.
+  `split` with an empty separator yields Unicode scalar pieces, and `reverse`
+  preserves UTF-8 boundaries.
+- `std::vec` search and mutation helpers: `vec_contains`, `vec_index_of`,
+  `vec_reverse`, `vec_extend`, `vec_clone`, `vec_first`, `vec_last`,
+  `vec_is_empty`, `vec_fill`, `vec_binary_search`, and a public `vec_swap`.
+- `std::math` integer helpers `gcd`, `lcm`, `clamp`, `sign`, `is_even`,
+  `div_euclid`, `rem_euclid`, and `pow_i64`; the `I64_MIN`, `I64_MAX`, `PI`,
+  and `E` constants; integer/float conversions `to_f64`, `to_f32`, `to_i64`,
+  and `to_i64_lossy`; and `f64`/`f32` forms of `exp`, `ln`, `log2`, `log10`,
+  `sin`, `cos`, `tan`, `atan2`, `hypot`, and `copysign`. Truncation,
+  saturation, overflow, and trap behavior are documented.
+- `std::collections` traversal and containers: `hash_map_keys`,
+  `hash_map_values`, `hash_map_entries`, `hash_map_clear`, and
+  `hash_map_is_empty`; a `HashSet<K: Eq + Hash>` backed by `HashMap<K, bool>`;
+  and a `Deque<T>` with front/back push, pop, get, and clear.
+- `std::fs` path operations: `exists`, `remove_file`, `rename`,
+  `append_string`, `read_dir`, `create_dir`, and `remove_dir`. `read_dir`
+  returns direct child names without `.` or `..`, and `append_string` creates
+  the destination when needed.
+- `std::env::var`, `std::env::current_dir`, `std::io::read_to_string`,
+  `std::io::write_err`, and `std::io::flush`.
+- `std::time::monotonic_millis`/`sleep_millis`,
+  `std::random::next_i64`/`range`, and
+  `std::debug::assert`/`assert_eq`/`panic`. Debug helpers write to stderr and
+  exit 1.
+- `Ord for bool`, `Eq` and `Hash` for `Option<T>` and `Vec<T>` when their
+  element types implement the corresponding trait, and generic
+  `std::cmp::min_of`/`max_of`.
+- Generic call type arguments are now inferred from an expected return type when
+  no turbofish is supplied, so helpers such as `hash_map_new()` and
+  `vec_new()` work when the binding or result type provides the element types.
+- A native `runtime/stdlib.c` support layer for directory, clock, sleeping,
+  random, path, environment, and stderr/flush helpers, embedded and linked into
+  executable and `--run` builds in both GC modes.
+- The standard-library guide documents every new module, `examples/stdlib.vca`
+  exercises the completed surface, and `tests/compiler/stdlib.rs` covers the new
+  helpers including filesystem and environment edge cases.
+
+### Changed
+
+- Standard-library globals are pruned with unused functions and impls before
+  semantic analysis and generic specialization, so unreachable constants no
+  longer reach the specialized program.
+- Native standard-library symbols use the reserved `vaca_std_*` prefix, checked
+  by semantic analysis and generic specialization in every GC mode.
+- `runtime/stdlib.c` is linked only when the emitted module references an
+  undeclared `vaca_std_*` helper; precise builds still link `runtime/gc.c`.
+  `--check` and `--emit-llvm` declare the ABI without linking either runtime.
+- Root user functions may not use C library names reserved by the native
+  standard-library runtime: `access`, `clock_gettime`, `closedir`, `fclose`,
+  `fflush`, `fopen`, `fwrite`, `getcwd`, `getenv`, `getpid`, `memcpy`, `mkdir`,
+  `nanosleep`, `opendir`, `readdir`, `remove`, `rename`, `rmdir`, `strlen`, and
+  `unlink`. `clock_gettime` and `getenv` keep the precise-GC diagnostic when
+  that runtime is active.
+- `std::io::IoError` no longer has the unused `Closed` variant, and
+  `std::env::ArgsError` is a struct with an `index` field instead of a
+  single-variant enum. `HashMap`, `HashSet`, and `Deque` keep their
+  representation private to `std`.
+- Compiler-provided `__std_*` primitives now live in a single
+  `src/intrinsics.rs` declaration table shared by semantic analysis and generic
+  specialization.
+
+### Fixed
+
+- `gcd` uses nonpositive magnitudes so `i64::MIN` stays representable, returns
+  1 for a `-1` divisor, and traps only when the result itself overflows.
+- `hypot` and `hypot_f32` return infinity for infinite inputs and propagate NaN
+  instead of producing `0/0` in the scaling path.
+- `pow_i64` returns the special bases `0`, `1`, and `-1` without iterating to
+  the exponent, so very large exponents finish promptly.
+- Composite `Hash` implementations mask each element before FNV mixing, so
+  hashing `i64::MIN`, `i64::MAX`, and other extremes no longer traps on signed
+  multiplication.
+- `read_to_string` reserves space for the NUL terminator and drains the rest of
+  stdin after reporting an embedded NUL, so a following `read_line` sees EOF
+  instead of leftover input.
+- `current_dir` retries `getcwd` with a larger buffer when the path exceeds the
+  initial allocation, and environment values are copied into managed storage
+  instead of pointing into libc's environment buffer.
+- `read_dir` streams each directory entry once instead of reopening and
+  rescanning the directory for every name.
+- `remove_file` uses `unlink`, so it removes files and symbolic links but never
+  deletes empty directories; use `remove_dir` for directories.
+
 ## [0.11.0] - 2026-12-02
 
 ### Added
