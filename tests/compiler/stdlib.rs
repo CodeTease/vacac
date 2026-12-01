@@ -688,18 +688,23 @@ fn std_io_reads_all_stdin_and_writes_stderr() {
 fn std_io_read_to_string_rejects_embedded_nul() {
     let result = compile_and_run_with_stdin(
         r#"
-        use std::io::{read_to_string, IoError};
+        use std::io::{read_line, read_to_string, IoError};
 
         fn main() -> i64 {
-            match read_to_string() {
+            let status = match read_to_string() {
                 Ok(_) => { 1 },
                 Err(IoError::InvalidText) => { 0 },
                 Err(_) => { 2 },
+            };
+            if status != 0 { return status; }
+            match read_line() {
+                Ok(None) => { 0 },
+                _ => { 3 },
             }
         }
         "#,
         "stdlib-io-read-to-string-nul",
-        b"a\0b",
+        b"a\0b\nnext",
     );
     assert_eq!(result.status.code(), Some(0));
 }

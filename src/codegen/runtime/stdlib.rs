@@ -1706,6 +1706,12 @@ impl<'ctx> Codegen<'ctx> {
         let invalid = self
             .context
             .append_basic_block(read_to_string, "read.to.string.invalid");
+        let discard = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.discard");
+        let discard_next = self
+            .context
+            .append_basic_block(read_to_string, "read.to.string.discard.next");
         let read_error = self
             .context
             .append_basic_block(read_to_string, "read.to.string.error");
@@ -1808,7 +1814,7 @@ impl<'ctx> Codegen<'ctx> {
             )
             .map_err(|error| error.to_string())?;
         self.builder
-            .build_conditional_branch(at_nul, invalid, full)
+            .build_conditional_branch(at_nul, discard, full)
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(full);
@@ -1960,6 +1966,32 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
         self.builder
             .build_return(Some(&i64_type.const_zero()))
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(discard);
+        let discarded = self
+            .builder
+            .build_call(getchar, &[], "read.to.string.discard.getchar")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("getchar returned void")?
+            .into_int_value();
+        let at_eof = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                discarded,
+                i32_type.const_all_ones(),
+                "read.to.string.discard.eof",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(at_eof, invalid, discard_next)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(discard_next);
+        self.builder
+            .build_unconditional_branch(discard)
             .map_err(|error| error.to_string())?;
 
         for (block, status, label) in [
