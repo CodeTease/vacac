@@ -57,7 +57,11 @@ string results outside the heap are still borrowed from C; C owns their lifetime
 Rebuilding an existing native integration with the default precise mode changes
 its retention contract: any managed address kept after a call must be pinned or
 covered by a registered root, even if an older leak-until-exit build allowed the
-native code to retain it without those hooks.
+native code to retain it without those hooks. The native source can keep
+compiling unchanged, so this is a silent migration risk. Non-moving allocation
+keeps an address numerically stable but does not keep the allocation alive; once
+the collector reclaims it, later native reads or writes through the old address
+are invalid and its storage can be reused.
 
 Native code that retains a managed address after the call can pin it before
 returning and unpin it when done. The public C-side declarations ship in
