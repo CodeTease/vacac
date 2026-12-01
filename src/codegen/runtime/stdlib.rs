@@ -3039,6 +3039,15 @@ impl<'ctx> Codegen<'ctx> {
             None,
         );
         let entry = self.context.append_basic_block(current_dir, "entry");
+        let try_block = self
+            .context
+            .append_basic_block(current_dir, "current.dir.try");
+        let grow = self
+            .context
+            .append_basic_block(current_dir, "current.dir.grow");
+        let check = self
+            .context
+            .append_basic_block(current_dir, "current.dir.check");
         let available = self
             .context
             .append_basic_block(current_dir, "current.dir.available");
@@ -3051,19 +3060,39 @@ impl<'ctx> Codegen<'ctx> {
             .ok_or("missing current directory output slot")?
             .into_pointer_value();
         let i8_type = self.context.i8_type();
+        let capacity_slot = self
+            .builder
+            .build_alloca(i64_type, "current.dir.capacity")
+            .map_err(|error| error.to_string())?;
+        let buffer_slot = self
+            .builder
+            .build_alloca(pointer, "current.dir.buffer")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(capacity_slot, i64_type.const_int(4096, false))
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(try_block)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(try_block);
+        let capacity = self
+            .builder
+            .build_load(i64_type, capacity_slot, "current.dir.try.capacity")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
         let buffer = self
             .builder
-            .build_array_alloca(
-                i8_type,
-                i64_type.const_int(4096, false),
-                "current.dir.buffer",
-            )
+            .build_array_alloca(i8_type, capacity, "current.dir.buffer.value")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(buffer_slot, buffer)
             .map_err(|error| error.to_string())?;
         let status = self
             .builder
             .build_call(
                 current_dir_native,
-                &[buffer.into(), i64_type.const_int(4096, false).into()],
+                &[buffer.into(), capacity.into()],
                 "current.dir.status",
             )
             .map_err(|error| error.to_string())?
@@ -3071,6 +3100,41 @@ impl<'ctx> Codegen<'ctx> {
             .basic()
             .ok_or("current directory helper returned void")?
             .into_int_value();
+        let range_error = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                i64_type.const_int(2, false),
+                "current.dir.range.error",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(range_error, grow, check)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(grow);
+        let capacity = self
+            .builder
+            .build_load(i64_type, capacity_slot, "current.dir.grow.capacity")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let new_capacity = self
+            .builder
+            .build_int_mul(
+                capacity,
+                i64_type.const_int(2, false),
+                "current.dir.new.capacity",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(capacity_slot, new_capacity)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(try_block)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(check);
         let failed = self
             .builder
             .build_int_compare(
@@ -3085,6 +3149,11 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(available);
+        let buffer = self
+            .builder
+            .build_load(pointer, buffer_slot, "current.dir.available.buffer")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
         let strlen = self
             .module
             .get_function("strlen")
@@ -3138,7 +3207,7 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_phi(i64_type, "current.dir.result")
             .map_err(|error| error.to_string())?;
-        result.add_incoming(&[(&status, entry), (&success, available)]);
+        result.add_incoming(&[(&status, check), (&success, available)]);
         let result = result.as_basic_value();
         self.builder
             .build_return(Some(&result))
