@@ -19,6 +19,11 @@ struct Specializer {
     global_declarations: HashMap<String, GlobalDecl>,
     module_context: String,
     current_return_type: Option<Type>,
+    /// Expected type for the immediate call expression being specialized.
+    /// `process_expr_with_expected` sets this only for `Expr::Call`; the call
+    /// branch takes it before traversing arguments so nested calls cannot
+    /// accidentally inherit the outer expectation.
+    expected_call_return: Option<Type>,
     generic_functions: HashMap<String, Function>,
     generic_structs: HashMap<String, StructDecl>,
     generic_enums: HashMap<String, EnumDecl>,
@@ -100,6 +105,7 @@ pub(super) fn monomorphize(
             .collect(),
         module_context: String::new(),
         current_return_type: None,
+        expected_call_return: None,
         generic_functions: program
             .functions
             .iter()
