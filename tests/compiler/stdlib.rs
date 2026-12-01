@@ -577,6 +577,53 @@ fn std_fs_reads_writes_and_reports_text_errors() {
 }
 
 #[test]
+fn std_fs_supports_paths_directories_append_and_rename() {
+    let directory = std::env::temp_dir().join(format!(
+        "vacac-stdlib-fs-{}-{}",
+        std::process::id(),
+        "paths"
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    let first = directory.join("a.txt");
+    let second = directory.join("b.txt");
+    let missing = directory.join("missing");
+    let directory_text = directory.to_string_lossy();
+    let first_text = first.to_string_lossy();
+    let second_text = second.to_string_lossy();
+    let missing_text = missing.to_string_lossy();
+    let source = format!(
+        r#"
+        use std::fs::{{append_string, create_dir, exists, read_dir, read_to_string, remove_dir, remove_file, rename, write_string}};
+        use std::io::IoError;
+        use std::vec::vec_sort;
+
+        fn main() -> i64 {{
+            if exists("{directory_text}") {{ return 1; }}
+            if match create_dir("{directory_text}") {{ Ok(_) => {{ false }}, Err(_) => {{ true }} }} {{ return 2; }}
+            if !exists("{directory_text}") {{ return 3; }}
+            if match write_string("{first_text}", "hello") {{ Ok(_) => {{ false }}, Err(_) => {{ true }} }} {{ return 4; }}
+            if match append_string("{first_text}", " world") {{ Ok(_) => {{ false }}, Err(_) => {{ true }} }} {{ return 5; }}
+            let contents = match read_to_string("{first_text}") {{ Ok(value) => {{ value }}, Err(_) => {{ "" }} }};
+            if contents != "hello world" {{ return 6; }}
+            if match rename("{first_text}", "{second_text}") {{ Ok(_) => {{ false }}, Err(_) => {{ true }} }} {{ return 7; }}
+            if exists("{first_text}") || !exists("{second_text}") {{ return 8; }}
+            let names = match read_dir("{directory_text}") {{ Ok(value) => {{ value }}, Err(_) => {{ let empty: Vec<str> = vec_new(); empty }} }};
+            vec_sort(names);
+            if len(names) != 1 || names[0] != "b.txt" {{ return 9; }}
+            if match remove_file("{second_text}") {{ Ok(_) => {{ false }}, Err(_) => {{ true }} }} {{ return 10; }}
+            if match remove_dir("{directory_text}") {{ Ok(_) => {{ false }}, Err(_) => {{ true }} }} {{ return 11; }}
+            if exists("{directory_text}") {{ return 12; }}
+            if match read_dir("{missing_text}") {{ Ok(_) => {{ true }}, Err(IoError::Open) => {{ false }}, Err(_) => {{ true }} }} {{ return 13; }}
+            0
+        }}
+        "#
+    );
+    let result = compile_and_run(&source, "stdlib-fs-paths");
+    assert_eq!(result.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn std_env_args_and_process_exit_are_available() {
     let (directory, result) = run_compiler_with_args(
         r#"

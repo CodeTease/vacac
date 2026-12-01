@@ -35,3 +35,80 @@ pub fn write_string(path: str, contents: str) -> Result<unit, IoError> {
         }
     }
 }
+
+pub fn exists(path: str) -> bool {
+    __std_fs_exists(path) != 0
+}
+
+pub fn remove_file(path: str) -> Result<unit, IoError> {
+    if __std_fs_remove(path) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Path)
+    }
+}
+
+pub fn rename(from: str, to: str) -> Result<unit, IoError> {
+    if __std_fs_rename(from, to) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Path)
+    }
+}
+
+pub fn append_string(path: str, contents: str) -> Result<unit, IoError> {
+    let status = __std_fs_append(path, contents);
+    if status == 0 {
+        Ok(())
+    } else {
+        if status == 1 {
+            Err(IoError::Open)
+        } else {
+            Err(IoError::Write)
+        }
+    }
+}
+
+pub fn create_dir(path: str) -> Result<unit, IoError> {
+    if __std_fs_mkdir(path) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Path)
+    }
+}
+
+pub fn remove_dir(path: str) -> Result<unit, IoError> {
+    if __std_fs_rmdir(path) == 0 {
+        Ok(())
+    } else {
+        Err(IoError::Path)
+    }
+}
+
+/// Returns the direct children of `path`, excluding `.` and `..`. The order is
+/// whatever the operating system reports. Entries that are not valid UTF-8
+/// report `InvalidText`.
+pub fn read_dir(path: str) -> Result<Vec<str>, IoError> {
+    let count = __std_fs_dir_count(path);
+    if count < 0 {
+        return Err(if count == -1 { IoError::Open } else { IoError::Read });
+    }
+    let result: Vec<str> = vec_new();
+    let index = 0;
+    while index < count {
+        let name: str = "";
+        let status = __std_fs_dir_name(path, index, &raw mut name);
+        if status != 0 {
+            if status == 1 {
+                return Err(IoError::Open);
+            }
+            return Err(IoError::Read);
+        }
+        if !is_valid_utf8(name) {
+            return Err(IoError::InvalidText);
+        }
+        vec_push(result, name);
+        index = index + 1;
+    }
+    Ok(result)
+}

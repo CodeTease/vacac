@@ -355,6 +355,58 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         &[IntrinsicType::Str, IntrinsicType::Str],
         IntrinsicType::I64,
     ),
+    fixed(
+        "__std_fs_exists",
+        "std::fs",
+        &[IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_remove",
+        "std::fs",
+        &[IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_rename",
+        "std::fs",
+        &[IntrinsicType::Str, IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_append",
+        "std::fs",
+        &[IntrinsicType::Str, IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_mkdir",
+        "std::fs",
+        &[IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_rmdir",
+        "std::fs",
+        &[IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_dir_count",
+        "std::fs",
+        &[IntrinsicType::Str],
+        IntrinsicType::I64,
+    ),
+    fixed(
+        "__std_fs_dir_name",
+        "std::fs",
+        &[
+            IntrinsicType::Str,
+            IntrinsicType::I64,
+            IntrinsicType::StrSlot,
+        ],
+        IntrinsicType::I64,
+    ),
     fixed("__std_gc_collect", "std::gc", &[], IntrinsicType::Unit),
     fixed("__std_gc_is_precise", "std::gc", &[], IntrinsicType::I64),
     fixed(

@@ -2328,6 +2328,154 @@ impl<'ctx> Codegen<'ctx> {
             "__std_fs_write".into(),
             (vec![ValueType::Str, ValueType::Str], ValueType::I64),
         );
+
+        for (intrinsic, symbol, arity) in [
+            ("__std_fs_exists", "vaca_std_fs_exists", 1usize),
+            ("__std_fs_remove", "vaca_std_fs_remove", 1),
+            ("__std_fs_mkdir", "vaca_std_fs_mkdir", 1),
+            ("__std_fs_rmdir", "vaca_std_fs_rmdir", 1),
+            ("__std_fs_dir_count", "vaca_std_fs_dir_count", 1),
+            ("__std_fs_rename", "vaca_std_fs_rename", 2),
+            ("__std_fs_append", "vaca_std_fs_append", 2),
+        ] {
+            let parameters = vec![pointer.into(); arity];
+            let function =
+                self.module
+                    .add_function(symbol, i64_type.fn_type(&parameters, false), None);
+            self.functions.insert(intrinsic.into(), function);
+            self.signatures.insert(
+                intrinsic.into(),
+                (vec![ValueType::Str; arity], ValueType::I64),
+            );
+        }
+
+        let dir_name_native = self.module.add_function(
+            "vaca_std_fs_dir_name",
+            i64_type.fn_type(
+                &[
+                    pointer.into(),
+                    i64_type.into(),
+                    pointer.into(),
+                    i64_type.into(),
+                ],
+                false,
+            ),
+            None,
+        );
+        let dir_name = self.module.add_function(
+            "vaca_std_fs_dir_name_value",
+            i64_type.fn_type(&[pointer.into(), i64_type.into(), pointer.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(dir_name, "entry");
+        let available = self
+            .context
+            .append_basic_block(dir_name, "dir.name.available");
+        self.builder.position_at_end(entry);
+        let path = dir_name.get_nth_param(0).ok_or("missing directory path")?;
+        let index = dir_name.get_nth_param(1).ok_or("missing directory index")?;
+        let out_slot = dir_name
+            .get_nth_param(2)
+            .ok_or("missing directory output slot")?
+            .into_pointer_value();
+        let buffer = self
+            .builder
+            .build_array_alloca(i8_type, i64_type.const_int(4096, false), "dir.name.buffer")
+            .map_err(|error| error.to_string())?;
+        let status = self
+            .builder
+            .build_call(
+                dir_name_native,
+                &[
+                    path.into(),
+                    index.into(),
+                    buffer.into(),
+                    i64_type.const_int(4096, false).into(),
+                ],
+                "dir.name.status",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("directory name helper returned void")?
+            .into_int_value();
+        let failed = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                status,
+                i64_type.const_zero(),
+                "dir.name.failed",
+            )
+            .map_err(|error| error.to_string())?;
+        let done = self.context.append_basic_block(dir_name, "dir.name.done");
+        self.builder
+            .build_conditional_branch(failed, done, available)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(available);
+        let length = self
+            .builder
+            .build_call(strlen, &[buffer.into()], "dir.name.length")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("strlen returned void")?
+            .into_int_value();
+        let size = self
+            .builder
+            .build_int_add(length, i64_type.const_int(1, false), "dir.name.size")
+            .map_err(|error| error.to_string())?;
+        let value = self
+            .builder
+            .build_call(
+                allocate,
+                &[pointer.const_null().into(), size.into()],
+                "dir.name.value",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("allocator returned void")?
+            .into_pointer_value();
+        let copy = self
+            .module
+            .get_function("memcpy")
+            .ok_or("missing memcpy runtime function")?;
+        self.builder
+            .build_call(
+                copy,
+                &[value.into(), buffer.into(), size.into()],
+                "dir.name.copy",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(out_slot, value)
+            .map_err(|error| error.to_string())?;
+        let success = i64_type.const_zero();
+        self.builder
+            .build_unconditional_branch(done)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(done);
+        let result = self
+            .builder
+            .build_phi(i64_type, "dir.name.result")
+            .map_err(|error| error.to_string())?;
+        result.add_incoming(&[(&status, entry), (&success, available)]);
+        let result = result.as_basic_value();
+        self.builder
+            .build_return(Some(&result))
+            .map_err(|error| error.to_string())?;
+        self.functions.insert("__std_fs_dir_name".into(), dir_name);
+        let slot_type = self.raw_pointer_type(ValueType::Str, true);
+        self.signatures.insert(
+            "__std_fs_dir_name".into(),
+            (
+                vec![ValueType::Str, ValueType::I64, slot_type],
+                ValueType::I64,
+            ),
+        );
         Ok(())
     }
 
