@@ -551,6 +551,46 @@ fn std_env_exposes_variables_and_current_directory() {
 }
 
 #[test]
+fn std_debug_assertions_and_panic_report_to_stderr() {
+    let result = compile_and_run(
+        r#"
+        use std::debug::{assert, assert_eq};
+
+        fn main() -> i64 {
+            assert(true);
+            assert_eq(1, 1);
+            assert_eq("a", "a");
+            0
+        }
+        "#,
+        "stdlib-debug-success",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        "use std::debug::assert_eq;\nfn main() -> i64 { assert_eq(1, 2); 0 }\n",
+        "stdlib-debug-failure",
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("assertion failed"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let result = compile_and_run(
+        "use std::debug::panic;\nfn main() -> i64 { panic(\"boom\"); 0 }\n",
+        "stdlib-debug-panic",
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("panic: boom"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
 fn std_time_and_random_helpers_work() {
     let result = compile_and_run(
         r#"

@@ -1,0 +1,22 @@
+use std::cmp::Eq;
+use std::io::write_err;
+use std::process::exit;
+
+pub fn assert(condition: bool) -> unit {
+    if !condition {
+        panic("assertion failed");
+    }
+}
+
+pub fn assert_eq<T: Eq>(left: T, right: T) -> unit {
+    if !Eq::eq(left, right) {
+        panic("assertion failed: values are not equal");
+    }
+}
+
+pub fn panic(message: str) -> unit {
+    write_err("panic: ");
+    write_err(message);
+    write_err("\n");
+    exit(1);
+}
