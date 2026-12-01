@@ -344,13 +344,17 @@ impl NllState {
             return Ok(());
         }
         let mut needed = Vec::new();
-        for (loan, info) in self.loans.iter().enumerate() {
-            if info
-                .as_ref()
-                .is_some_and(|info| info.origin == LoanOrigin::Binding)
-                && let Some(carriers) = self.loan_bindings.get(&loan)
-            {
-                needed.extend(carriers.iter().copied());
+        for conflict in &self.conflicts {
+            for &loan in &conflict.candidates {
+                if self
+                    .loans
+                    .get(loan)
+                    .and_then(|info| info.as_ref())
+                    .is_some_and(|info| info.origin == LoanOrigin::Binding)
+                    && let Some(carriers) = self.loan_bindings.get(&loan)
+                {
+                    needed.extend(carriers.iter().copied());
+                }
             }
         }
         needed.sort_unstable();
