@@ -57,6 +57,8 @@ pub fn rename(from: str, to: str) -> Result<unit, IoError> {
     }
 }
 
+/// Appends, creating the file if needed. A write or close failure can leave
+/// partial output, and the error does not report how many bytes were written.
 pub fn append_string(path: str, contents: str) -> Result<unit, IoError> {
     let status = __std_fs_append(path, contents);
     if status == 0 {

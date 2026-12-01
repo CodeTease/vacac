@@ -191,7 +191,7 @@ variants.
 | `io::flush() -> Result<unit, IoError>` | Flushes stdout. |
 | `fs::read_to_string(path) -> Result<str, IoError>` | Reads a complete regular file and rejects NUL or invalid UTF-8. |
 | `fs::write_string(path, contents) -> Result<unit, IoError>` | Replaces the destination. A write or close failure can leave partial output. |
-| `fs::append_string(path, contents) -> Result<unit, IoError>` | Appends, creating the file if needed. |
+| `fs::append_string(path, contents) -> Result<unit, IoError>` | Appends, creating the file if needed. A write or close failure can leave partial output without reporting how many bytes were written, so a blind retry may duplicate data. |
 | `fs::exists(path) -> bool` | Whether the path is accessible for existence checking. |
 | `fs::remove_file(path) -> Result<unit, IoError>` | Removes a file or symbolic link; use `remove_dir` for directories. |
 | `fs::rename(from, to) -> Result<unit, IoError>` | Renames or moves a path. |
