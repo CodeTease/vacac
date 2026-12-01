@@ -150,13 +150,15 @@ The header declares `void vaca_gc_pin(const void *address);`,
 `void vaca_gc_mark_address(const void *address);`,
 `void vaca_gc_push_root(const void **slot);`, `void vaca_gc_pop_root(void);`, and
 `void vaca_gc_write_barrier(const void *address);`. These symbols exist only in
-precise-GC executables; a `--gc=off` build does not link them. Native code that
-directly references these hooks must be rebuilt or conditionally compiled for
-`--gc=off`; changing only the Vaca compiler flag fails at link time. Pin, unpin,
-and root registration calls must be balanced and must run on the single Vaca
-mutator thread. `vaca_gc_collect` may run while native code holds a pinned address
-or registered root; it obeys the same thread restriction. Do not mix headers,
-object files, or a runtime from different compiler versions.
+precise-GC executables; a `--gc=off` build does not link them. Changing only
+the Vaca compiler flag to `--gc=off` is not a complete rollback: the legacy
+link omits the runtime that supplies these symbols. Rebuild the native
+integration in a legacy-compatible form, or use a previously built legacy
+executable, before switching back. Pin, unpin, and root registration calls must
+be balanced and must run on the single Vaca mutator thread.
+`vaca_gc_collect` may run while native code holds a pinned address or registered
+root; it obeys the same thread restriction. Do not mix headers, object files, or
+a runtime from different compiler versions.
 
 Pins, registered roots, temporary `vaca_gc_push_root` slots, and raw pointers
 remain valid across generational and incremental cycles because the heap never

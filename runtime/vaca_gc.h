@@ -10,7 +10,9 @@
  * addresses through Vaca's final heap drain, which happens before libc
  * process-exit handlers. Finish native cleanup before Vaca shuts down.
  *
- * These functions exist only in precise-GC binaries. Pin, unpin, and root
+ * These functions exist only in precise-GC binaries. A --gc=off build does not
+ * link them, so native code that references them must be rebuilt or
+ * conditionally compiled to roll back to legacy mode. Pin, unpin, and root
  * registration calls are balanced and must run on the single Vaca mutator
  * thread. Pinning has no effect on stack addresses, literals, or native
  * allocations. The header is C11 and C++ compatible.
