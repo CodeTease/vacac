@@ -249,6 +249,30 @@ impl NllState {
         }
     }
 
+    /// Record a use at the current point for every binding that carries one of
+    /// `loans`. Function calls use this after evaluating all arguments so an
+    /// earlier reference argument stays live through the rest of the call.
+    pub(super) fn record_loan_carrier_uses(&mut self, loans: &[usize]) {
+        let Some(node) = self.current else {
+            return;
+        };
+        let mut carriers = Vec::new();
+        for loan in loans {
+            if let Some(bindings) = self.loan_bindings.get(loan) {
+                for &binding in bindings {
+                    if !carriers.contains(&binding) {
+                        carriers.push(binding);
+                    }
+                }
+            }
+        }
+        for binding in carriers {
+            if !self.nodes[node].uses.contains(&binding) {
+                self.nodes[node].uses.push(binding);
+            }
+        }
+    }
+
     pub(super) fn record_loan(&mut self, id: usize, kind: BorrowKind, origin: LoanOrigin) {
         if self.loans.len() <= id {
             self.loans.resize_with(id + 1, || None);

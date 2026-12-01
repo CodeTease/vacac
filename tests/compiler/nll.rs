@@ -387,6 +387,55 @@ fn call_argument_borrows_stay_live_for_the_whole_call() {
     );
 }
 
+/// Existing reference arguments are used when the call is invoked, not only
+/// when the argument expression is checked.
+#[test]
+fn existing_reference_arguments_stay_live_until_invocation() {
+    assert_compile_error(
+        r#"
+        fn observe(value: &mut i64, other: i64) -> i64 { *value + other }
+
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            observe(reference, if true { value = 2; 0 } else { 0 })
+        }
+        "#,
+        "nll-direct-call-reference-invocation",
+        "cannot access `value` while it is mutably borrowed",
+    );
+
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            const observe: fn(&mut i64, i64) -> i64 =
+                fn(value: &mut i64, other: i64) -> i64 { *value + other };
+            observe(reference, if true { value = 2; 0 } else { 0 })
+        }
+        "#,
+        "nll-function-value-call-reference-invocation",
+        "cannot access `value` while it is mutably borrowed",
+    );
+
+    let result = compile_and_run(
+        r#"
+        fn observe(value: &mut i64) -> i64 { *value }
+
+        fn main() -> i64 {
+            let value = 0;
+            const reference: &mut i64 = &mut value;
+            let seen = observe(reference);
+            value = 2;
+            seen + value - 2
+        }
+        "#,
+        "nll-completed-call-reference-release",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
 /// Each lambda body is checked as its own region, and a capture is only
 /// rejected when a mutable loan is still live at the closure expression.
 #[test]

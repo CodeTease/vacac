@@ -788,6 +788,7 @@ impl Checker {
                         origins.push(origin);
                     }
                     self.reject_overlapping_reference_arguments(args, &params, &origins)?;
+                    self.record_reference_argument_uses(&origins, &params);
                     Ok(())
                 })();
                 self.pop_loan_scope();
@@ -1166,11 +1167,43 @@ impl Checker {
                 origins.push(origin);
             }
             self.reject_overlapping_reference_arguments(args, &shape.params, &origins)?;
+            self.record_reference_argument_uses(&origins, &shape.params);
             Ok(())
         })();
         self.pop_loan_scope();
         checked_arguments?;
         Ok(shape.return_type)
+    }
+
+    /// Record an invocation-time use for every reference argument after all
+    /// arguments have been evaluated. This covers existing reference bindings,
+    /// which do not need a temporary reservation while later arguments run but
+    /// must still stay loaned until the call actually happens.
+    fn record_reference_argument_uses(
+        &mut self,
+        origins: &[Option<ReferenceProvenance>],
+        params: &[ValueType],
+    ) {
+        let mut loans = Vec::new();
+        for (origin, expected) in origins.iter().zip(params) {
+            if !matches!(
+                expected,
+                ValueType::Reference(_) | ValueType::MutableReference(_)
+            ) {
+                continue;
+            }
+            let Some(origin) = origin else {
+                continue;
+            };
+            for source in &origin.sources {
+                for &loan in source.loans() {
+                    if !loans.contains(&loan) {
+                        loans.push(loan);
+                    }
+                }
+            }
+        }
+        self.nll.record_loan_carrier_uses(&loans);
     }
 
     fn reserve_reference_argument_for_type(
