@@ -12,6 +12,7 @@ impl Checker {
             return Ok(None);
         };
         self.record_capture_use(root, span_of_expr(expr))?;
+        self.nll_record_local_use(root);
         let ty = self.check_place(expr, root_type)?;
         self.reject_mutably_borrowed_place(expr, span_of_expr(expr))?;
         Ok(Some(ty))

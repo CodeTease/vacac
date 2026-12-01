@@ -840,6 +840,7 @@ impl Checker {
         self.reference_origins.clear();
         self.loop_scopes.clear();
         self.loop_contexts.clear();
+        self.nll.reset();
         self.scopes.push(HashMap::new());
         self.immutable_scopes.push(std::collections::HashSet::new());
         self.loop_scopes.push(std::collections::HashSet::new());
@@ -869,6 +870,7 @@ impl Checker {
         self.return_lifetime = declared_signature.and_then(|signature| signature.return_lifetime);
         self.current_return_type = return_type;
         let returns = self.check_block(&function.body, return_type, true)?;
+        self.nll.finish()?;
         if return_type != ValueType::Unit && !returns {
             return Err(at(
                 function.span,

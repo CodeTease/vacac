@@ -1,3 +1,4 @@
+use super::nll::LoanOrigin;
 use super::*;
 
 pub(super) enum ReferencePlaceAccess {
@@ -21,13 +22,19 @@ impl Checker {
         self.loans.pop();
     }
 
-    pub(super) fn next_loan(&mut self, place: BorrowPlace, kind: BorrowKind) -> usize {
+    pub(super) fn next_loan(
+        &mut self,
+        place: BorrowPlace,
+        kind: BorrowKind,
+        origin: LoanOrigin,
+    ) -> usize {
         let id = self.next_loan_id;
         self.next_loan_id += 1;
         self.loans
             .last_mut()
             .expect("loan scope exists")
             .push(ActiveLoan { id, place, kind });
+        self.nll.record_loan(id, kind, origin);
         id
     }
 
@@ -38,7 +45,11 @@ impl Checker {
         kind: BorrowKind,
     ) -> ReferenceProvenance {
         let callable = self.current_callable_id;
-        let id = self.next_loan(BorrowPlace::parameter(callable, index), kind);
+        let id = self.next_loan(
+            BorrowPlace::parameter(callable, index),
+            kind,
+            LoanOrigin::Parameter,
+        );
         ReferenceProvenance::parameter(index, lifetime, id, callable)
     }
 
@@ -58,6 +69,7 @@ impl Checker {
         }
         let loan_id = self.next_loan_id;
         self.next_loan_id += 1;
+        let mut registered = false;
         for source in &mut provenance.sources {
             let Some(place) = source.place().cloned() else {
                 continue;
@@ -74,7 +86,11 @@ impl Checker {
                     place,
                     kind,
                 });
+            registered = true;
             source.as_derived();
+        }
+        if registered {
+            self.nll.record_loan(loan_id, kind, LoanOrigin::Binding);
         }
         Ok(provenance)
     }
@@ -94,7 +110,7 @@ impl Checker {
             }
         }
         for place in places {
-            self.next_loan(place, kind);
+            self.next_loan(place, kind, LoanOrigin::Temporary);
         }
     }
 

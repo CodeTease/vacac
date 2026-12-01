@@ -111,6 +111,7 @@ impl Checker {
                 self.reject_mutably_borrowed(name, *span)?;
                 if let Some((_, ty)) = self.lookup_local_with_scope(name) {
                     self.record_capture_use(name, *span)?;
+                    self.nll_record_local_use(name);
                     Ok(ty)
                 } else if let Some(global) = self.find_global_name(name) {
                     let declaration = self.global_declarations[&global].clone();
@@ -517,6 +518,14 @@ impl Checker {
                 span,
             } => {
                 let left_type = self.check_expr(left, false)?;
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    // The right operand is evaluated conditionally; treating it
+                    // as a separate point keeps its uses reachable from the left
+                    // operand either way, which is conservative and sound.
+                    let rhs = self.nll.new_node();
+                    self.nll.link_current(rhs);
+                    self.nll.set_current(Some(rhs));
+                }
                 let right_type = self.check_expr(right, false)?;
                 if left_type != right_type {
                     return Err(at(
@@ -837,7 +846,10 @@ impl Checker {
                 let previous_return_type = self.current_return_type;
                 let previous_loops = std::mem::take(&mut self.loop_contexts);
                 self.current_return_type = return_type;
+                let saved_point = self.nll.current();
+                let _ = self.nll.new_entry();
                 let checked = self.check_block(body, return_type, true);
+                self.nll.set_current(saved_point);
                 self.current_callable_id = previous_callable_id;
                 self.current_return_type = previous_return_type;
                 self.loop_contexts = previous_loops;
@@ -878,8 +890,21 @@ impl Checker {
                     span_of_expr(condition),
                     "if condition",
                 )?;
+                let fork = self.nll.current();
+                let then_entry = self.nll.new_node();
+                let else_entry = self.nll.new_node();
+                let join = self.nll.new_node();
+                if let Some(fork) = fork {
+                    self.nll.link(fork, then_entry);
+                    self.nll.link(fork, else_entry);
+                }
+                self.nll.set_current(Some(then_entry));
                 let (then_type, then_origin) = self.check_block_result(then_block, *span)?;
+                self.nll.link_current(join);
+                self.nll.set_current(Some(else_entry));
                 let (else_type, else_origin) = self.check_block_result(else_block, *span)?;
+                self.nll.link_current(join);
+                self.nll.set_current(Some(join));
                 if then_type != else_type {
                     return Err(at(
                         *span,
@@ -1055,12 +1080,23 @@ impl Checker {
             }
             Expr::Match { value, arms, span } => self.check_match_expr(value, arms, *span),
             Expr::Loop { body, span } => {
+                let fork = self.nll.current();
+                let entry = self.nll.new_node();
+                let join = self.nll.new_node();
+                if let Some(fork) = fork {
+                    self.nll.link(fork, entry);
+                }
+                self.nll.push_loop(entry, join);
+                self.nll.set_current(Some(entry));
                 self.loop_contexts.push(LoopContext {
                     value_loop: true,
                     result_type: None,
                 });
                 let body_result = self.check_block(body, self.current_return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
+                self.nll.link_current(entry);
+                self.nll.pop_loop();
+                self.nll.set_current(Some(join));
                 body_result?;
                 context.result_type.ok_or_else(|| {
                     at(

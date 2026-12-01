@@ -70,6 +70,7 @@ impl Checker {
         statement: &Stmt,
         return_type: ValueType,
     ) -> Result<bool, Diagnostic> {
+        self.nll.fork();
         match statement {
             Stmt::Let {
                 pattern,
@@ -212,6 +213,14 @@ impl Checker {
                         self.bind_reference(provenance, kind, *span)
                     })
                     .transpose()?;
+                for (name, _) in &bindings {
+                    self.nll_record_local_def(current_scope_index, name);
+                }
+                if let Some(origin) = &bound_origin {
+                    for (name, _) in &bindings {
+                        self.nll_record_reference_binding(current_scope_index, name, origin);
+                    }
+                }
                 let immutable_scope = self
                     .immutable_scopes
                     .last_mut()
@@ -233,6 +242,7 @@ impl Checker {
             }
             Stmt::Assign { name, value, span } => {
                 let captured = self.is_captured_binding(name);
+                self.nll_record_local_use(name);
                 if !captured {
                     self.reject_borrowed(name, *span)?;
                 }
@@ -310,6 +320,7 @@ impl Checker {
                     return Err(at(*span, format!("undefined variable `{root}`")));
                 };
                 self.record_capture_use(root, *span)?;
+                self.nll_record_local_use(root);
                 let target_type = if through_pointer {
                     match self.reference_place_access(target, *span)? {
                         Some(ReferencePlaceAccess::Raw { target_type }) => target_type,
@@ -398,17 +409,31 @@ impl Checker {
                     span_of_expr(condition),
                     "if condition",
                 )?;
+                let fork = self.nll.current();
+                let then_entry = self.nll.new_node();
+                let else_entry = self.nll.new_node();
+                let join = self.nll.new_node();
+                if let Some(fork) = fork {
+                    self.nll.link(fork, then_entry);
+                    self.nll.link(fork, else_entry);
+                }
+                self.nll.set_current(Some(then_entry));
                 let then_returns = self.check_block(then_block, return_type, false)?;
+                self.nll.link_current(join);
+                self.nll.set_current(Some(else_entry));
                 let else_returns = if let Some(block) = else_block {
                     self.check_block(block, return_type, false)?
                 } else {
                     false
                 };
+                self.nll.link_current(join);
+                self.nll.set_current(Some(join));
                 Ok(then_returns && else_returns)
             }
             Stmt::While {
                 condition, body, ..
             } => {
+                let header = self.nll.current().expect("statement point exists");
                 let condition_type = self.check_expr(condition, false)?;
                 self.expect_type(
                     condition_type,
@@ -416,12 +441,21 @@ impl Checker {
                     span_of_expr(condition),
                     "while condition",
                 )?;
+                let body_entry = self.nll.new_node();
+                let exit = self.nll.new_node();
+                self.nll.link(header, body_entry);
+                self.nll.link(header, exit);
+                self.nll.push_loop(header, exit);
+                self.nll.set_current(Some(body_entry));
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
                 });
                 let body_result = self.check_block(body, return_type, false);
                 self.loop_contexts.pop();
+                self.nll.link_current(header);
+                self.nll.pop_loop();
+                self.nll.set_current(Some(exit));
                 body_result?;
                 Ok(false)
             }
@@ -442,12 +476,21 @@ impl Checker {
                 let end_type = self.check_expr(end, false)?;
                 self.expect_type(end_type, ValueType::I64, span_of_expr(end), "for range end")?;
 
+                let header = self.nll.current().expect("statement point exists");
                 self.scopes
                     .push(HashMap::from([(name.clone(), ValueType::I64)]));
                 self.immutable_scopes
                     .push(std::collections::HashSet::from([name.clone()]));
                 self.loop_scopes
                     .push(std::collections::HashSet::from([name.clone()]));
+                let loop_scope = self.scopes.len() - 1;
+                self.nll.record_def(loop_scope, name);
+                let body_entry = self.nll.new_node();
+                let exit = self.nll.new_node();
+                self.nll.link(header, body_entry);
+                self.nll.link(header, exit);
+                self.nll.push_loop(header, exit);
+                self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
@@ -455,6 +498,9 @@ impl Checker {
                 });
                 let body_result = self.check_block(body, return_type, false);
                 self.loop_contexts.pop();
+                self.nll.link_current(header);
+                self.nll.pop_loop();
+                self.nll.set_current(Some(exit));
                 body_result?;
                 self.scopes.pop();
                 self.immutable_scopes.pop();
@@ -474,12 +520,21 @@ impl Checker {
                     ValueType::Vector(index) => self.vector_shapes[index].element,
                     _ => return Err(at(*span, "array iteration requires an array or vector")),
                 };
+                let header = self.nll.current().expect("statement point exists");
                 self.scopes
                     .push(HashMap::from([(name.clone(), ValueType::from(element))]));
                 self.immutable_scopes
                     .push(std::collections::HashSet::from([name.clone()]));
                 self.loop_scopes
                     .push(std::collections::HashSet::from([name.clone()]));
+                let loop_scope = self.scopes.len() - 1;
+                self.nll.record_def(loop_scope, name);
+                let body_entry = self.nll.new_node();
+                let exit = self.nll.new_node();
+                self.nll.link(header, body_entry);
+                self.nll.link(header, exit);
+                self.nll.push_loop(header, exit);
+                self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
@@ -487,6 +542,9 @@ impl Checker {
                 });
                 let body_result = self.check_block(body, return_type, false);
                 self.loop_contexts.pop();
+                self.nll.link_current(header);
+                self.nll.pop_loop();
+                self.nll.set_current(Some(exit));
                 body_result?;
                 self.scopes.pop();
                 self.immutable_scopes.pop();
@@ -547,12 +605,20 @@ impl Checker {
                         self.loop_contexts.last_mut().unwrap().result_type = Some(value_type);
                     }
                 }
+                if let Some(exit) = self.nll.loop_exit() {
+                    self.nll.link_current(exit);
+                }
+                self.nll.set_current(None);
                 Ok(false)
             }
             Stmt::Continue { span } => {
                 if self.loop_contexts.is_empty() {
                     return Err(at(*span, "`continue` is only valid inside a loop"));
                 }
+                if let Some(header) = self.nll.loop_header() {
+                    self.nll.link_current(header);
+                }
+                self.nll.set_current(None);
                 Ok(false)
             }
             Stmt::Return { value, span } => {
@@ -572,6 +638,7 @@ impl Checker {
                         "`return;` is only valid in a function returning `unit`",
                     ));
                 }
+                self.nll.set_current(None);
                 Ok(true)
             }
             Stmt::Expr(expr) => {

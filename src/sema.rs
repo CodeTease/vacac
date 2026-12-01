@@ -324,6 +324,7 @@ struct Checker {
     lambda_capture_scopes: Vec<Vec<LambdaCapture>>,
     lambda_capture_borrow_snapshots: Vec<Vec<Vec<ActiveLoan>>>,
     lambda_captures: HashMap<LambdaKey, Vec<LambdaCapture>>,
+    nll: nll::NllState,
     current_function_owner: String,
     module_context: String,
     function_visibility: HashMap<String, (String, bool)>,
@@ -377,6 +378,7 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         lambda_capture_scopes: Vec::new(),
         lambda_capture_borrow_snapshots: Vec::new(),
         lambda_captures: HashMap::new(),
+        nll: nll::NllState::default(),
         current_function_owner: String::new(),
         module_context: String::new(),
         function_visibility: HashMap::new(),
@@ -406,6 +408,7 @@ mod borrows;
 mod declarations;
 mod expressions;
 mod matching;
+mod nll;
 mod places;
 mod statements;
 mod types;
