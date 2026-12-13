@@ -1400,12 +1400,37 @@ fn unify_overlap(
         | (Type::Str, Type::Str)
         | (Type::Unit, Type::Unit) => Ok(()),
         (Type::Named(left), Type::Named(right)) if left == right => Ok(()),
-        (Type::Applied(left, left_args), Type::Applied(right, right_args))
-            if left == right && left_args.len() == right_args.len() =>
-        {
-            for (left, right) in left_args.iter().zip(right_args) {
+        (Type::Applied(left, left_args), Type::Applied(right, right_args)) if left == right => {
+            let left_args = left_args
+                .iter()
+                .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                .collect::<Vec<_>>();
+            let right_args = right_args
+                .iter()
+                .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                .collect::<Vec<_>>();
+            if left_args.len() != right_args.len() {
+                return Err(());
+            }
+            for (left, right) in left_args.into_iter().zip(right_args) {
                 unify_overlap(left, right, bindings)?;
             }
+            Ok(())
+        }
+        (Type::Applied(left, left_args), Type::Named(right))
+            if left == right
+                && left_args
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+        {
+            Ok(())
+        }
+        (Type::Named(left), Type::Applied(right, right_args))
+            if left == right
+                && right_args
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+        {
             Ok(())
         }
         (Type::Array(left, left_len), Type::Array(right, right_len)) if left_len == right_len => {
@@ -1596,6 +1621,34 @@ mod tests {
         let left = Type::Tuple(vec![parameter("T"), parameter("T")]);
         let right = Type::Tuple(vec![Type::Bool, Type::I64]);
         assert!(!impl_targets_overlap(&head(left), &head(right)));
+    }
+
+    #[test]
+    fn erased_lifetimes_do_not_hide_impl_target_overlap() {
+        let lifetime = Type::Lifetime("static".into());
+        let with_lifetime = Type::Applied("View".into(), vec![lifetime.clone()]);
+        assert!(impl_targets_overlap(
+            &head(with_lifetime.clone()),
+            &head(Type::Named("View".into()))
+        ));
+        assert!(impl_targets_overlap(
+            &head(Type::Named("View".into())),
+            &head(with_lifetime)
+        ));
+        assert!(impl_targets_overlap(
+            &head(boxed(Type::Applied("View".into(), vec![lifetime]))),
+            &head(boxed(Type::Named("View".into())))
+        ));
+        assert!(impl_targets_overlap(
+            &head_with(
+                Type::I64,
+                vec![Type::Applied(
+                    "View".into(),
+                    vec![Type::Lifetime("static".into())]
+                )]
+            ),
+            &head_with(Type::I64, vec![Type::Named("View".into())])
+        ));
     }
 
     #[test]
