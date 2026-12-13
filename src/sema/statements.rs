@@ -83,6 +83,24 @@ impl Checker {
         Ok(returns)
     }
 
+    pub(super) fn merge_reference_origins(
+        &mut self,
+        states: Vec<HashMap<(usize, String), ReferenceProvenance>>,
+    ) {
+        let mut merged = HashMap::new();
+        for state in states {
+            for (key, origin) in state {
+                merged
+                    .entry(key)
+                    .or_insert_with(|| ReferenceProvenance {
+                        sources: Vec::new(),
+                    })
+                    .extend(origin);
+            }
+        }
+        self.reference_origins = merged;
+    }
+
     pub(super) fn check_statement(
         &mut self,
         statement: &Stmt,
@@ -507,17 +525,32 @@ impl Checker {
                     self.nll.link(fork, then_entry);
                     self.nll.link(fork, else_entry);
                 }
+                let snapshot = self.reference_origins.clone();
                 self.nll.set_current(Some(then_entry));
+                self.reference_origins = snapshot.clone();
                 let then_returns = self.check_block(then_block, return_type, false)?;
+                let then_reachable = self.nll.current().is_some();
+                let then_origins = self.reference_origins.clone();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(else_entry));
+                self.reference_origins = snapshot.clone();
                 let else_returns = if let Some(block) = else_block {
                     self.check_block(block, return_type, false)?
                 } else {
                     false
                 };
+                let else_reachable = self.nll.current().is_some();
+                let else_origins = self.reference_origins.clone();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(join));
+                let mut branch_origins = Vec::new();
+                if then_reachable {
+                    branch_origins.push(then_origins);
+                }
+                if else_reachable {
+                    branch_origins.push(else_origins);
+                }
+                self.merge_reference_origins(branch_origins);
                 Ok(then_returns && else_returns)
             }
             Stmt::While {

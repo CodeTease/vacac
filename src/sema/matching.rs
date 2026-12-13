@@ -55,6 +55,8 @@ impl Checker {
         let mut budget = MATRIX_BUDGET;
         let fork = self.nll.current();
         let join = self.nll.new_node();
+        let snapshot = self.reference_origins.clone();
+        let mut arm_origins = Vec::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut bindings = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -81,9 +83,15 @@ impl Checker {
                 self.nll.link(fork, arm_entry);
             }
             self.nll.set_current(Some(arm_entry));
+            self.reference_origins = snapshot.clone();
             let (actual, origin) =
                 self.check_match_arm_body(arm, bindings, value_origin.clone())?;
+            let arm_reachable = self.nll.current().is_some();
+            let origins_after_arm = self.reference_origins.clone();
             self.nll.link_current(join);
+            if arm_reachable {
+                arm_origins.push(origins_after_arm);
+            }
             result_origins.push(origin);
             if let Some(expected) = result_type {
                 self.expect_type(actual, expected, arm.span, "match arm result")?;
@@ -92,6 +100,7 @@ impl Checker {
             }
             rows.push(vec![row]);
         }
+        self.merge_reference_origins(arm_origins);
         self.nll.set_current(Some(join));
         let exhaustive = !self
             .is_useful(

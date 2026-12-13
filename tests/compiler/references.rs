@@ -1344,6 +1344,29 @@ fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
 }
 
 #[test]
+fn branch_assignments_merge_every_reachable_origin() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        fn main() -> i64 {
+            let first = 1;
+            let second = 2;
+            let holder = Holder { reference: &first };
+            if true {
+                holder = Holder { reference: &second };
+            } else {
+                holder = Holder { reference: &first };
+            }
+            second = 3;
+            *holder.reference
+        }
+        "#,
+        "references-branch-assignment-merge",
+        "cannot modify `second` while it is borrowed",
+    );
+}
+
+#[test]
 fn dereferenced_assignments_use_the_destination_aggregate_scope() {
     let result = compile_and_run(
         r#"

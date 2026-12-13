@@ -1050,13 +1050,28 @@ impl Checker {
                     self.nll.link(fork, then_entry);
                     self.nll.link(fork, else_entry);
                 }
+                let snapshot = self.reference_origins.clone();
                 self.nll.set_current(Some(then_entry));
+                self.reference_origins = snapshot.clone();
                 let (then_type, then_origin) = self.check_block_result(then_block, *span)?;
+                let then_reachable = self.nll.current().is_some();
+                let then_bindings = self.reference_origins.clone();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(else_entry));
+                self.reference_origins = snapshot.clone();
                 let (else_type, else_origin) = self.check_block_result(else_block, *span)?;
+                let else_reachable = self.nll.current().is_some();
+                let else_bindings = self.reference_origins.clone();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(join));
+                let mut branch_bindings = Vec::new();
+                if then_reachable {
+                    branch_bindings.push(then_bindings);
+                }
+                if else_reachable {
+                    branch_bindings.push(else_bindings);
+                }
+                self.merge_reference_origins(branch_bindings);
                 if then_type != else_type {
                     return Err(at(
                         *span,
