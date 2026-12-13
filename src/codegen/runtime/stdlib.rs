@@ -1156,7 +1156,15 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         program: &Program,
     ) -> Result<(), Diagnostic> {
-        self.reject_runtime_libc_collisions(program, &["free"], "the standard library")?;
+        // `vaca_std_write_err` and `vaca_std_flush` live in the native runtime
+        // and refer to the libc `stderr`/`stdout` stream globals. A Vaca
+        // function with either name would interpose those globals in the link,
+        // and the native helpers would treat code as a `FILE`.
+        self.reject_runtime_libc_collisions(
+            program,
+            &["free", "stderr", "stdout"],
+            "the standard library",
+        )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
