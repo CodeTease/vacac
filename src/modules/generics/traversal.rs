@@ -102,9 +102,22 @@ impl Specializer {
                     }
                 }
                 Stmt::Assign { name, value, .. } => {
-                    self.process_expr(value, substitutions, variables)?;
-                    if let Some(ty) = self.infer_expr_type(value, variables) {
-                        variables.insert(name.clone(), ty);
+                    if let Some(expected) = variables.get(name).cloned() {
+                        self.process_expr_with_expected(
+                            value,
+                            substitutions,
+                            variables,
+                            &expected,
+                            span,
+                        )?;
+                        // Keep the declared target type; a generic constructor
+                        // on the right-hand side need not infer its arguments.
+                        variables.insert(name.clone(), expected);
+                    } else {
+                        self.process_expr(value, substitutions, variables)?;
+                        if let Some(ty) = self.infer_expr_type(value, variables) {
+                            variables.insert(name.clone(), ty);
+                        }
                     }
                 }
                 Stmt::If {
@@ -176,7 +189,17 @@ impl Specializer {
                 Stmt::Continue { .. } => {}
                 Stmt::AssignPlace { target, value, .. } => {
                     self.process_expr(target, substitutions, variables)?;
-                    self.process_expr(value, substitutions, variables)?;
+                    if let Some(expected) = self.infer_expr_type(target, variables) {
+                        self.process_expr_with_expected(
+                            value,
+                            substitutions,
+                            variables,
+                            &expected,
+                            span,
+                        )?;
+                    } else {
+                        self.process_expr(value, substitutions, variables)?;
+                    }
                 }
                 Stmt::Expr(value) => self.process_expr(value, substitutions, variables)?,
             }
