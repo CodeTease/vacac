@@ -138,6 +138,20 @@ impl Checker {
                 self.reference_origin(array)
             }
             Expr::Call { name, args, .. } => {
+                if name == "weak_new" && args.len() == 1 {
+                    return self.reference_origin(&args[0]);
+                }
+                if name == "weak_get" && args.len() == 2 {
+                    let mut origin = self.reference_origin(&args[0])?;
+                    if let Some(fallback) = self.reference_origin(&args[1])? {
+                        if let Some(origin) = &mut origin {
+                            origin.extend(fallback);
+                        } else {
+                            origin = Some(fallback);
+                        }
+                    }
+                    return Ok(origin);
+                }
                 let Some(name) = self.find_function_name(name) else {
                     return Ok(None);
                 };

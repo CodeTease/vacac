@@ -1344,6 +1344,59 @@ fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
 }
 
 #[test]
+fn weak_upgrades_keep_target_and_fallback_origins() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 42;
+            let vector: Vec<&i64> = vec_new();
+            vec_push(vector, &value);
+            let weak = weak_new(vector);
+            let fallback: Vec<&i64> = vec_new();
+            let recovered = weak_get(weak, fallback);
+            *recovered[0] - 42
+        }
+        "#,
+        "references-weak-upgrade-target",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let value = 1;
+            let vector: Vec<&i64> = vec_new();
+            vec_push(vector, &value);
+            let weak = weak_new(vector);
+            let fallback: Vec<&i64> = vec_new();
+            let recovered = weak_get(weak, fallback);
+            value = 2;
+            *recovered[0]
+        }
+        "#,
+        "references-weak-upgrade-target-origin",
+        "cannot modify `value` while it is borrowed",
+    );
+
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let target: Vec<&i64> = vec_new();
+            let weak = weak_new(target);
+            let fallback_value = 2;
+            let fallback: Vec<&i64> = vec_new();
+            vec_push(fallback, &fallback_value);
+            let recovered = weak_get(weak, fallback);
+            fallback_value = 3;
+            *recovered[0]
+        }
+        "#,
+        "references-weak-upgrade-fallback-origin",
+        "cannot modify `fallback_value` while it is borrowed",
+    );
+}
+
+#[test]
 fn branch_assignments_merge_every_reachable_origin() {
     assert_compile_error(
         r#"

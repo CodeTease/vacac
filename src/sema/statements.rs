@@ -252,7 +252,8 @@ impl Checker {
                         || (value_origin
                             .as_ref()
                             .is_some_and(|origin| !origin.sources.is_empty())
-                            && self.type_contains_function(binding_type)?));
+                            && (self.type_contains_function(binding_type)?
+                                || matches!(binding_type, ValueType::Weak(_)))));
                 let bound_origin = if let Some(kind) = reference_kind {
                     let provenance = value_origin.unwrap_or_else(ReferenceProvenance::unknown);
                     if bindings.is_empty() {
@@ -357,7 +358,8 @@ impl Checker {
                     || (value_origin
                         .as_ref()
                         .is_some_and(|origin| !origin.sources.is_empty())
-                        && self.type_contains_function(binding_type)?);
+                        && (self.type_contains_function(binding_type)?
+                            || matches!(binding_type, ValueType::Weak(_))));
                 if value_has_references {
                     if let Some((scope, _)) = self.lookup_local_with_scope(name) {
                         self.nll_record_local_def(scope, name);
@@ -796,7 +798,8 @@ impl Checker {
             || (value_origin
                 .as_ref()
                 .is_some_and(|origin| !origin.sources.is_empty())
-                && self.type_contains_function(target_type)?);
+                && (self.type_contains_function(target_type)?
+                    || matches!(target_type, ValueType::Weak(_))));
         if !value_has_references {
             return Ok(());
         }
