@@ -1319,27 +1319,73 @@ impl Checker {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let Some(root) = Self::direct_local_place_root(vector) else {
-            return Ok(());
+            return Err(at(
+                span,
+                "cannot push a reference-bearing value into an untracked vector",
+            ));
         };
         let Some((scope, ty)) = self.lookup_local_with_scope(root) else {
-            return Ok(());
+            return Err(at(
+                span_of_expr(vector),
+                "cannot push a reference-bearing value into an untracked vector",
+            ));
         };
-        if !matches!(ty, ValueType::Vector(_)) {
-            return Ok(());
+        let ValueType::Vector(_) = ty else {
+            return Err(at(
+                span_of_expr(vector),
+                "cannot push a reference-bearing value into a vector stored in an aggregate field",
+            ));
+        };
+        if scope == 0 {
+            return Err(at(
+                span,
+                "cannot push a reference-bearing value into a vector parameter",
+            ));
         }
-        let bound = self.bind_reference(pushed, BorrowKind::Shared, span)?;
-        let key = (scope, root.to_owned());
-        let mut origin = self
-            .reference_origins
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| ReferenceProvenance {
-                sources: Vec::new(),
-            });
-        origin.extend(bound);
-        self.reference_origins.insert(key, origin.clone());
-        self.nll_record_reference_binding(scope, root, &origin);
+        if pushed
+            .sources
+            .iter()
+            .any(|source| matches!(source, ReferenceSource::Unknown))
+        {
+            return Err(at(
+                span,
+                "cannot establish the origin of this vector element",
+            ));
+        }
+        let bound = self.bind_assignment_reference(pushed, span)?;
+        self.record_vector_origin_aliases(ty, &bound);
         Ok(())
+    }
+
+    /// Vector handles are copied by value, so every alias of a vector type must
+    /// see a pushed element's reference origins. This is conservative across
+    /// distinct vectors of the same type, which can only add false conflicts.
+    pub(super) fn record_vector_origin_aliases(
+        &mut self,
+        ty: ValueType,
+        origin: &ReferenceProvenance,
+    ) {
+        let mut aliases = Vec::new();
+        for (scope, bindings) in self.scopes.iter().enumerate() {
+            for (name, binding_type) in bindings {
+                if *binding_type == ty {
+                    aliases.push((scope, name.clone()));
+                }
+            }
+        }
+        for (scope, name) in aliases {
+            let key = (scope, name.clone());
+            let mut combined = self
+                .reference_origins
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| ReferenceProvenance {
+                    sources: Vec::new(),
+                });
+            combined.extend(origin.clone());
+            self.reference_origins.insert(key, combined.clone());
+            self.nll_record_reference_binding(scope, &name, &combined);
+        }
     }
 
     fn record_reference_argument_uses(

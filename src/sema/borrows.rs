@@ -72,9 +72,31 @@ impl Checker {
     /// which is what keeps the parent unavailable until this binding's scope ends.
     pub(super) fn bind_reference(
         &mut self,
+        provenance: ReferenceProvenance,
+        kind: BorrowKind,
+        span: Span,
+    ) -> Result<ReferenceProvenance, Diagnostic> {
+        let scope = self.loans.len() - 1;
+        self.bind_reference_in_scope(provenance, kind, span, scope)
+    }
+
+    /// Retain a reference value whose loan must outlive the block that performs
+    /// the assignment. Assignment loans live in the function-wide scope; NLL
+    /// still ends their region at the destination binding's last use.
+    pub(super) fn bind_assignment_reference(
+        &mut self,
+        provenance: ReferenceProvenance,
+        span: Span,
+    ) -> Result<ReferenceProvenance, Diagnostic> {
+        self.bind_reference_in_scope(provenance, BorrowKind::Shared, span, 0)
+    }
+
+    fn bind_reference_in_scope(
+        &mut self,
         mut provenance: ReferenceProvenance,
         kind: BorrowKind,
         span: Span,
+        scope: usize,
     ) -> Result<ReferenceProvenance, Diagnostic> {
         self.validate_reference_binding(&provenance, kind, span)?;
         let loan_id = self.next_loan_id;
@@ -89,7 +111,7 @@ impl Checker {
             };
             loans.push(loan_id);
             self.loans
-                .last_mut()
+                .get_mut(scope)
                 .expect("loan scope exists")
                 .push(ActiveLoan {
                     id: loan_id,
@@ -103,6 +125,35 @@ impl Checker {
             self.nll.record_loan(loan_id, kind, LoanOrigin::Binding);
         }
         Ok(provenance)
+    }
+
+    /// An assigned reference must not point into a binding that dies before the
+    /// destination's own scope. A later NLL analysis cannot recover a source
+    /// that has already left lexical scope.
+    pub(super) fn validate_assignment_origin(
+        &self,
+        provenance: &ReferenceProvenance,
+        destination_scope: usize,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        for source in &provenance.sources {
+            match source {
+                ReferenceSource::Borrowed { place, .. } => match &place.root {
+                    BorrowRoot::Local { scope_index, .. } if *scope_index > destination_scope => {
+                        return Err(at(
+                            span,
+                            "cannot assign a reference to a binding that does not outlive the destination",
+                        ));
+                    }
+                    BorrowRoot::Local { .. } | BorrowRoot::Parameter { .. } => {}
+                },
+                ReferenceSource::Unknown => {
+                    return Err(at(span, "cannot establish the origin of this assignment"));
+                }
+                ReferenceSource::Parameter { .. } | ReferenceSource::Static => {}
+            }
+        }
+        Ok(())
     }
 
     /// Reserve references that are only live for the duration of a call.

@@ -147,11 +147,18 @@ impl Checker {
                 .iter()
                 .map(|(name, ty)| (name.clone(), *ty))
                 .collect::<Vec<_>>();
+            let mut reference_bindings = Vec::new();
             for (name, ty) in bindings {
                 if self.type_has_references(ty)? {
+                    reference_bindings.push(name);
+                }
+            }
+            if !reference_bindings.is_empty() {
+                let bound = self.bind_reference(origin, BorrowKind::Shared, arm.span)?;
+                for name in reference_bindings {
                     self.reference_origins
-                        .insert((arm_scope, name.clone()), origin.clone());
-                    self.nll_record_reference_binding(arm_scope, &name, &origin);
+                        .insert((arm_scope, name.clone()), bound.clone());
+                    self.nll_record_reference_binding(arm_scope, &name, &bound);
                 }
             }
         }
