@@ -201,7 +201,7 @@ impl<'ctx> Codegen<'ctx> {
                     "pointer.eq",
                 )
                 .map_err(|e| e.to_string())?),
-            ValueType::Unit => Err("void expressions cannot be compared".into()),
+            ValueType::Unit => Ok(self.bool_type().const_int(1, false)),
         }
     }
 
