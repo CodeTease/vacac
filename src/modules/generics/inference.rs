@@ -77,6 +77,13 @@ impl Specializer {
                 "generic tuple argument arities do not match",
             )),
             (Type::Applied(pattern_name, pattern_args), Type::Named(actual_name)) => {
+                let pattern_args = pattern_args
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .collect::<Vec<_>>();
+                if pattern_name == actual_name && pattern_args.is_empty() {
+                    return Ok(());
+                }
                 let instance = self
                     .struct_instances
                     .get(actual_name)
@@ -90,10 +97,6 @@ impl Specializer {
                         ),
                     ));
                 };
-                let pattern_args = pattern_args
-                    .iter()
-                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
-                    .collect::<Vec<_>>();
                 if pattern_name != actual_template || pattern_args.len() != actual_args.len() {
                     return Err(Diagnostic::at(
                         span.into(),
