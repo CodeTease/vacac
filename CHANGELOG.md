@@ -16,6 +16,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   roughly half a second of C compilation from a typical precise-GC program
   build. The C sources remain available for manual relinking and sanitizer
   builds.
+- Root Vaca functions now conflict with native standard-library C library names
+  only when the program links the module that uses them. Names such as `remove`,
+  `mkdir`, `access`, `opendir`, `nanosleep`, and `getpid` are ordinary
+  function names in programs that do not use the corresponding standard module.
+- A local binding named `len` or `vec_push` shadows the compiler builtin, and
+  inside a closure the call captures and uses the same local as the same call
+  outside the closure. Previously semantic analysis and code generation chose
+  different callees.
+- Statements after a `break` or `continue` are treated as unreachable, matching
+  code generation. Unreachable break values are no longer type-checked, and a
+  bare unreachable `break` is no longer rejected in a value-producing loop.
+- Syntax nested more than 256 expression, block, type, or pattern levels deep is
+  rejected with `syntax is nested too deeply` instead of exhausting the
+  compiler's native stack.
+
+### Fixed
+
+- `if` expression branches and `match` arm bodies use their own inferred type
+  instead of the enclosing function's return type, so nested array and tuple
+  values are no longer rejected when the function returns a different shape.
+- Nested vector places reload the handle and re-check the index against the live
+  length whenever a later selector or the assignment's right-hand side runs.
+  This closes a safe-code use-after-free and stale-element read after a vector
+  clear or reallocation.
+- Equality of enums with `unit` payloads, including aggregates containing such
+  enums, now compiles with unit values comparing equal, so `Result<unit, E>` and
+  user enums such as `enum E { A(unit), B(i64) }` support `==` and `!=`.
+- `std::str::byte_at` traps on negative or out-of-range indexes instead of
+  reading outside the string allocation.
+- User functions named `stdout` or `stderr` are rejected when the linked runtime
+  references that libc stream global, and `stdin` and `ferror` are rejected
+  before the emitted `std::io` helpers can reference them. Previously these
+  programs segfaulted or produced invalid LLVM IR.
+- `extern "C"` declarations now participate in native-runtime collision checks,
+  so a declaration such as `fopen`, `strstr`, or `snprintf` is rejected with a
+  diagnostic instead of panicking during code generation. An unused extern
+  declaration no longer creates a link dependency, and its `str`-returning
+  wrapper is created only when the declaration is called or used as a value.
+- The parser stops at `EOF` instead of re-consuming the previous token, so
+  truncated expressions produce a normal diagnostic. Generic close handling now
+  accepts `Vec<T>=...`, rejects a stray extra `>` in a generic parameter list,
+  and leaves a comma after `>>` to the enclosing argument list.
+- Empty module files are accepted; only the root program must contain at least
+  one declaration.
+- A local module named `Option` or `Result` shadows the prelude enum for module
+  paths and struct literals, so `Option::value()` and `Option::S { ... }` call
+  the local module.
+- Pruning resolves bare standard-library global references relative to the
+  defining module, so `std::math::gcd` and `lcm` no longer require the caller to
+  reference `I64_MIN`, and user type annotations mentioning `HashMap` or
+  `HashSet` keep the `Eq` and `Hash` impls those types need.
+- Generic specialization now applies explicit type arguments and expected return
+  types before traversing call arguments, passes destination and target types
+  into assignment right-hand sides, refreshes concrete aggregate declarations
+  after normalization, and passes declared field and payload types into nested
+  literals. This fixes `take::<i64>(None)`, `x = None`, nested `Box` literals,
+  `Maybe::<i64>::Some(2)` inference, and `vec_push(v, None)` for
+  `Vec<Option<i64>>`.
+- Struct patterns imported from another module keep their own qualified type
+  instead of being retargeted by leaf name, so matching `b::S` with `a::S { ... }`
+  is rejected as a type mismatch.
+- Code generation resolves globals before functions and module-qualified
+  functions before root names, matching semantic analysis. A module global or
+  module-local function is no longer shadowed by a same-named root function.
+- Private struct fields can no longer be read or written from another module
+  through a local value's field or element place.
 
 ## [0.12.0] - 2026-12-02
 
