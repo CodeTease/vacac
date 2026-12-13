@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-13
+
+This release hardens name resolution, generic inference, and nested places,
+and removes most of the C compilation cost from program builds.
+
 ### Changed
 
 - `build.rs` precompiles `runtime/gc.c` and `runtime/stdlib.c` once when the
@@ -727,6 +732,7 @@ checks source in Rust and emits native Linux ELF executables through LLVM 23.
   Linux x86_64 binaries and `SHA256SUMS`.
 - Apache License 2.0.
 
+[0.13.0]: https://github.com/CodeTease/vacac/releases/tag/v0.13.0
 [0.12.0]: https://github.com/CodeTease/vacac/releases/tag/v0.12.0
 [0.11.0]: https://github.com/CodeTease/vacac/releases/tag/v0.11.0
 [0.10.0]: https://github.com/CodeTease/vacac/releases/tag/v0.10.0
