@@ -42,16 +42,25 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 let enum_arity = generic_enums.get(name.as_str());
                 let is_struct = struct_arity.is_some();
                 let expected_arity = struct_arity.or(enum_arity);
-                let Some(expected) = expected_arity else {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        format!("`{name}` is not a generic type"),
-                    ));
-                };
                 let type_arguments = arguments
                     .iter()
                     .filter(|argument| !matches!(argument, Type::Lifetime(_)))
                     .collect::<Vec<_>>();
+                let Some(expected) = expected_arity else {
+                    if !type_arguments.is_empty() {
+                        return Err(Diagnostic::at(
+                            span.into(),
+                            format!("`{name}` is not a generic type"),
+                        ));
+                    }
+                    if !known_types.contains(name.as_str()) {
+                        return Err(Diagnostic::at(
+                            span.into(),
+                            format!("unknown type `{name}`"),
+                        ));
+                    }
+                    return Ok(());
+                };
                 if type_arguments.len() != *expected {
                     return Err(Diagnostic::at(
                         span.into(),

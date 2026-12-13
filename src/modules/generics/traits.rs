@@ -842,6 +842,7 @@ fn instantiate_markers(ty: &Type, inferred: &Substitution) -> Option<Type> {
             Type::Array(Box::new(instantiate_markers(element, inferred)?), *length)
         }
         Type::Vector(element) => Type::Vector(Box::new(instantiate_markers(element, inferred)?)),
+        Type::Weak(element) => Type::Weak(Box::new(instantiate_markers(element, inferred)?)),
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(instantiate_markers(element, inferred)?),
             lifetime.clone(),

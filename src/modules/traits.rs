@@ -1196,6 +1196,7 @@ pub(crate) fn substitute_parameters(ty: &Type, substitutions: &HashMap<String, T
         Type::Vector(element) => {
             Type::Vector(Box::new(substitute_parameters(element, substitutions)))
         }
+        Type::Weak(element) => Type::Weak(Box::new(substitute_parameters(element, substitutions))),
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(substitute_parameters(element, substitutions)),
             lifetime.clone(),
@@ -1343,6 +1344,7 @@ fn rename_overlap_variables(ty: &Type, side: &str, names: &mut HashMap<String, u
         Type::Vector(element) => {
             Type::Vector(Box::new(rename_overlap_variables(element, side, names)))
         }
+        Type::Weak(element) => Type::Weak(Box::new(rename_overlap_variables(element, side, names))),
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(rename_overlap_variables(element, side, names)),
             lifetime.clone(),
@@ -1410,6 +1412,7 @@ fn unify_overlap(
             unify_overlap(left, right, bindings)
         }
         (Type::Vector(left), Type::Vector(right))
+        | (Type::Weak(left), Type::Weak(right))
         | (Type::Reference(left, _), Type::Reference(right, _))
         | (Type::MutableReference(left, _), Type::MutableReference(right, _)) => {
             unify_overlap(left, right, bindings)

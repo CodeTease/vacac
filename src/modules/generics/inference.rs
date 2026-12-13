@@ -29,6 +29,9 @@ impl Specializer {
             (Type::Vector(pattern), Type::Vector(actual)) => {
                 self.unify(pattern, actual, substitutions, span)
             }
+            (Type::Weak(pattern), Type::Weak(actual)) => {
+                self.unify(pattern, actual, substitutions, span)
+            }
             (Type::Reference(pattern, _), Type::Reference(actual, _)) => {
                 // Lifetimes are checked on the original function signature by
                 // sema. Generic specialization only needs to infer the
@@ -87,6 +90,10 @@ impl Specializer {
                         ),
                     ));
                 };
+                let pattern_args = pattern_args
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .collect::<Vec<_>>();
                 if pattern_name != actual_template || pattern_args.len() != actual_args.len() {
                     return Err(Diagnostic::at(
                         span.into(),
@@ -105,6 +112,14 @@ impl Specializer {
                 Type::Applied(pattern_name, pattern_args),
                 Type::Applied(actual_name, actual_args),
             ) => {
+                let pattern_args = pattern_args
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .collect::<Vec<_>>();
+                let actual_args = actual_args
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .collect::<Vec<_>>();
                 if pattern_name != actual_name || pattern_args.len() != actual_args.len() {
                     return Err(Diagnostic::at(
                         span.into(),
