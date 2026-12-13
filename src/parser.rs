@@ -142,7 +142,8 @@ impl Parser {
                 }
             }
         }
-        if functions.is_empty()
+        if self.module.is_empty()
+            && functions.is_empty()
             && extern_functions.is_empty()
             && enums.is_empty()
             && structs.is_empty()
