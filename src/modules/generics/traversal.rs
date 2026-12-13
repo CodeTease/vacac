@@ -275,8 +275,39 @@ impl Specializer {
                         format!("struct `{name}` does not accept generic type arguments"),
                     ));
                 }
-                for (_, value, _) in fields {
-                    self.process_expr(value, substitutions, variables)?;
+                let declaration = self
+                    .concrete_structs
+                    .get(name)
+                    .cloned()
+                    .or_else(|| {
+                        self.generated_structs
+                            .iter()
+                            .find(|declaration| declaration.name == *name)
+                            .cloned()
+                    });
+                let field_types = declaration
+                    .map(|declaration| {
+                        declaration
+                            .fields
+                            .iter()
+                            .map(|field| (field.name.clone(), field.ty.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                for (field_name, value, field_span) in fields.iter_mut() {
+                    if let Some((_, expected)) =
+                        field_types.iter().find(|(name, _)| name == field_name)
+                    {
+                        self.process_expr_with_expected(
+                            value,
+                            substitutions,
+                            variables,
+                            expected,
+                            *field_span,
+                        )?;
+                    } else {
+                        self.process_expr(value, substitutions, variables)?;
+                    }
                 }
             }
             Expr::Binary { left, right, .. } => {
@@ -527,10 +558,37 @@ impl Specializer {
                 *enum_name = concrete_name;
                 type_arguments.clear();
             }
-            Expr::Variant { payload, .. } => {
+            Expr::Variant {
+                enum_name,
+                variant_name,
+                payload,
+                span,
+                ..
+            } => {
+                let payload_types = self
+                    .enum_declarations
+                    .get(enum_name)
+                    .and_then(|declaration| {
+                        declaration
+                            .variants
+                            .iter()
+                            .find(|variant| variant.name == *variant_name)
+                    })
+                    .map(|variant| variant.payload.clone())
+                    .unwrap_or_default();
                 if let Some(payload) = payload {
-                    for value in payload {
-                        self.process_expr(value, substitutions, variables)?;
+                    for (index, value) in payload.iter_mut().enumerate() {
+                        if let Some(expected) = payload_types.get(index) {
+                            self.process_expr_with_expected(
+                                value,
+                                substitutions,
+                                variables,
+                                expected,
+                                *span,
+                            )?;
+                        } else {
+                            self.process_expr(value, substitutions, variables)?;
+                        }
                     }
                 }
             }
