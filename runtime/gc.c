@@ -54,12 +54,13 @@ _Static_assert(offsetof(Object, data) % _Alignof(max_align_t) == 0,
 #define OBJECT_ELEMENT_SCAN ((size_t)1 << 3)
 #define OBJECT_DIRTY ((size_t)1 << 4)
 #define OBJECT_RESCAN ((size_t)1 << 5)
-#define OBJECT_PIN_UNIT ((size_t)1 << 6)
-#define OBJECT_PIN_SHIFT 6
+#define OBJECT_WEAK_SLOT ((size_t)1 << 6)
+#define OBJECT_PIN_UNIT ((size_t)1 << 7)
+#define OBJECT_PIN_SHIFT 7
 #define OBJECT_PIN_MAX (SIZE_MAX / OBJECT_PIN_UNIT)
 #define OBJECT_FLAG_MASK \
     (OBJECT_MARKED | OBJECT_OLD | OBJECT_GRAY | OBJECT_ELEMENT_SCAN \
-     | OBJECT_DIRTY | OBJECT_RESCAN)
+     | OBJECT_DIRTY | OBJECT_RESCAN | OBJECT_WEAK_SLOT)
 
 static size_t object_pin_count(const Object *object) {
     return object->pins_and_flags >> OBJECT_PIN_SHIFT;
@@ -78,6 +79,8 @@ typedef struct {
 typedef struct WeakSlot {
     Object *target;
     struct WeakSlot *next;
+    struct WeakSlot *previous;
+    size_t offset;
 } WeakSlot;
 
 static WeakSlot *weak_slots;
@@ -688,23 +691,40 @@ void vaca_gc_pop_root(void) {
     free(scope);
 }
 
-static void weak_forget_target(Object *object) {
-    for (WeakSlot **link = &weak_slots; *link;) {
-        WeakSlot *slot = *link;
-        if ((void *)slot == object->data) {
-            /* The slot itself is unreachable. */
-            *link = slot->next;
+static void weak_slot_remove(WeakSlot *slot) {
+    if (slot->previous) {
+        slot->previous->next = slot->next;
+    } else {
+        weak_slots = slot->next;
+    }
+    if (slot->next) {
+        slot->next->previous = slot->previous;
+    }
+    slot->next = NULL;
+    slot->previous = NULL;
+}
+
+/* Clear slots whose targets are about to be reclaimed. A major clears every
+ * unmarked target before entering sweep; a minor clears only unmarked nursery
+ * targets, leaving old targets alone. Slots are visited once per collection
+ * rather than once per destroyed object. */
+static void weak_slots_clear_targets(int major) {
+    for (WeakSlot *slot = weak_slots; slot; slot = slot->next) {
+        Object *target = slot->target;
+        if (!target || (target->pins_and_flags & OBJECT_MARKED)) {
             continue;
         }
-        if (slot->target == object) {
+        if (major || !(target->pins_and_flags & OBJECT_OLD)) {
             slot->target = NULL;
         }
-        link = &slot->next;
     }
 }
 
 static void destroy(Object *object) {
-    weak_forget_target(object);
+    if (object->pins_and_flags & OBJECT_WEAK_SLOT) {
+        /* The slot itself is unreachable. */
+        weak_slot_remove((WeakSlot *)object->data);
+    }
     size_t footprint = object_footprint(object);
     live_bytes -= footprint;
     --object_count;
@@ -1545,6 +1565,7 @@ static void record_major_slice(uint64_t started, const char *kind, size_t work,
 
 static void transition_sweep(void) {
     assert(phase == GC_MARK);
+    weak_slots_clear_targets(1);
     sweep_old = old_objects;
     old_objects = NULL;
     phase = GC_SWEEP;
@@ -1805,6 +1826,7 @@ static void collect_minor(CollectionReason reason, Object *protected,
         }
         verify_marking = 0;
     }
+    weak_slots_clear_targets(0);
     collecting = 0;
     minor_marking = 0;
     Object *object = young_objects;
@@ -2064,9 +2086,19 @@ void *vaca_gc_weak_new(const void *pointer) {
     if (!target) {
         return NULL;
     }
-    WeakSlot *slot = (WeakSlot *)allocate(sizeof(*slot), NULL, NULL, NULL, 0)->data;
+    /* Keep the target alive if creating the slot triggers a collection. */
+    WeakSlot *slot = (WeakSlot *)allocate(sizeof(*slot), NULL, target, NULL,
+                                          OBJECT_WEAK_SLOT)->data;
+    size_t offset = (size_t)((const unsigned char *)pointer
+                             - (const unsigned char *)target->data);
+    assert(offset < target->size);
     slot->target = target;
+    slot->offset = offset;
     slot->next = weak_slots;
+    slot->previous = NULL;
+    if (weak_slots) {
+        weak_slots->previous = slot;
+    }
     weak_slots = slot;
     return slot;
 }
@@ -2074,7 +2106,14 @@ void *vaca_gc_weak_new(const void *pointer) {
 void *vaca_gc_weak_get(void *slot_address, void *fallback) {
     WeakSlot *slot = slot_address;
     if (slot && slot->target) {
-        return slot->target->data;
+        Object *target = slot->target;
+        /* Slots are cleared before sweep, so this is only needed for a target
+         * that became strongly reachable during sweeping. */
+        if (phase == GC_SWEEP
+            && !(target->pins_and_flags & OBJECT_MARKED)) {
+            sweep_rescue(target);
+        }
+        return (unsigned char *)target->data + slot->offset;
     }
     return fallback;
 }
