@@ -43,31 +43,37 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         reachable_globals: HashSet::new(),
         pending_globals: Vec::new(),
         traits: HashSet::new(),
+        module: String::new(),
     };
 
     for function in &program.functions {
         if !is_std_module(&function.module) {
+            refs.module = function.module.clone();
             refs.block(&function.body);
             refs.bounds(&function.generic_params);
         }
     }
     for declaration in &program.structs {
         if !is_std_module(&declaration.module) {
+            refs.module = declaration.module.clone();
             refs.bounds(&declaration.generic_params);
         }
     }
     for declaration in &program.enums {
         if !is_std_module(&declaration.module) {
+            refs.module = declaration.module.clone();
             refs.bounds(&declaration.generic_params);
         }
     }
     for global in &program.globals {
+        refs.module = global.module.clone();
         refs.expr(&global.value);
     }
     for implementation in &program.impls {
         if is_std_module(&implementation.module) {
             continue;
         }
+        refs.module = implementation.module.clone();
         refs.trait_name(&implementation.trait_name);
         refs.bounds(&implementation.generic_params);
         for function in &implementation.functions {
@@ -79,6 +85,7 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         if is_std_module(&declaration.module) {
             continue;
         }
+        refs.module = declaration.module.clone();
         refs.trait_name(&declaration.name);
         refs.bounds(&declaration.generic_params);
         for function in &declaration.functions {
@@ -114,6 +121,7 @@ pub(super) fn prune_unused_std(program: &mut Program) {
             if !is_std_module(&implementation.module) {
                 continue;
             }
+            refs.module = implementation.module.clone();
             for function in &implementation.functions {
                 refs.block(&function.body);
                 refs.bounds(&function.generic_params);
@@ -123,6 +131,7 @@ pub(super) fn prune_unused_std(program: &mut Program) {
             if !is_std_module(&declaration.module) {
                 continue;
             }
+            refs.module = declaration.module.clone();
             for function in &declaration.functions {
                 refs.bounds(&function.generic_params);
                 if let Some(body) = &function.body {
@@ -153,6 +162,9 @@ struct References {
     reachable_globals: HashSet<String>,
     pending_globals: Vec<String>,
     traits: HashSet<String>,
+    /// Module that owns the declaration currently being traversed. Bare global
+    /// and function names in standard-library bodies refer to this module.
+    module: String,
 }
 
 impl References {
@@ -166,6 +178,7 @@ impl References {
                 let Some(function) = by_name.get(name.as_str()) else {
                     continue;
                 };
+                self.module = function.module.clone();
                 self.block(&function.body);
                 self.bounds(&function.generic_params);
                 continue;
@@ -174,6 +187,7 @@ impl References {
                 let Some(global) = by_global.get(name.as_str()) else {
                     continue;
                 };
+                self.module = global.module.clone();
                 self.expr(&global.value);
                 continue;
             }
@@ -199,17 +213,32 @@ impl References {
         }
     }
 
+    /// Match a bare standard-library name against the module currently being
+    /// traversed in addition to a name that is already fully qualified.
+    fn candidates(&self, name: &str) -> [String; 2] {
+        let bare = name.strip_prefix("::").unwrap_or(name);
+        if bare.contains("::") || self.module.is_empty() {
+            [bare.to_owned(), bare.to_owned()]
+        } else {
+            [bare.to_owned(), format!("{}::{bare}", self.module)]
+        }
+    }
+
     fn mark(&mut self, name: &str) {
-        let name = name.strip_prefix("::").unwrap_or(name);
-        if self.std_names.contains(name) && self.reachable.insert(name.to_owned()) {
-            self.pending.push(name.to_owned());
+        for candidate in self.candidates(name) {
+            if self.std_names.contains(&candidate) && self.reachable.insert(candidate.clone()) {
+                self.pending.push(candidate);
+            }
         }
     }
 
     fn mark_global(&mut self, name: &str) {
-        let name = name.strip_prefix("::").unwrap_or(name);
-        if self.std_globals.contains(name) && self.reachable_globals.insert(name.to_owned()) {
-            self.pending_globals.push(name.to_owned());
+        for candidate in self.candidates(name) {
+            if self.std_globals.contains(&candidate)
+                && self.reachable_globals.insert(candidate.clone())
+            {
+                self.pending_globals.push(candidate);
+            }
         }
     }
 
