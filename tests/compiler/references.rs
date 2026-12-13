@@ -1344,6 +1344,58 @@ fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
 }
 
 #[test]
+fn global_assignments_reject_non_static_reference_origins() {
+    let result = compile_and_run(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Outer { inner: Inner }
+        const FIRST: i64 = 1;
+        const SECOND: i64 = 2;
+        let global: Outer = Outer { inner: Inner { reference: &FIRST } };
+        fn main() -> i64 {
+            global = Outer { inner: Inner { reference: &SECOND } };
+            if *global.inner.reference != 2 { return 1; }
+            global.inner = Inner { reference: &FIRST };
+            *global.inner.reference - 1
+        }
+        "#,
+        "references-global-static-assignment",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        const BASE: i64 = 1;
+        let global: Holder = Holder { reference: &BASE };
+        fn main() -> i64 {
+            let local = 2;
+            global = Holder { reference: &local };
+            *global.reference
+        }
+        "#,
+        "references-global-local-whole-assignment",
+        "global assignments require references to static storage",
+    );
+
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Outer { inner: Inner }
+        const BASE: i64 = 1;
+        let global: Outer = Outer { inner: Inner { reference: &BASE } };
+        fn main() -> i64 {
+            let local = 2;
+            global.inner = Inner { reference: &local };
+            *global.inner.reference
+        }
+        "#,
+        "references-global-local-projected-assignment",
+        "global assignments require references to static storage",
+    );
+}
+
+#[test]
 fn static_globals_can_store_references_to_other_globals() {
     let result = compile_and_run(
         r#"

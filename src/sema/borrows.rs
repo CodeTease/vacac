@@ -156,6 +156,27 @@ impl Checker {
         Ok(())
     }
 
+    /// A global outlives every function activation, so any reference stored
+    /// there must point into static storage rather than a local or parameter.
+    pub(super) fn validate_global_assignment_origin(
+        &self,
+        provenance: &ReferenceProvenance,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if provenance.sources.is_empty()
+            || provenance
+                .sources
+                .iter()
+                .any(|source| !matches!(source, ReferenceSource::Static))
+        {
+            return Err(at(
+                span,
+                "global assignments require references to static storage",
+            ));
+        }
+        Ok(())
+    }
+
     /// Reserve references that are only live for the duration of a call.
     pub(super) fn reserve_reference_argument(
         &mut self,

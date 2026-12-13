@@ -340,17 +340,26 @@ impl Checker {
                         .as_ref()
                         .is_some_and(|origin| !origin.sources.is_empty())
                         && self.type_contains_function(binding_type)?);
-                if value_has_references && let Some((scope, _)) = self.lookup_local_with_scope(name)
-                {
-                    self.nll_record_local_def(scope, name);
-                    if let Some(provenance) = value_origin {
-                        self.validate_assignment_origin(&provenance, scope, *span)?;
-                        let bound = self.bind_assignment_reference(provenance, *span)?;
-                        self.reference_origins
-                            .insert((scope, name.clone()), bound.clone());
-                        self.nll_record_reference_binding(scope, name, &bound);
-                    } else {
-                        self.reference_origins.remove(&(scope, name.clone()));
+                if value_has_references {
+                    if let Some((scope, _)) = self.lookup_local_with_scope(name) {
+                        self.nll_record_local_def(scope, name);
+                        if let Some(provenance) = value_origin {
+                            self.validate_assignment_origin(&provenance, scope, *span)?;
+                            let bound = self.bind_assignment_reference(provenance, *span)?;
+                            self.reference_origins
+                                .insert((scope, name.clone()), bound.clone());
+                            self.nll_record_reference_binding(scope, name, &bound);
+                        } else {
+                            self.reference_origins.remove(&(scope, name.clone()));
+                        }
+                    } else if self.find_global_name(name).is_some() {
+                        let Some(provenance) = value_origin else {
+                            return Err(at(
+                                *span,
+                                "cannot establish the origin of this global assignment",
+                            ));
+                        };
+                        self.validate_global_assignment_origin(&provenance, *span)?;
                     }
                 }
                 Ok(false)
@@ -741,6 +750,15 @@ impl Checker {
             return Ok(());
         }
         let Some((scope, root_type)) = self.lookup_local_with_scope(root) else {
+            if self.find_global_name(root).is_some() {
+                let Some(provenance) = value_origin else {
+                    return Err(at(
+                        span,
+                        "cannot establish the origin of this global assignment",
+                    ));
+                };
+                self.validate_global_assignment_origin(&provenance, span)?;
+            }
             return Ok(());
         };
         let Some(provenance) = value_origin else {
