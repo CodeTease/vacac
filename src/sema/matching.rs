@@ -147,9 +147,12 @@ impl Checker {
                 .iter()
                 .map(|(name, ty)| (name.clone(), *ty))
                 .collect::<Vec<_>>();
+            let carries_origin = !origin.sources.is_empty();
             let mut reference_bindings = Vec::new();
             for (name, ty) in bindings {
-                if self.type_has_references(ty)? {
+                if self.type_has_references(ty)?
+                    || (carries_origin && self.type_contains_function(ty)?)
+                {
                     reference_bindings.push(name);
                 }
             }

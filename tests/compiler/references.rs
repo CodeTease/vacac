@@ -1294,6 +1294,32 @@ fn vector_push_origins_cover_aggregate_and_outer_aliases() {
 }
 
 #[test]
+fn function_containing_aggregates_keep_capture_origins() {
+    assert_compile_error(
+        r#"
+        struct Holder { callback: fn() -> i64 }
+        enum Maybe { Some(Holder), None }
+
+        fn main() -> i64 {
+            let value = 1;
+            const reference = &value;
+            let maybe = Maybe::Some(Holder {
+                callback: fn() -> i64 { *reference },
+            });
+            let selected = match maybe {
+                Maybe::Some(holder) => { holder },
+                Maybe::None => { Holder { callback: fn() -> i64 { 0 } } },
+            };
+            value = 2;
+            (selected.callback)()
+        }
+        "#,
+        "references-function-containing-match-binding",
+        "cannot modify `value` while it is borrowed",
+    );
+}
+
+#[test]
 fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
     assert_compile_error(
         "struct Holder { reference: &i64 } fn main() -> i64 { let value = 1; let holder = Holder { reference: &value }; value = 2; *holder.reference }",

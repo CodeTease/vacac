@@ -231,8 +231,10 @@ impl Checker {
                 let value_origin = self.reference_origin(value)?;
                 let value_has_references = reference_kind.is_none()
                     && (self.type_has_references(binding_type)?
-                        || (matches!(binding_type, ValueType::Function(_))
-                            && value_origin.is_some()));
+                        || (value_origin
+                            .as_ref()
+                            .is_some_and(|origin| !origin.sources.is_empty())
+                            && self.type_contains_function(binding_type)?));
                 let bound_origin = if let Some(kind) = reference_kind {
                     let provenance = value_origin.unwrap_or_else(ReferenceProvenance::unknown);
                     if bindings.is_empty() {
