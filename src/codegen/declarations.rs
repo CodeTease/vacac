@@ -689,9 +689,10 @@ impl<'ctx> Codegen<'ctx> {
         {
             self.emit_c_string_wrapper(name)?;
         }
-        self.functions.get(name).copied().ok_or_else(|| {
-            Diagnostic::new(format!("missing function `{name}` in code generation"))
-        })
+        self.functions
+            .get(name)
+            .copied()
+            .ok_or_else(|| Diagnostic::new(format!("missing function `{name}` in code generation")))
     }
 
     /// Return the closure-ABI adapter for `name`, creating it on first use.

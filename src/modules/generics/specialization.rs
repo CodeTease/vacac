@@ -404,9 +404,9 @@ impl Specializer {
                     .collect::<Option<Vec<_>>>()?,
                 Box::new(self.substitute_known_type(result, substitutions)?),
             ),
-            Type::Vector(element) => {
-                Type::Vector(Box::new(self.substitute_known_type(element, substitutions)?))
-            }
+            Type::Vector(element) => Type::Vector(Box::new(
+                self.substitute_known_type(element, substitutions)?,
+            )),
             Type::Reference(element, lifetime) => Type::Reference(
                 Box::new(self.substitute_known_type(element, substitutions)?),
                 lifetime.clone(),
@@ -419,12 +419,7 @@ impl Specializer {
                 Box::new(self.substitute_known_type(element, substitutions)?),
                 *mutable,
             ),
-            Type::I64
-            | Type::F32
-            | Type::F64
-            | Type::Bool
-            | Type::Str
-            | Type::Unit => ty.clone(),
+            Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Str | Type::Unit => ty.clone(),
             Type::SelfType => return None,
         })
     }

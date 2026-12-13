@@ -323,9 +323,7 @@ impl<'ctx> Codegen<'ctx> {
             .iter()
             .any(|step| matches!(step, PlaceStep::Vector { .. }))
         {
-            Ok(self
-                .apply_place_steps(root_pointer, root_type, steps)?
-                .0)
+            Ok(self.apply_place_steps(root_pointer, root_type, steps)?.0)
         } else {
             Ok(base_pointer)
         }
@@ -344,14 +342,7 @@ impl<'ctx> Codegen<'ctx> {
         root_pointer: PointerValue<'ctx>,
         root_type: ValueType,
         steps: &[PlaceStep<'ctx>],
-    ) -> Result<
-        (
-            PointerValue<'ctx>,
-            ValueType,
-            Option<PointerValue<'ctx>>,
-        ),
-        Diagnostic,
-    > {
+    ) -> Result<(PointerValue<'ctx>, ValueType, Option<PointerValue<'ctx>>), Diagnostic> {
         let pointer_type = self.context.ptr_type(AddressSpace::default());
         let mut pointer = root_pointer;
         let mut ty = root_type;

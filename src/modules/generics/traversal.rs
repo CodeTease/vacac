@@ -298,16 +298,12 @@ impl Specializer {
                         format!("struct `{name}` does not accept generic type arguments"),
                     ));
                 }
-                let declaration = self
-                    .concrete_structs
-                    .get(name)
-                    .cloned()
-                    .or_else(|| {
-                        self.generated_structs
-                            .iter()
-                            .find(|declaration| declaration.name == *name)
-                            .cloned()
-                    });
+                let declaration = self.concrete_structs.get(name).cloned().or_else(|| {
+                    self.generated_structs
+                        .iter()
+                        .find(|declaration| declaration.name == *name)
+                        .cloned()
+                });
                 let field_types = declaration
                     .map(|declaration| {
                         declaration
@@ -429,9 +425,7 @@ impl Specializer {
                                     })
                             };
                             expected
-                                .map(|expected| {
-                                    self.normalize_type(expected, substitutions, *span)
-                                })
+                                .map(|expected| self.normalize_type(expected, substitutions, *span))
                                 .transpose()?
                         }
                     };

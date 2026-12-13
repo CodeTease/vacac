@@ -1186,7 +1186,9 @@ impl<'ctx> Codegen<'ctx> {
         // and the native helpers would treat code as a `FILE`.
         self.reject_runtime_libc_collisions(
             program,
-            &["ferror", "fflush", "free", "fwrite", "stderr", "stdin", "stdout"],
+            &[
+                "ferror", "fflush", "free", "fwrite", "stderr", "stdin", "stdout",
+            ],
             "the standard library",
         )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
@@ -2078,20 +2080,8 @@ impl<'ctx> Codegen<'ctx> {
         self.reject_runtime_libc_collisions(
             program,
             &[
-                "access",
-                "closedir",
-                "fclose",
-                "ferror",
-                "fopen",
-                "fread",
-                "fwrite",
-                "mkdir",
-                "opendir",
-                "readdir",
-                "remove",
-                "rename",
-                "rmdir",
-                "unlink",
+                "access", "closedir", "fclose", "ferror", "fopen", "fread", "fwrite", "mkdir",
+                "opendir", "readdir", "remove", "rename", "rmdir", "unlink",
             ],
             "the standard library",
         )?;

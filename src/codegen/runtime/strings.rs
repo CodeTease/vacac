@@ -180,9 +180,13 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         name: &str,
     ) -> Result<(), Diagnostic> {
-        let function = self.extern_string_functions.get(name).cloned().ok_or_else(|| {
-            Diagnostic::new(format!("missing extern string declaration `{name}`"))
-        })?;
+        let function = self
+            .extern_string_functions
+            .get(name)
+            .cloned()
+            .ok_or_else(|| {
+                Diagnostic::new(format!("missing extern string declaration `{name}`"))
+            })?;
         let link = self
             .module
             .get_function(&function.link_name)
@@ -193,11 +197,9 @@ impl<'ctx> Codegen<'ctx> {
                 )
             })?;
         let wrapper_name = format!("vaca.extern.str.{}", self.c_string_wrappers.len());
-        let wrapper = self.module.add_function(
-            &wrapper_name,
-            link.get_type(),
-            Some(Linkage::Internal),
-        );
+        let wrapper =
+            self.module
+                .add_function(&wrapper_name, link.get_type(), Some(Linkage::Internal));
         let saved = self.builder.get_insert_block();
         let entry = self.context.append_basic_block(wrapper, "entry");
         let failure = self.context.append_basic_block(wrapper, "string.null");
@@ -253,7 +255,8 @@ impl<'ctx> Codegen<'ctx> {
             self.builder.position_at_end(saved);
         }
         self.functions.insert(function.name.clone(), wrapper);
-        self.c_string_wrappers.insert(function.name.clone(), wrapper);
+        self.c_string_wrappers
+            .insert(function.name.clone(), wrapper);
         Ok(())
     }
 

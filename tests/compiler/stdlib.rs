@@ -314,9 +314,7 @@ fn standard_library_runtime_rejects_c_library_name_collisions() {
         ("getcwd", "std::env::var(\"HOME\");"),
     ] {
         assert_compile_error(
-            &format!(
-                "fn {name}() -> i64 {{ 0 }}\nfn main() -> i64 {{ {use_source} 0 }}\n"
-            ),
+            &format!("fn {name}() -> i64 {{ 0 }}\nfn main() -> i64 {{ {use_source} 0 }}\n"),
             "stdlib-libc-name-collision",
             &format!(
                 "function `{name}` conflicts with a C library function used by the standard library"

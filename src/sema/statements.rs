@@ -35,7 +35,10 @@ impl Checker {
             }
         }
 
-        if !unreachable && returns && let Some(tail) = &block.tail {
+        if !unreachable
+            && returns
+            && let Some(tail) = &block.tail
+        {
             return Err(at(
                 span_of_expr(tail),
                 "unreachable expression after `return`",
