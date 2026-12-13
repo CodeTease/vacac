@@ -1,8 +1,44 @@
-use crate::ast::{Block, Expr, Function, GenericParam, Program, Stmt, TraitRef};
+use crate::ast::{Block, Expr, Function, GenericParam, Program, Stmt, TraitRef, Type};
 use std::collections::{HashMap, HashSet};
 
 fn is_std_module(module: &str) -> bool {
     module == "std" || module.starts_with("std::")
+}
+
+/// Whether a declared type mentions one of the given named types anywhere in
+/// its structure.
+fn type_mentions_std(ty: &Type, names: &HashSet<&str>) -> bool {
+    match ty {
+        Type::Named(name) => names.contains(name.as_str()),
+        Type::Applied(name, arguments) => {
+            names.contains(name.as_str())
+                || arguments
+                    .iter()
+                    .any(|argument| type_mentions_std(argument, names))
+        }
+        Type::Array(element, _)
+        | Type::Vector(element)
+        | Type::Reference(element, _)
+        | Type::MutableReference(element, _)
+        | Type::RawPointer(element, _) => type_mentions_std(element, names),
+        Type::Tuple(elements) => elements
+            .iter()
+            .any(|element| type_mentions_std(element, names)),
+        Type::Function(parameters, result) => {
+            parameters
+                .iter()
+                .any(|parameter| type_mentions_std(parameter, names))
+                || type_mentions_std(result, names)
+        }
+        Type::I64
+        | Type::F32
+        | Type::F64
+        | Type::Bool
+        | Type::Str
+        | Type::Unit
+        | Type::Parameter(_)
+        | Type::SelfType => false,
+    }
 }
 
 /// Remove standard-library functions and impls that cannot be reached from
@@ -114,8 +150,72 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         .impls
         .iter()
         .any(|implementation| is_std_module(&implementation.module));
-    let keep_std_impls =
-        std_impls_present && (!refs.reachable.is_empty() || !refs.traits.is_empty());
+    // A user declaration can name a standard-library type without calling any
+    // std function. Instantiating `HashMap<K, V>` still proves `K: Eq + Hash`,
+    // so the std impls that satisfy those bounds must survive pruning.
+    let std_types: HashSet<&str> = program
+        .structs
+        .iter()
+        .filter(|declaration| is_std_module(&declaration.module))
+        .map(|declaration| declaration.name.as_str())
+        .chain(
+            program
+                .enums
+                .iter()
+                .filter(|declaration| is_std_module(&declaration.module))
+                .map(|declaration| declaration.name.as_str()),
+        )
+        .collect();
+    let mentions_std_type = std_types.len() > 0
+        && (program
+            .functions
+            .iter()
+            .filter(|function| !is_std_module(&function.module))
+            .any(|function| {
+                function
+                    .params
+                    .iter()
+                    .any(|param| type_mentions_std(&param.ty, &std_types))
+                    || type_mentions_std(&function.return_type, &std_types)
+            })
+            || program
+                .structs
+                .iter()
+                .filter(|declaration| !is_std_module(&declaration.module))
+                .any(|declaration| {
+                    declaration
+                        .fields
+                        .iter()
+                        .any(|field| type_mentions_std(&field.ty, &std_types))
+                })
+            || program
+                .enums
+                .iter()
+                .filter(|declaration| !is_std_module(&declaration.module))
+                .any(|declaration| {
+                    declaration.variants.iter().any(|variant| {
+                        variant
+                            .payload
+                            .iter()
+                            .any(|payload| type_mentions_std(payload, &std_types))
+                    })
+                })
+            || program
+                .globals
+                .iter()
+                .any(|global| global.ty.as_ref().is_some_and(|ty| type_mentions_std(ty, &std_types)))
+            || program
+                .extern_functions
+                .iter()
+                .any(|function| {
+                    function
+                        .params
+                        .iter()
+                        .any(|param| type_mentions_std(&param.ty, &std_types))
+                        || type_mentions_std(&function.return_type, &std_types)
+                }));
+    let keep_std_impls = std_impls_present
+        && (!refs.reachable.is_empty() || !refs.traits.is_empty() || mentions_std_type);
     if keep_std_impls {
         for implementation in &program.impls {
             if !is_std_module(&implementation.module) {
