@@ -357,15 +357,24 @@ impl Specializer {
                 }
                 result
             }
-            Expr::Variant { enum_name, .. } => self
-                .enum_names
-                .contains(enum_name)
-                .then(|| Type::Named(enum_name.clone()))
-                .or_else(|| {
-                    self.enum_instances
-                        .contains_key(enum_name)
+            Expr::Variant {
+                enum_name,
+                type_arguments,
+                ..
+            } => {
+                if type_arguments.is_empty() {
+                    self.enum_names
+                        .contains(enum_name)
                         .then(|| Type::Named(enum_name.clone()))
-                }),
+                        .or_else(|| {
+                            self.enum_instances
+                                .contains_key(enum_name)
+                                .then(|| Type::Named(enum_name.clone()))
+                        })
+                } else {
+                    Some(Type::Applied(enum_name.clone(), type_arguments.clone()))
+                }
+            }
             Expr::Try { value, .. } => {
                 let Type::Named(name) =
                     self.infer_expr_type_inner(value, variables, visiting_globals)?
