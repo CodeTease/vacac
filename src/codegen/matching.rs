@@ -1,3 +1,4 @@
+use super::statements::BlockTail;
 use super::*;
 
 impl<'ctx> Codegen<'ctx> {
@@ -60,7 +61,7 @@ impl<'ctx> Codegen<'ctx> {
             self.scopes.push(HashMap::new());
             let arm_roots = self.root_depth();
             self.emit_pattern_bindings(&arm.pattern, value.ty, scrutinee, false, arm.span)?;
-            let result = self.emit_block(&arm.body, true);
+            let result = self.emit_block(&arm.body, BlockTail::Value);
             self.scopes.pop();
             let (terminated, result) = result?;
             self.end_root_scope(arm_roots)?;

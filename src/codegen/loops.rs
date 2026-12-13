@@ -1,3 +1,4 @@
+use super::statements::BlockTail;
 use super::*;
 
 impl<'ctx> Codegen<'ctx> {
@@ -21,7 +22,7 @@ impl<'ctx> Codegen<'ctx> {
             incoming: Vec::new(),
             root_depth: loop_roots,
         });
-        let body_result = self.emit_block(body, false);
+        let body_result = self.emit_block(body, BlockTail::Discard);
         let target = self.loop_targets.pop().expect("loop target exists");
         let (terminated, _) = body_result?;
         let terminated = terminated
@@ -90,7 +91,7 @@ impl<'ctx> Codegen<'ctx> {
             incoming: Vec::new(),
             root_depth: loop_roots,
         });
-        let body_result = self.emit_block(body, false);
+        let body_result = self.emit_block(body, BlockTail::Discard);
         self.loop_targets.pop();
         let (terminated, _) = body_result?;
         let terminated = terminated
@@ -192,7 +193,7 @@ impl<'ctx> Codegen<'ctx> {
             incoming: Vec::new(),
             root_depth: loop_roots,
         });
-        let body_result = self.emit_block(body, false);
+        let body_result = self.emit_block(body, BlockTail::Discard);
         self.loop_targets.pop();
         let (terminated, _) = body_result?;
         let terminated = terminated
@@ -357,7 +358,7 @@ impl<'ctx> Codegen<'ctx> {
             incoming: Vec::new(),
             root_depth: loop_roots,
         });
-        let body_result = self.emit_block(body, false);
+        let body_result = self.emit_block(body, BlockTail::Discard);
         self.loop_targets.pop();
         let (terminated, _) = body_result?;
         let terminated = terminated
@@ -554,7 +555,7 @@ impl<'ctx> Codegen<'ctx> {
             incoming: Vec::new(),
             root_depth: loop_roots,
         });
-        let result = self.emit_block(body, false);
+        let result = self.emit_block(body, BlockTail::Discard);
         self.loop_targets.pop();
         let (terminated, _) = result?;
         let terminated = terminated

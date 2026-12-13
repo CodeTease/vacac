@@ -1,5 +1,13 @@
 use super::*;
 
+/// How a block's final expression is handled.
+#[derive(Clone, Copy)]
+pub(super) enum BlockTail {
+    Discard,
+    Value,
+    Expected(ValueType),
+}
+
 impl<'ctx> Codegen<'ctx> {
     pub(super) fn emit_function(&mut self, function: &Function) -> Result<(), Diagnostic> {
         self.module_context = function.module.clone();
@@ -93,7 +101,8 @@ impl<'ctx> Codegen<'ctx> {
             );
         }
 
-        let (terminated, tail) = self.emit_block(&function.body, true)?;
+        let (terminated, tail) =
+            self.emit_block(&function.body, BlockTail::Expected(self.return_type))?;
         if !terminated {
             if let Some(value) = tail {
                 if value.ty != self.return_type {
@@ -140,7 +149,7 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn emit_block(
         &mut self,
         block: &Block,
-        function_body: bool,
+        tail_mode: BlockTail,
     ) -> Result<(bool, Option<TypedValue<'ctx>>), Diagnostic> {
         self.scopes.push(HashMap::new());
         let scope_roots = self.root_depth();
@@ -165,13 +174,16 @@ impl<'ctx> Codegen<'ctx> {
         }
         let mut tail_value = None;
         if !terminated && let Some(expr) = &block.tail {
-            let value = if function_body {
-                self.emit_expression_expected(expr, self.return_type)?
-            } else {
-                self.emit_expression(expr)?
-            };
-            if function_body {
-                tail_value = Some(value);
+            match tail_mode {
+                BlockTail::Discard => {
+                    self.emit_expression(expr)?;
+                }
+                BlockTail::Value => {
+                    tail_value = Some(self.emit_expression(expr)?);
+                }
+                BlockTail::Expected(expected) => {
+                    tail_value = Some(self.emit_expression_expected(expr, expected)?);
+                }
             }
         }
         self.scopes.pop();
@@ -453,7 +465,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(then_bb);
-        let (then_terminated, _) = self.emit_block(then_block, false)?;
+        let (then_terminated, _) = self.emit_block(then_block, BlockTail::Discard)?;
         let then_terminated = then_terminated
             || self
                 .builder
@@ -469,7 +481,7 @@ impl<'ctx> Codegen<'ctx> {
         let mut else_terminated = false;
         if let Some(else_block) = else_block {
             self.builder.position_at_end(else_bb);
-            let (terminated, _) = self.emit_block(else_block, false)?;
+            let (terminated, _) = self.emit_block(else_block, BlockTail::Discard)?;
             else_terminated = terminated
                 || self
                     .builder

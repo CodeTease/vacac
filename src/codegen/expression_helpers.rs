@@ -1,3 +1,4 @@
+use super::statements::BlockTail;
 use super::*;
 
 impl<'ctx> Codegen<'ctx> {
@@ -23,7 +24,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(then_bb);
-        let (then_terminated, then_value) = self.emit_block(then_block, true)?;
+        let (then_terminated, then_value) = self.emit_block(then_block, BlockTail::Value)?;
         if then_terminated {
             return Err("if expression branch unexpectedly terminated".into());
         }
@@ -40,7 +41,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(else_bb);
-        let (else_terminated, else_value) = self.emit_block(else_block, true)?;
+        let (else_terminated, else_value) = self.emit_block(else_block, BlockTail::Value)?;
         if else_terminated {
             return Err("if expression branch unexpectedly terminated".into());
         }
