@@ -22,6 +22,18 @@ impl<'ctx> Codegen<'ctx> {
                     ),
                 ));
             }
+            if let Some(function) = program
+                .extern_functions
+                .iter()
+                .find(|function| function.link_name == *name)
+            {
+                return Err(Diagnostic::at(
+                    function.span.into(),
+                    format!(
+                        "extern function `{name}` conflicts with a C library function used by {used_by}"
+                    ),
+                ));
+            }
         }
         Ok(())
     }
