@@ -161,6 +161,37 @@ pub(super) fn monomorphize(
         .enums
         .retain(|declaration| declaration.generic_params.is_empty());
 
+    // Normalize concrete aggregate declarations before anything reads their
+    // field or payload types. `concrete_structs` and `enum_declarations` are
+    // snapshots taken from the program, so refresh them afterwards.
+    for declaration in &mut program.structs {
+        for field in &mut declaration.fields {
+            field.ty =
+                specializer.normalize_type(field.ty.clone(), &Substitution::new(), field.span)?;
+        }
+    }
+    for declaration in &mut program.enums {
+        for variant in &mut declaration.variants {
+            for payload in &mut variant.payload {
+                *payload = specializer.normalize_type(
+                    payload.clone(),
+                    &Substitution::new(),
+                    variant.span,
+                )?;
+            }
+        }
+    }
+    for declaration in &program.structs {
+        specializer
+            .concrete_structs
+            .insert(declaration.name.clone(), declaration.clone());
+    }
+    for declaration in &program.enums {
+        specializer
+            .enum_declarations
+            .insert(declaration.name.clone(), declaration.clone());
+    }
+
     for global in &mut program.globals {
         specializer.module_context = global.module.clone();
         if let Some(ty) = global.ty.take() {
@@ -182,24 +213,6 @@ pub(super) fn monomorphize(
         }
     }
     specializer.module_context.clear();
-
-    for declaration in &mut program.structs {
-        for field in &mut declaration.fields {
-            field.ty =
-                specializer.normalize_type(field.ty.clone(), &Substitution::new(), field.span)?;
-        }
-    }
-    for declaration in &mut program.enums {
-        for variant in &mut declaration.variants {
-            for payload in &mut variant.payload {
-                *payload = specializer.normalize_type(
-                    payload.clone(),
-                    &Substitution::new(),
-                    variant.span,
-                )?;
-            }
-        }
-    }
 
     // Register every concrete signature before visiting any body, permitting forward calls.
     for function in &mut program.functions {
