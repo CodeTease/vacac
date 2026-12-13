@@ -84,6 +84,7 @@ typedef struct WeakSlot {
 } WeakSlot;
 
 static WeakSlot *weak_slots;
+static size_t weak_slot_count;
 
 /* Small managed objects are rounded up to a size class, carved from aligned
  * slabs, and recycled through per-class free lists. Larger objects continue to
@@ -724,6 +725,7 @@ static void destroy(Object *object) {
     if (object->pins_and_flags & OBJECT_WEAK_SLOT) {
         /* The slot itself is unreachable. */
         weak_slot_remove((WeakSlot *)object->data);
+        --weak_slot_count;
     }
     size_t footprint = object_footprint(object);
     live_bytes -= footprint;
@@ -1885,8 +1887,10 @@ static void collect_minor(CollectionReason reason, Object *protected,
 
 static int minor_work_is_bounded(void) {
     /* Large scan-expensive objects already bypass the nursery. Keep the minor
-     * worklist, remembered set, and dirty set bounded as well. */
-    return young_count + remembered_count + dirty_count <= 4096;
+     * worklist, remembered set, dirty set, and weak-slot registry bounded as
+     * well; every minor walks all weak slots, including old targets. */
+    return young_count + remembered_count + dirty_count + weak_slot_count
+           <= 4096;
 }
 
 /* Explicit collection is safe from generated code and native code that runs
@@ -2107,6 +2111,7 @@ void *vaca_gc_weak_new(const void *pointer) {
         weak_slots->previous = slot;
     }
     weak_slots = slot;
+    ++weak_slot_count;
     return slot;
 }
 
