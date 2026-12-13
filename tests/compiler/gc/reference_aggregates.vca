@@ -1,0 +1,49 @@
+use std::gc::{collect, stats};
+
+const ZERO: i64 = 0;
+
+struct Holder {
+    text: str,
+    reference: &i64,
+}
+
+fn main() -> i64 {
+    collect();
+    let base = stats().object_count;
+
+    let text = "reference:" + "target";
+    let number = 7;
+    let holder = Holder {
+        text: text,
+        reference: &number,
+    };
+    collect();
+    if *holder.reference != 7 {
+        return 1;
+    }
+    if holder.text != "reference:target" {
+        return 2;
+    }
+
+    let holders: Vec<Holder> = vec_new();
+    vec_push(holders, holder);
+    collect();
+    if *holders[0].reference != 7 {
+        return 3;
+    }
+    if holders[0].text != "reference:target" {
+        return 4;
+    }
+
+    holders = vec_new();
+    holder = Holder {
+        text: "",
+        reference: &ZERO,
+    };
+    text = "";
+    collect();
+    if stats().object_count > base + 1 {
+        return 5;
+    }
+    0
+}

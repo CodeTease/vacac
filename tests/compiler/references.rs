@@ -1134,7 +1134,7 @@ fn references_reject_unsafe_or_unsupported_uses() {
         (
             "const REFERENCE: &i64 = 1; fn main() -> i64 { 0 }",
             "references-global-storage",
-            "global initializer type cannot be `unit`, a vector, or a reference",
+            "initializer for global `REFERENCE` has type i64, expected &i64",
         ),
         (
             "fn main() -> i64 { const value = 1; if true { &value } else { &value }; 0 }",
@@ -1262,4 +1262,23 @@ fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
         "references-closure-aggregate-escape",
         "closures that capture references cannot escape their source scope",
     );
+}
+
+#[test]
+fn static_globals_can_store_references_to_other_globals() {
+    let result = compile_and_run(
+        r#"
+        const BASE: i64 = 42;
+        const REFERENCE: &'static i64 = &BASE;
+        struct Holder { reference: &'static i64 }
+        const HOLDER: Holder = Holder { reference: &BASE };
+        fn main() -> i64 {
+            if *REFERENCE != 42 { return 1; }
+            if *HOLDER.reference != 42 { return 2; }
+            0
+        }
+        "#,
+        "references-static-global-storage",
+    );
+    assert_eq!(result.status.code(), Some(0));
 }

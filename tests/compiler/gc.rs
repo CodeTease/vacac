@@ -1626,3 +1626,28 @@ fn precise_runtime_libc_symbols_cannot_be_redefined() {
         );
     }
 }
+
+#[test]
+fn precise_gc_scans_reference_fields_in_aggregates() {
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/reference_aggregates.vca"),
+        "precise-reference-aggregate-ir",
+        &["--gc=precise", "-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        ir.matches("call void @vaca_gc_mark_address").count() >= 2,
+        "{ir}"
+    );
+    for level in ["-O0", "-O3"] {
+        let run = run_gc_source(
+            include_str!("gc/reference_aggregates.vca"),
+            &format!("precise-reference-aggregate-{level}"),
+            level,
+            true,
+        );
+        assert!(run.status.success(), "{run:?}");
+    }
+}
