@@ -166,7 +166,7 @@ pub(super) fn prune_unused_std(program: &mut Program) {
                 .map(|declaration| declaration.name.as_str()),
         )
         .collect();
-    let mentions_std_type = std_types.len() > 0
+    let mentions_std_type = !std_types.is_empty()
         && (program
             .functions
             .iter()
@@ -200,20 +200,19 @@ pub(super) fn prune_unused_std(program: &mut Program) {
                             .any(|payload| type_mentions_std(payload, &std_types))
                     })
                 })
-            || program
-                .globals
-                .iter()
-                .any(|global| global.ty.as_ref().is_some_and(|ty| type_mentions_std(ty, &std_types)))
-            || program
-                .extern_functions
-                .iter()
-                .any(|function| {
-                    function
-                        .params
-                        .iter()
-                        .any(|param| type_mentions_std(&param.ty, &std_types))
-                        || type_mentions_std(&function.return_type, &std_types)
-                }));
+            || program.globals.iter().any(|global| {
+                global
+                    .ty
+                    .as_ref()
+                    .is_some_and(|ty| type_mentions_std(ty, &std_types))
+            })
+            || program.extern_functions.iter().any(|function| {
+                function
+                    .params
+                    .iter()
+                    .any(|param| type_mentions_std(&param.ty, &std_types))
+                    || type_mentions_std(&function.return_type, &std_types)
+            }));
     let keep_std_impls = std_impls_present
         && (!refs.reachable.is_empty() || !refs.traits.is_empty() || mentions_std_type);
     if keep_std_impls {
