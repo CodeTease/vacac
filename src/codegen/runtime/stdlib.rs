@@ -1162,7 +1162,7 @@ impl<'ctx> Codegen<'ctx> {
         // and the native helpers would treat code as a `FILE`.
         self.reject_runtime_libc_collisions(
             program,
-            &["free", "stderr", "stdout"],
+            &["free", "stderr", "stdin", "stdout"],
             "the standard library",
         )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
