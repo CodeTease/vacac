@@ -128,15 +128,15 @@ impl<'ctx> Codegen<'ctx> {
         if let Some(root) = name.strip_prefix("::") {
             return self.functions.contains_key(root).then(|| root.to_owned());
         }
-        if self.functions.contains_key(name) {
-            Some(name.to_owned())
+        let qualified = if self.module_context.is_empty() {
+            name.to_owned()
         } else {
-            let qualified = if self.module_context.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{}::{name}", self.module_context)
-            };
-            self.functions.contains_key(&qualified).then_some(qualified)
+            format!("{}::{name}", self.module_context)
+        };
+        if self.functions.contains_key(&qualified) {
+            Some(qualified)
+        } else {
+            self.functions.contains_key(name).then(|| name.to_owned())
         }
     }
 
