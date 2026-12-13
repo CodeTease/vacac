@@ -99,6 +99,18 @@ impl<'ctx> Codegen<'ctx> {
                 .get_nth_param(1)
                 .ok_or("missing string index")?
                 .into_int_value();
+            let length = self
+                .builder
+                .build_call(strlen, &[value.into()], "str.byte.length")
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("strlen returned void")?
+                .into_int_value();
+            let previous_function = self.current_function.replace(byte);
+            let checked = self.emit_dynamic_bounds_check(index, length);
+            self.current_function = previous_function;
+            checked?;
             let address = unsafe {
                 self.builder.build_gep(
                     i8_type,
