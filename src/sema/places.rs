@@ -15,6 +15,19 @@ impl Checker {
         self.record_capture_use(root, span_of_expr(expr))?;
         self.nll_record_local_use(root);
         let ty = self.check_place(expr, root_type)?;
+        if self.type_has_references(ty)? {
+            if let Some((scope, _)) = self.lookup_local_with_scope(root)
+                && let Some(origin) = self.reference_origins.get(&(scope, root.to_owned()))
+            {
+                self.expression_reference_origins.insert(
+                    {
+                        let span = span_of_expr(expr);
+                        (span.file, span.line, span.column)
+                    },
+                    origin.clone(),
+                );
+            }
+        }
         self.reject_mutably_borrowed_place(expr, span_of_expr(expr))?;
         Ok(Some(ty))
     }

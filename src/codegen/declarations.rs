@@ -446,12 +446,6 @@ impl<'ctx> Codegen<'ctx> {
                             "tuple elements cannot have type `unit`".to_string(),
                         ));
                     }
-                    if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
-                        return Err(Diagnostic::at(
-                            span.into(),
-                            "references cannot be stored in tuples".to_string(),
-                        ));
-                    }
                     types.push(ty);
                 }
                 self.tuple_type(types)
@@ -817,6 +811,9 @@ impl<'ctx> Codegen<'ctx> {
         element: ArrayElementType,
     ) -> Option<BasicTypeEnum<'ctx>> {
         match element {
+            ArrayElementType::Reference(_) | ArrayElementType::MutableReference(_) => {
+                Some(self.context.ptr_type(AddressSpace::default()).into())
+            }
             ArrayElementType::Array(index) => Some(self.llvm_array_type(index)?.into()),
             _ => self.llvm_type(ValueType::from(element)),
         }
@@ -861,15 +858,6 @@ impl<'ctx> Codegen<'ctx> {
                 let mut payload_fields = Vec::with_capacity(variant.payload.len());
                 for ty in &variant.payload {
                     let value_type = self.resolve_type(ty, variant.span)?;
-                    if matches!(
-                        value_type,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) {
-                        return Err(Diagnostic::at(
-                            variant.span.into(),
-                            "references cannot be stored in enums".to_string(),
-                        ));
-                    }
                     if value_type == ValueType::Unit {
                         payload_fields.push(self.context.struct_type(&[], false).into());
                         continue;
@@ -926,6 +914,8 @@ impl<'ctx> Codegen<'ctx> {
                     | Type::Str
                     | Type::Array(_, _)
                     | Type::Vector(_)
+                    | Type::Reference(_, _)
+                    | Type::MutableReference(_, _)
                     | Type::RawPointer(_, _) => {}
                     Type::Tuple(_) => {}
                     Type::F32 | Type::F64 => {}
@@ -954,12 +944,6 @@ impl<'ctx> Codegen<'ctx> {
                         return Err(Diagnostic::at(
                             field.span.into(),
                             "lifetime argument used as a type".to_string(),
-                        ));
-                    }
-                    Type::Reference(_, _) | Type::MutableReference(_, _) => {
-                        return Err(Diagnostic::at(
-                            field.span.into(),
-                            "references cannot be stored in structs".to_string(),
                         ));
                     }
                     Type::Applied(name, _) => {

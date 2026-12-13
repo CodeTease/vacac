@@ -168,7 +168,9 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Struct(index) => Some(ArrayElementType::Struct(index)),
             ValueType::Tuple(index) => Some(ArrayElementType::Tuple(index)),
             ValueType::Function(index) => Some(ArrayElementType::Function(index)),
-            ValueType::Unit | ValueType::Reference(_) | ValueType::MutableReference(_) => None,
+            ValueType::Reference(index) => Some(ArrayElementType::Reference(index)),
+            ValueType::MutableReference(index) => Some(ArrayElementType::MutableReference(index)),
+            ValueType::Unit => None,
             ValueType::RawPointer(index) => Some(ArrayElementType::RawPointer(index)),
         }
     }

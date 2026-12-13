@@ -514,7 +514,7 @@ fn mutable_reference_rules_reject_unsafe_lifetimes_and_immutable_origins() {
         (
             "fn main() -> i64 { let value = 1; const reference: &mut i64 = &mut value; (reference, 2); 0 }",
             "mutable-reference-tuple-escape",
-            "references cannot be stored in tuples",
+            "mutable references cannot be stored in aggregates yet",
         ),
         (
             "fn set(value: &mut i64) -> unit { *value = 1; } fn main() -> i64 { let value = 0; set(&mut value); 0 }",

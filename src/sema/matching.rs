@@ -39,6 +39,7 @@ impl Checker {
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
         let value_type = self.check_expr(value, false)?;
+        let value_origin = self.reference_origin(value)?;
         if !Self::is_matchable(value_type) {
             return Err(at(
                 span,
@@ -80,7 +81,8 @@ impl Checker {
                 self.nll.link(fork, arm_entry);
             }
             self.nll.set_current(Some(arm_entry));
-            let (actual, origin) = self.check_match_arm_body(arm, bindings)?;
+            let (actual, origin) =
+                self.check_match_arm_body(arm, bindings, value_origin.clone())?;
             self.nll.link_current(join);
             result_origins.push(origin);
             if let Some(expected) = result_type {
@@ -128,6 +130,7 @@ impl Checker {
         &mut self,
         arm: &MatchArm,
         bindings: Vec<(String, ValueType)>,
+        value_origin: Option<ReferenceProvenance>,
     ) -> Result<(ValueType, ReferenceProvenance), Diagnostic> {
         let arm_scope = self.scopes.len();
         for (name, _) in &bindings {
@@ -139,6 +142,19 @@ impl Checker {
         self.immutable_scopes.push(std::collections::HashSet::new());
         self.loop_scopes.push(std::collections::HashSet::new());
         self.push_loan_scope();
+        if let Some(origin) = value_origin {
+            let bindings = self.scopes[arm_scope]
+                .iter()
+                .map(|(name, ty)| (name.clone(), *ty))
+                .collect::<Vec<_>>();
+            for (name, ty) in bindings {
+                if self.type_has_references(ty)? {
+                    self.reference_origins
+                        .insert((arm_scope, name.clone()), origin.clone());
+                    self.nll_record_reference_binding(arm_scope, &name, &origin);
+                }
+            }
+        }
         let result = self.check_block_result(&arm.body, arm.span);
         let result = result.and_then(|(ty, origin)| {
             if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))

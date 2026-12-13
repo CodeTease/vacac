@@ -447,14 +447,6 @@ impl<'ctx> Codegen<'ctx> {
                 let ValueType::Tuple(index) = self.resolve_type(element, span)? else {
                     unreachable!()
                 };
-                if self.tuple_shapes[index].iter().any(|ty| {
-                    matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
-                }) {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        "references cannot be stored in tuples".to_string(),
-                    ));
-                }
                 Ok(ArrayElementType::Tuple(index))
             }
             Type::Function(_, _) => {
@@ -481,14 +473,18 @@ impl<'ctx> Codegen<'ctx> {
                 span.into(),
                 "lifetime argument used as a type".to_string(),
             )),
-            Type::Reference(_, _) => Err(Diagnostic::at(
-                span.into(),
-                "references cannot be stored in arrays or vectors".to_string(),
-            )),
-            Type::MutableReference(_, _) => Err(Diagnostic::at(
-                span.into(),
-                "references cannot be stored in arrays or vectors".to_string(),
-            )),
+            Type::Reference(_, _) => {
+                let ValueType::Reference(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                Ok(ArrayElementType::Reference(index))
+            }
+            Type::MutableReference(_, _) => {
+                let ValueType::MutableReference(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                Ok(ArrayElementType::MutableReference(index))
+            }
             Type::RawPointer(_, _) => {
                 let ValueType::RawPointer(index) = self.resolve_type(element, span)? else {
                     unreachable!()

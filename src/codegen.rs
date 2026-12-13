@@ -384,6 +384,15 @@ impl<'ctx> Codegen<'ctx> {
                     self.type_name(shape.return_type)
                 )
             }
+            ArrayElementType::Reference(index) => {
+                format!("&{}", self.type_name(self.reference_types[index]))
+            }
+            ArrayElementType::MutableReference(index) => {
+                format!(
+                    "&mut {}",
+                    self.type_name(self.mutable_reference_types[index])
+                )
+            }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(

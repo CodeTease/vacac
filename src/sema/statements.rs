@@ -53,10 +53,10 @@ impl Checker {
                 self.check_expr(tail, false)?
             };
             if function_body {
-                if matches!(
-                    tail_type,
-                    ValueType::Reference(_) | ValueType::MutableReference(_)
-                ) {
+                if self.type_has_references(tail_type)?
+                    || (matches!(tail_type, ValueType::Function(_))
+                        && self.reference_origin(tail)?.is_some())
+                {
                     self.validate_return_provenance(tail, span_of_expr(tail))?;
                 }
                 self.expect_type(
@@ -225,10 +225,13 @@ impl Checker {
                     ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
                     _ => None,
                 };
+                let value_origin = self.reference_origin(value)?;
+                let value_has_references = reference_kind.is_none()
+                    && (self.type_has_references(binding_type)?
+                        || (matches!(binding_type, ValueType::Function(_))
+                            && value_origin.is_some()));
                 let bound_origin = if let Some(kind) = reference_kind {
-                    let provenance = self
-                        .reference_origin(value)?
-                        .unwrap_or_else(ReferenceProvenance::unknown);
+                    let provenance = value_origin.unwrap_or_else(ReferenceProvenance::unknown);
                     if bindings.is_empty() {
                         // A wildcard binding can never be used, so it must not
                         // keep a loan registered for the rest of the scope.
@@ -236,6 +239,13 @@ impl Checker {
                         None
                     } else {
                         Some(self.bind_reference(provenance, kind, *span)?)
+                    }
+                } else if value_has_references {
+                    match value_origin {
+                        Some(provenance) if !bindings.is_empty() => {
+                            Some(self.bind_reference(provenance, BorrowKind::Shared, *span)?)
+                        }
+                        _ => None,
                     }
                 } else {
                     None
@@ -319,6 +329,15 @@ impl Checker {
                     span_of_expr(value),
                     &format!("assignment to `{name}`"),
                 )?;
+                if self.type_has_references(binding_type)?
+                    && let Some((scope, _)) = self.lookup_local_with_scope(name)
+                    && let Some(provenance) = self.reference_origin(value)?
+                {
+                    let bound = self.bind_reference(provenance, BorrowKind::Shared, *span)?;
+                    self.reference_origins
+                        .insert((scope, name.clone()), bound.clone());
+                    self.nll_record_reference_binding(scope, name, &bound);
+                }
                 Ok(false)
             }
             Stmt::AssignPlace {
@@ -662,10 +681,9 @@ impl Checker {
             Stmt::Return { value, span } => {
                 if let Some(value) = value {
                     let value_type = self.check_expr_expected(value, return_type)?;
-                    if matches!(
-                        value_type,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) && self.return_lifetime.is_some()
+                    if self.type_has_references(value_type)?
+                        || (matches!(value_type, ValueType::Function(_))
+                            && self.reference_origin(value)?.is_some())
                     {
                         self.validate_return_provenance(value, *span)?;
                     }

@@ -73,6 +73,8 @@ pub enum ArrayElementType {
     Function(usize),
     Array(usize),
     Vector(usize),
+    Reference(usize),
+    MutableReference(usize),
     RawPointer(usize),
 }
 

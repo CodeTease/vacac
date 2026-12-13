@@ -103,28 +103,37 @@ impl Checker {
         self.structs = program.structs.clone();
         let enum_declarations = self.enums.clone();
         for declaration in &enum_declarations {
+            // Lifetime parameters are validated by the parser and retained on
+            // the declaration for diagnostics and future aggregate layouts.
+            let _declared_lifetimes = &declaration.lifetime_params;
             for variant in &declaration.variants {
                 for payload_type in &variant.payload {
-                    match self.resolve_type(payload_type, variant.span)? {
-                        ValueType::Reference(_) | ValueType::MutableReference(_) => {
-                            return Err(at(variant.span, "references cannot be stored in enums"));
-                        }
-                        _ => {}
+                    let resolved = self.resolve_type(payload_type, variant.span)?;
+                    if self.type_has_mutable_references(resolved)? {
+                        return Err(at(
+                            variant.span,
+                            "mutable references cannot be stored in aggregates yet",
+                        ));
                     }
                 }
             }
         }
         let struct_fields = self.structs.clone();
         for declaration in &struct_fields {
+            let _declared_lifetimes = &declaration.lifetime_params;
             for field in &declaration.fields {
-                match self.resolve_type(&field.ty, field.span)? {
+                let field_type = self.resolve_type(&field.ty, field.span)?;
+                match field_type {
                     ValueType::Unit => {
                         return Err(at(field.span, "struct fields cannot have type `unit`"));
                     }
-                    ValueType::Reference(_) | ValueType::MutableReference(_) => {
-                        return Err(at(field.span, "references cannot be stored in structs"));
-                    }
                     _ => {}
+                }
+                if self.type_has_mutable_references(field_type)? {
+                    return Err(at(
+                        field.span,
+                        "mutable references cannot be stored in aggregates yet",
+                    ));
                 }
             }
         }
@@ -776,6 +785,10 @@ impl Checker {
                     declared_reference_lifetime(&param.ty),
                     kind,
                 );
+                self.reference_origins
+                    .insert((0, param.name.clone()), provenance);
+            } else if self.type_has_references(ty)? {
+                let provenance = self.parameter_loan(parameter_index, None, BorrowKind::Shared);
                 self.reference_origins
                     .insert((0, param.name.clone()), provenance);
             }

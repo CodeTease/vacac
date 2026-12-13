@@ -68,16 +68,18 @@ impl Checker {
                     ValueType::Tuple(index) => ArrayElementType::Tuple(index),
                     ValueType::Function(index) => ArrayElementType::Function(index),
                     ValueType::RawPointer(index) => ArrayElementType::RawPointer(index),
-                    ValueType::Reference(_) | ValueType::MutableReference(_) => {
-                        return Err(at(
-                            *span,
-                            "references cannot be stored in arrays or vectors",
-                        ));
-                    }
+                    ValueType::Reference(index) => ArrayElementType::Reference(index),
+                    ValueType::MutableReference(index) => ArrayElementType::MutableReference(index),
                     ValueType::Unit => {
                         return Err(at(*span, "array elements cannot have type `unit`"));
                     }
                 };
+                if matches!(first_type, ValueType::MutableReference(_)) {
+                    return Err(at(
+                        *span,
+                        "mutable references cannot be stored in aggregates yet",
+                    ));
+                }
                 for value in &elements[1..] {
                     let value_type = if matches!(
                         element,
@@ -101,8 +103,11 @@ impl Checker {
                     if ty == ValueType::Unit {
                         return Err(at(*span, "tuple elements cannot have type `unit`"));
                     }
-                    if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
-                        return Err(at(*span, "references cannot be stored in tuples"));
+                    if matches!(ty, ValueType::MutableReference(_)) {
+                        return Err(at(
+                            *span,
+                            "mutable references cannot be stored in aggregates yet",
+                        ));
                     }
                     types.push(ty);
                 }
@@ -230,7 +235,14 @@ impl Checker {
                     })?;
                 let field_type = field.ty.clone();
                 let field_span = field.span;
-                self.resolve_type(&field_type, field_span)
+                let resolved = self.resolve_type(&field_type, field_span)?;
+                if self.type_has_references(resolved)?
+                    && let Some(origin) = self.reference_origin(value)?
+                {
+                    self.expression_reference_origins
+                        .insert((span.file, span.line, span.column), origin);
+                }
+                Ok(resolved)
             }
             Expr::Struct {
                 name, fields, span, ..
@@ -335,9 +347,6 @@ impl Checker {
                     let Some((scope_index, root_type)) = self.lookup_local_with_scope(name) else {
                         return Err(at(*span, "only local bindings can be borrowed"));
                     };
-                    if !self.is_immutable_binding(name) && !self.allow_shared_borrow {
-                        return Err(at(*span, "only local bindings can be borrowed"));
-                    }
                     if self
                         .lambda_scope_boundaries
                         .last()
@@ -671,6 +680,9 @@ impl Checker {
                         span_of_expr(&args[1]),
                         "vector element",
                     )?;
+                    if let Some(origin) = self.reference_origin(&args[1])? {
+                        self.record_vector_push_origin(&args[0], origin, *span)?;
+                    }
                     return Ok(ValueType::Unit);
                 }
                 if !local_callee && name == "__std_vec_truncate" {
@@ -801,6 +813,12 @@ impl Checker {
                     }
                     self.reject_overlapping_reference_arguments(args, &params, &origins)?;
                     self.record_reference_argument_uses(&origins, &params);
+                    if name == "vec_push"
+                        && args.len() == 2
+                        && let Some(origin) = origins.get(1).cloned().flatten()
+                    {
+                        self.record_vector_push_origin(&args[0], origin, *span)?;
+                    }
                     Ok(())
                 })();
                 self.pop_loan_scope();
@@ -898,6 +916,28 @@ impl Checker {
                     LambdaKey::new(&self.current_function_owner, *span),
                     captures.clone(),
                 );
+                let mut capture_origin: Option<ReferenceProvenance> = None;
+                for capture in &captures {
+                    let Some((scope, _)) = self.lookup_local_with_scope(&capture.name) else {
+                        continue;
+                    };
+                    let Some(origin) = self
+                        .reference_origins
+                        .get(&(scope, capture.name.clone()))
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    if let Some(capture_origin) = &mut capture_origin {
+                        capture_origin.extend(origin);
+                    } else {
+                        capture_origin = Some(origin);
+                    }
+                }
+                if let Some(origin) = capture_origin {
+                    self.expression_reference_origins
+                        .insert((span.file, span.line, span.column), origin);
+                }
                 let returns = checked?;
                 self.validate_lambda_capture_borrows(&captures, &borrow_snapshot, *span)?;
                 if return_type != ValueType::Unit && !returns {
@@ -1191,6 +1231,36 @@ impl Checker {
     /// arguments have been evaluated. This covers existing reference bindings,
     /// which do not need a temporary reservation while later arguments run but
     /// must still stay loaned until the call actually happens.
+    fn record_vector_push_origin(
+        &mut self,
+        vector: &Expr,
+        pushed: ReferenceProvenance,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(root) = Self::direct_local_place_root(vector) else {
+            return Ok(());
+        };
+        let Some((scope, ty)) = self.lookup_local_with_scope(root) else {
+            return Ok(());
+        };
+        if !matches!(ty, ValueType::Vector(_)) {
+            return Ok(());
+        }
+        let bound = self.bind_reference(pushed, BorrowKind::Shared, span)?;
+        let key = (scope, root.to_owned());
+        let mut origin = self
+            .reference_origins
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| ReferenceProvenance {
+                sources: Vec::new(),
+            });
+        origin.extend(bound);
+        self.reference_origins.insert(key, origin.clone());
+        self.nll_record_reference_binding(scope, root, &origin);
+        Ok(())
+    }
+
     fn record_reference_argument_uses(
         &mut self,
         origins: &[Option<ReferenceProvenance>],

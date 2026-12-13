@@ -777,15 +777,6 @@ impl<'ctx> Codegen<'ctx> {
                             descriptor.name
                         )
                     })?;
-                    if matches!(
-                        local.ty,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) {
-                        return Err(Diagnostic::at(
-                            span.into(),
-                            "closures cannot capture references".to_string(),
-                        ));
-                    }
                     captures.push(CaptureLayout {
                         name: descriptor.name,
                         ty: local.ty,

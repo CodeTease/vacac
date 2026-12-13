@@ -279,7 +279,7 @@ fn named_lifetime_signature_parameters_are_scoped_and_well_formed() {
         (
             "fn invalid<'a>(value: &i64) -> i64 { 0 } fn main() -> i64 { 0 }",
             "references-named-lifetime-required-in-generic-signature",
-            "references in lifetime-generic function signatures must name a lifetime",
+            "references in lifetime-generic declarations must name a lifetime",
         ),
     ] {
         assert_compile_error(source, name, diagnostic);
@@ -1132,16 +1132,6 @@ fn references_reject_unsafe_or_unsupported_uses() {
             "functions returning references must specify a named return lifetime",
         ),
         (
-            "fn main() -> i64 { const value = 1; ( &value, 2 ); 0 }",
-            "references-tuple-storage",
-            "references cannot be stored in tuples",
-        ),
-        (
-            "fn main() -> i64 { const value = 1; let values: [&i64; 1] = [&value]; 0 }",
-            "references-array-storage",
-            "references cannot be stored in arrays or vectors",
-        ),
-        (
             "const REFERENCE: &i64 = 1; fn main() -> i64 { 0 }",
             "references-global-storage",
             "global initializer type cannot be `unit`, a vector, or a reference",
@@ -1167,24 +1157,9 @@ fn references_reject_unsafe_or_unsupported_uses() {
             "references to values containing vectors are not supported",
         ),
         (
-            "fn main() -> i64 { const value = 1; const reference = &value; let closure = fn() -> i64 { *reference }; 0 }",
-            "references-closure-capture",
-            "closures cannot capture references",
-        ),
-        (
             "fn reassign(reference: &i64, other: &i64) -> i64 { reference = other; 0 } fn main() -> i64 { const value = 1; reassign(&value, &value) }",
             "references-parameter-reassignment",
             "cannot assign to immutable binding `reference`",
-        ),
-        (
-            "struct Holder { reference: &i64 } fn main() -> i64 { 0 }",
-            "references-struct-storage",
-            "references cannot be stored in structs",
-        ),
-        (
-            "enum Holder { Reference(&i64) } fn main() -> i64 { 0 }",
-            "references-enum-storage",
-            "references cannot be stored in enums",
         ),
         (
             "fn main() -> i64 { const value = 1; const reference: &unit = &value; 0 }",
@@ -1217,5 +1192,74 @@ fn references_cannot_be_returned_through_function_values_or_externs() {
         "fn identity<'a>(value: &'a mut i64) -> &'a mut i64 { value } fn main() -> i64 { let function = identity; 0 }",
         "references-function-value-inferred-mutable-return",
         "functions returning references cannot be used as function values",
+    );
+}
+
+#[test]
+fn shared_references_can_be_stored_in_aggregates_and_vectors() {
+    let result = compile_and_run(
+        r#"
+        struct Holder { reference: &i64, offset: i64 }
+        enum Choice { Value(&i64), Empty }
+
+        fn make<'a>(reference: &'a i64, offset: i64) -> Holder {
+            Holder { reference: reference, offset: offset }
+        }
+
+        fn read(holder: Holder) -> i64 { *holder.reference + holder.offset }
+
+        fn main() -> i64 {
+            let first = 40;
+            let second = 2;
+            let holder = make(&first, second);
+            let Holder { reference, offset } = holder;
+            let pair = (reference, offset);
+            let (pair_reference, pair_offset) = pair;
+            let values = [&first, &second];
+            let choice = Choice::Value(&second);
+            let vector: Vec<&i64> = vec_new();
+            vec_push(vector, &first);
+            vec_push(vector, &second);
+            const captured = &first;
+            let closure = fn() -> i64 { *captured };
+            let selected = match choice {
+                Choice::Value(value) => { *value },
+                Choice::Empty => { 1 },
+            };
+            if read(make(&first, second)) != 42 { return 1; }
+            if *pair_reference + pair_offset != 42 { return 2; }
+            if *values[0] + *values[1] != 42 { return 3; }
+            if *vector[0] + *vector[1] != 42 { return 4; }
+            if selected != 2 { return 5; }
+            if closure() != 40 { return 6; }
+            0
+        }
+        "#,
+        "references-shared-aggregate-storage",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
+    assert_compile_error(
+        "struct Holder { reference: &i64 } fn main() -> i64 { let value = 1; let holder = Holder { reference: &value }; value = 2; *holder.reference }",
+        "references-aggregate-loan-conflict",
+        "cannot modify `value` while it is borrowed",
+    );
+    assert_compile_error(
+        "struct Holder { reference: &i64 } fn make() -> Holder { let value = 1; Holder { reference: &value } } fn main() -> i64 { 0 }",
+        "references-aggregate-local-return",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_compile_error(
+        "struct Holder { reference: &mut i64 } fn main() -> i64 { 0 }",
+        "references-mutable-aggregate-field",
+        "mutable references cannot be stored in aggregates yet",
+    );
+    assert_compile_error(
+        "fn leak() -> fn() -> i64 { let value = 1; const reference = &value; fn() -> i64 { *reference } } fn main() -> i64 { 0 }",
+        "references-closure-aggregate-escape",
+        "closures that capture references cannot escape their source scope",
     );
 }
