@@ -157,6 +157,17 @@ impl<'ctx> Codegen<'ctx> {
                         ),
                     ));
                 }
+                let (owner, public) = self
+                    .struct_visibility
+                    .get(&self.structs[struct_id].name)
+                    .cloned()
+                    .unwrap_or_default();
+                if owner != self.module_context && !public {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!("struct `{}` is private", self.structs[struct_id].name),
+                    ));
+                }
                 let field_index = self.structs[struct_id]
                     .fields
                     .iter()
