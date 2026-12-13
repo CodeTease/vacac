@@ -9,15 +9,17 @@ impl Checker {
         origins: Vec<ReferenceProvenance>,
         construct: &str,
     ) -> Result<(), Diagnostic> {
-        if !self.type_has_references(ty)? {
-            return Ok(());
-        }
         let mut origins = origins.into_iter();
         let Some(mut origin) = origins.next() else {
             return Ok(());
         };
         for other in origins {
             origin.extend(other);
+        }
+        if !self.type_has_references(ty)?
+            && (origin.sources.is_empty() || !self.type_contains_function(ty)?)
+        {
+            return Ok(());
         }
         if origin.sources.iter().any(|source| {
             !matches!(
@@ -211,10 +213,19 @@ impl Checker {
             self.current_return_type,
             ValueType::Reference(_) | ValueType::MutableReference(_)
         ) {
-            if !self.type_has_references(self.current_return_type)? {
-                return Ok(());
+            let has_references = self.type_has_references(self.current_return_type)?;
+            let origin = self.reference_origin(expr)?;
+            if !has_references {
+                let Some(origin) = origin.as_ref() else {
+                    return Ok(());
+                };
+                if origin.sources.is_empty()
+                    || !self.type_contains_function(self.current_return_type)?
+                {
+                    return Ok(());
+                }
             }
-            let Some(origin) = self.reference_origin(expr)? else {
+            let Some(origin) = origin else {
                 return Err(at(
                     span,
                     "cannot return a value containing references whose origins cannot be established",
@@ -224,14 +235,20 @@ impl Checker {
             for source in &origin.sources {
                 match source {
                     ReferenceSource::Parameter { .. } => saw_parameter_origin = true,
-                    ReferenceSource::Borrowed { derived: true, .. } => saw_parameter_origin = true,
-                    ReferenceSource::Static => saw_parameter_origin = true,
-                    ReferenceSource::Borrowed { derived: false, .. } => {
+                    ReferenceSource::Borrowed {
+                        derived: true,
+                        place,
+                        ..
+                    } if matches!(place.root, BorrowRoot::Parameter { .. }) => {
+                        saw_parameter_origin = true;
+                    }
+                    ReferenceSource::Borrowed { .. } => {
                         return Err(at(
                             span,
                             "cannot return a value containing a reference to a local binding",
                         ));
                     }
+                    ReferenceSource::Static => saw_parameter_origin = true,
                     ReferenceSource::Unknown => {
                         return Err(at(
                             span,
@@ -759,6 +776,78 @@ impl Checker {
             .1)
     }
 
+    pub(super) fn type_contains_function(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
+        self.type_function_flags(ty, &mut std::collections::HashSet::new())
+    }
+
+    fn type_function_flags(
+        &mut self,
+        ty: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        if !visited.insert(ty) {
+            return Ok(false);
+        }
+        match ty {
+            ValueType::Function(_) => Ok(true),
+            ValueType::Array(index) => {
+                self.element_contains_function(self.array_shapes[index].element, visited)
+            }
+            ValueType::Vector(index) => {
+                self.element_contains_function(self.vector_shapes[index].element, visited)
+            }
+            ValueType::Tuple(index) => {
+                for element in self.tuple_shapes[index].clone() {
+                    if self.type_function_flags(element, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Struct(index) => {
+                for field in self.structs[index].fields.clone() {
+                    let field_type = self.resolve_type(&field.ty, field.span)?;
+                    if self.type_function_flags(field_type, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Enum(index) => {
+                for variant in self.enums[index].variants.clone() {
+                    for payload in variant.payload {
+                        let payload_type = self.resolve_type(&payload, variant.span)?;
+                        if self.type_function_flags(payload_type, visited)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::I64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Bool
+            | ValueType::Str
+            | ValueType::Unit
+            | ValueType::Reference(_)
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
+            | ValueType::RawPointer(_) => Ok(false),
+        }
+    }
+
+    fn element_contains_function(
+        &mut self,
+        element: ArrayElementType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        match element {
+            ArrayElementType::Function(_) => Ok(true),
+            _ => self.type_function_flags(ValueType::from(element), visited),
+        }
+    }
+
     fn type_reference_flags(
         &mut self,
         ty: ValueType,
@@ -1013,10 +1102,16 @@ impl Checker {
             };
             self.nll.fork();
             let ty = self.check_expr(tail, false)?;
-            let origin = self
-                .reference_origin(tail)?
-                .unwrap_or_else(ReferenceProvenance::unknown);
-            if self.type_has_references(ty)?
+            let has_references = self.type_has_references(ty)?;
+            let origin = match self.reference_origin(tail)? {
+                Some(origin) => origin,
+                None if has_references => ReferenceProvenance::unknown(),
+                None => ReferenceProvenance {
+                    sources: Vec::new(),
+                },
+            };
+            if (has_references
+                || (!origin.sources.is_empty() && self.type_contains_function(ty)?))
                 && origin.sources.iter().any(|source| match source {
                     ReferenceSource::Borrowed { place, .. } => {
                         matches!(

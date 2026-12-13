@@ -53,9 +53,12 @@ impl Checker {
                 self.check_expr(tail, false)?
             };
             if function_body {
+                let tail_origin = self.reference_origin(tail)?;
                 if self.type_has_references(tail_type)?
-                    || (matches!(tail_type, ValueType::Function(_))
-                        && self.reference_origin(tail)?.is_some())
+                    || (tail_origin
+                        .as_ref()
+                        .is_some_and(|origin| !origin.sources.is_empty())
+                        && self.type_contains_function(tail_type)?)
                 {
                     self.validate_return_provenance(tail, span_of_expr(tail))?;
                 }
@@ -329,14 +332,24 @@ impl Checker {
                     span_of_expr(value),
                     &format!("assignment to `{name}`"),
                 )?;
-                if self.type_has_references(binding_type)?
-                    && let Some((scope, _)) = self.lookup_local_with_scope(name)
-                    && let Some(provenance) = self.reference_origin(value)?
+                let value_origin = self.reference_origin(value)?;
+                let value_has_references = self.type_has_references(binding_type)?
+                    || (value_origin
+                        .as_ref()
+                        .is_some_and(|origin| !origin.sources.is_empty())
+                        && self.type_contains_function(binding_type)?);
+                if value_has_references && let Some((scope, _)) = self.lookup_local_with_scope(name)
                 {
-                    let bound = self.bind_reference(provenance, BorrowKind::Shared, *span)?;
-                    self.reference_origins
-                        .insert((scope, name.clone()), bound.clone());
-                    self.nll_record_reference_binding(scope, name, &bound);
+                    self.nll_record_local_def(scope, name);
+                    if let Some(provenance) = value_origin {
+                        self.validate_assignment_origin(&provenance, scope, *span)?;
+                        let bound = self.bind_assignment_reference(provenance, *span)?;
+                        self.reference_origins
+                            .insert((scope, name.clone()), bound.clone());
+                        self.nll_record_reference_binding(scope, name, &bound);
+                    } else {
+                        self.reference_origins.remove(&(scope, name.clone()));
+                    }
                 }
                 Ok(false)
             }
@@ -418,6 +431,7 @@ impl Checker {
                         span_of_expr(value),
                         "vector element assignment",
                     )?;
+                    self.record_place_assignment_origin(root, value, target_type, *span)?;
                     self.nll_record_target_uses(target);
                     return Ok(false);
                 }
@@ -441,6 +455,7 @@ impl Checker {
                     _ => format!("assignment to `{root}`"),
                 };
                 self.expect_type(value_type, target_type, span_of_expr(value), &context)?;
+                self.record_place_assignment_origin(root, value, target_type, *span)?;
                 self.nll_record_target_uses(target);
                 Ok(false)
             }
@@ -681,9 +696,12 @@ impl Checker {
             Stmt::Return { value, span } => {
                 if let Some(value) = value {
                     let value_type = self.check_expr_expected(value, return_type)?;
+                    let value_origin = self.reference_origin(value)?;
                     if self.type_has_references(value_type)?
-                        || (matches!(value_type, ValueType::Function(_))
-                            && self.reference_origin(value)?.is_some())
+                        || (value_origin
+                            .as_ref()
+                            .is_some_and(|origin| !origin.sources.is_empty())
+                            && self.type_contains_function(value_type)?)
                     {
                         self.validate_return_provenance(value, *span)?;
                     }
@@ -702,6 +720,54 @@ impl Checker {
                 Ok(false)
             }
         }
+    }
+
+    fn record_place_assignment_origin(
+        &mut self,
+        root: &str,
+        value: &Expr,
+        target_type: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let value_origin = self.reference_origin(value)?;
+        let value_has_references = self.type_has_references(target_type)?
+            || (value_origin
+                .as_ref()
+                .is_some_and(|origin| !origin.sources.is_empty())
+                && self.type_contains_function(target_type)?);
+        if !value_has_references {
+            return Ok(());
+        }
+        let Some((scope, root_type)) = self.lookup_local_with_scope(root) else {
+            return Ok(());
+        };
+        let Some(provenance) = value_origin else {
+            return Ok(());
+        };
+        if scope == 0 && matches!(root_type, ValueType::Vector(_)) {
+            return Err(at(
+                span,
+                "cannot assign a reference-bearing value through a vector parameter",
+            ));
+        }
+        self.validate_assignment_origin(&provenance, scope, span)?;
+        let bound = self.bind_assignment_reference(provenance, span)?;
+        if matches!(root_type, ValueType::Vector(_)) {
+            self.record_vector_origin_aliases(root_type, &bound);
+        } else {
+            let key = (scope, root.to_owned());
+            let mut origin = self
+                .reference_origins
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| ReferenceProvenance {
+                    sources: Vec::new(),
+                });
+            origin.extend(bound);
+            self.reference_origins.insert(key, origin.clone());
+            self.nll_record_reference_binding(scope, root, &origin);
+        }
+        Ok(())
     }
 
     /// Record every local read an assignment target performs at the current
