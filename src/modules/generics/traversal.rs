@@ -349,6 +349,46 @@ impl Specializer {
                 // A leading `::` is an imported root declaration's identity; look
                 // it up exactly so it is not confused with a same-named local.
                 let lookup_name = name.strip_prefix("::").unwrap_or(name.as_str());
+                let generic_template = (!local_callee)
+                    .then(|| self.generic_functions.get(lookup_name).cloned())
+                    .flatten();
+                // Explicit type arguments and the expected return type are
+                // available before the arguments are traversed, so nested
+                // generic constructors such as `None` can be checked against
+                // their concrete parameter type.
+                for argument in type_arguments.iter_mut() {
+                    *argument = self.normalize_type(argument.clone(), substitutions, *span)?;
+                }
+                let explicit_type_arguments = !type_arguments.is_empty();
+                let mut explicit_arguments = HashMap::new();
+                let mut inferred = HashMap::new();
+                if let Some(template) = &generic_template {
+                    if explicit_type_arguments {
+                        if type_arguments.len() != template.generic_params.len() {
+                            return Err(Diagnostic::at(
+                                (*span).into(),
+                                format!(
+                                    "generic function `{name}` expects {} type argument(s), got {}",
+                                    template.generic_params.len(),
+                                    type_arguments.len()
+                                ),
+                            ));
+                        }
+                        for (parameter, argument) in
+                            template.generic_params.iter().zip(type_arguments.iter())
+                        {
+                            explicit_arguments.insert(parameter.name.clone(), argument.clone());
+                        }
+                    } else if let Some(expected) = expected_return.as_ref() {
+                        let expected =
+                            self.normalize_type(expected.clone(), substitutions, *span)?;
+                        self.unify(&template.return_type, &expected, &mut inferred, *span)?;
+                    }
+                }
+                let mut expected_substitutions = inferred.clone();
+                for (name, ty) in &explicit_arguments {
+                    expected_substitutions.insert(name.clone(), ty.clone());
+                }
                 let expected_parameters = match variables.get(name) {
                     Some(Type::Function(parameters, _)) => Some(parameters.clone()),
                     _ => self
@@ -361,8 +401,22 @@ impl Specializer {
                         .as_ref()
                         .and_then(|parameters| parameters.get(index))
                         .cloned();
+                    let expected = match expected {
+                        Some(expected) => {
+                            Some(self.normalize_type(expected, substitutions, *span)?)
+                        }
+                        None => generic_template
+                            .as_ref()
+                            .and_then(|template| template.params.get(index))
+                            .and_then(|parameter| {
+                                self.substitute_known_type(&parameter.ty, &expected_substitutions)
+                            })
+                            .map(|expected| {
+                                self.normalize_type(expected, substitutions, *span)
+                            })
+                            .transpose()?,
+                    };
                     if let Some(expected) = expected {
-                        let expected = self.normalize_type(expected, substitutions, *span)?;
                         self.process_expr_with_expected(
                             argument,
                             substitutions,
@@ -374,11 +428,7 @@ impl Specializer {
                         self.process_expr(argument, substitutions, variables)?;
                     }
                 }
-                for argument in type_arguments.iter_mut() {
-                    *argument = self.normalize_type(argument.clone(), substitutions, *span)?;
-                }
-                if !local_callee && self.generic_functions.contains_key(lookup_name) {
-                    let template = self.generic_functions.get(lookup_name).unwrap().clone();
+                if let Some(template) = generic_template {
                     if args.len() != template.params.len() {
                         return Err(Diagnostic::at(
                             (*span).into(),
@@ -389,40 +439,14 @@ impl Specializer {
                             ),
                         ));
                     }
-                    let mut inferred = HashMap::new();
-                    if type_arguments.is_empty()
-                        && let Some(expected) = expected_return.as_ref()
-                    {
-                        let expected =
-                            self.normalize_type(expected.clone(), substitutions, *span)?;
-                        self.unify(&template.return_type, &expected, &mut inferred, *span)?;
-                    }
                     for (parameter, argument) in template.params.iter().zip(args.iter()) {
                         if let Some(actual) = self.infer_expr_type(argument, variables) {
                             self.unify(&parameter.ty, &actual, &mut inferred, *span)?;
                         }
                     }
-                    if !type_arguments.is_empty() {
-                        if type_arguments.len() != template.generic_params.len() {
-                            return Err(Diagnostic::at(
-                                (*span).into(),
-                                format!(
-                                    "generic function `{name}` expects {} type argument(s), got {}",
-                                    template.generic_params.len(),
-                                    type_arguments.len()
-                                ),
-                            ));
-                        }
-                        let explicit_arguments = type_arguments
-                            .iter()
-                            .map(|argument| {
-                                self.normalize_type(argument.clone(), substitutions, *span)
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        for (parameter, argument) in template
-                            .generic_params
-                            .iter()
-                            .zip(explicit_arguments.iter())
+                    if explicit_type_arguments {
+                        for (parameter, argument) in
+                            template.generic_params.iter().zip(type_arguments.iter())
                         {
                             if let Some(inferred_type) = inferred.get(&parameter.name)
                                 && inferred_type != argument

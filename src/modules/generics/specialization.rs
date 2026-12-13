@@ -369,6 +369,66 @@ impl Specializer {
         })
     }
 
+    /// Substitute only type parameters that are already known, returning
+    /// `None` when any part of the type is still unresolved. Callers use this
+    /// to give nested expressions an expected type before full inference.
+    pub(super) fn substitute_known_type(
+        &self,
+        ty: &Type,
+        substitutions: &Substitution,
+    ) -> Option<Type> {
+        Some(match ty {
+            Type::Parameter(name) => substitutions.get(name)?.clone(),
+            Type::Named(name) => Type::Named(name.clone()),
+            Type::Applied(name, arguments) => Type::Applied(
+                name.clone(),
+                arguments
+                    .iter()
+                    .map(|argument| self.substitute_known_type(argument, substitutions))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Type::Array(element, length) => Type::Array(
+                Box::new(self.substitute_known_type(element, substitutions)?),
+                *length,
+            ),
+            Type::Tuple(elements) => Type::Tuple(
+                elements
+                    .iter()
+                    .map(|element| self.substitute_known_type(element, substitutions))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Type::Function(parameters, result) => Type::Function(
+                parameters
+                    .iter()
+                    .map(|parameter| self.substitute_known_type(parameter, substitutions))
+                    .collect::<Option<Vec<_>>>()?,
+                Box::new(self.substitute_known_type(result, substitutions)?),
+            ),
+            Type::Vector(element) => {
+                Type::Vector(Box::new(self.substitute_known_type(element, substitutions)?))
+            }
+            Type::Reference(element, lifetime) => Type::Reference(
+                Box::new(self.substitute_known_type(element, substitutions)?),
+                lifetime.clone(),
+            ),
+            Type::MutableReference(element, lifetime) => Type::MutableReference(
+                Box::new(self.substitute_known_type(element, substitutions)?),
+                lifetime.clone(),
+            ),
+            Type::RawPointer(element, mutable) => Type::RawPointer(
+                Box::new(self.substitute_known_type(element, substitutions)?),
+                *mutable,
+            ),
+            Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Str
+            | Type::Unit => ty.clone(),
+            Type::SelfType => return None,
+        })
+    }
+
     pub(super) fn instantiate_struct(
         &mut self,
         template_name: &str,
