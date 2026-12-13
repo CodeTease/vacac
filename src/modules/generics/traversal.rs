@@ -396,6 +396,15 @@ impl Specializer {
                         .get(lookup_name)
                         .map(|(parameters, _)| parameters.clone()),
                 };
+                // `vec_push` is a compiler builtin without a signature entry,
+                // but its second argument has the vector's element type.
+                let builtin_push_element = (name == "vec_push" && args.len() == 2)
+                    .then(|| self.infer_expr_type(&args[0], variables))
+                    .flatten()
+                    .and_then(|ty| match ty {
+                        Type::Vector(element) => Some(*element),
+                        _ => None,
+                    });
                 for (index, argument) in args.iter_mut().enumerate() {
                     let expected = expected_parameters
                         .as_ref()
@@ -405,16 +414,26 @@ impl Specializer {
                         Some(expected) => {
                             Some(self.normalize_type(expected, substitutions, *span)?)
                         }
-                        None => generic_template
-                            .as_ref()
-                            .and_then(|template| template.params.get(index))
-                            .and_then(|parameter| {
-                                self.substitute_known_type(&parameter.ty, &expected_substitutions)
-                            })
-                            .map(|expected| {
-                                self.normalize_type(expected, substitutions, *span)
-                            })
-                            .transpose()?,
+                        None => {
+                            let expected = if name == "vec_push" && index == 1 {
+                                builtin_push_element.clone()
+                            } else {
+                                generic_template
+                                    .as_ref()
+                                    .and_then(|template| template.params.get(index))
+                                    .and_then(|parameter| {
+                                        self.substitute_known_type(
+                                            &parameter.ty,
+                                            &expected_substitutions,
+                                        )
+                                    })
+                            };
+                            expected
+                                .map(|expected| {
+                                    self.normalize_type(expected, substitutions, *span)
+                                })
+                                .transpose()?
+                        }
                     };
                     if let Some(expected) = expected {
                         self.process_expr_with_expected(
