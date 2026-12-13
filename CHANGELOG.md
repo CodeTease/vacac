@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Shared references (`&T`) can be stored in structs, enums, tuples, fixed
+  arrays, vectors, closure captures, and `'static` globals. Aggregate loans are
+  tracked through NLL, local reference escapes are rejected, and the precise
+  collector traces reference fields with `vaca_gc_mark_address`. Mutable
+  reference fields, function-value reference returns, and weak references
+  remain unsupported.
+
 ## [0.13.0] - 2026-12-13
 
 This release hardens name resolution, generic inference, and nested places,

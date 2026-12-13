@@ -52,7 +52,15 @@ Writes to the enclosing local after the lambda is evaluated do not change the sn
 
 Nested lambdas take a fresh snapshot of the values visible when the inner lambda is evaluated, including the current state of the parent closure's captures. Separate lambdas, even ones created from the same source location with the same starting values, have independent environments. Global names are accessed directly rather than captured.
 
-Safe references still cannot be captured, and a closure cannot take a shared borrow, mutable borrow, or raw address of a captured binding because another alias could mutate that slot through a callback. Capturing a value requires reading the whole source binding at creation time, so a mutable loan that overlaps any part of that binding prevents the capture; a shared loan does not.
+A closure may capture a shared reference (`&T`), and its environment scanner traces
+the reference target. The captured value still cannot outlive the source scope:
+a closure that captures a non-static reference cannot be returned from the
+enclosing function. Mutable references (`&mut T`) cannot be captured yet, and a
+closure cannot take a shared borrow, mutable borrow, or raw address of a binding
+it captured because another alias could mutate that slot through a callback.
+Capturing a value requires reading the whole source binding at creation time, so
+a mutable loan that overlaps any part of that binding prevents the capture; a
+shared loan does not.
 
 ## Equality, storage, and limitations
 

@@ -15,7 +15,7 @@ fn main() -> i64 {
 
 ## Initializers
 
-Global initializers must be compile-time constant expressions. They may use scalar and aggregate literals, constant arithmetic, and references to immutable globals (including public globals in other modules); function calls, local variables, mutable-global dependencies, and initializer cycles are rejected.
+Global initializers must be compile-time constant expressions. They may use scalar and aggregate literals, constant arithmetic, and static references (`&'static T`) to other immutable globals (including public globals in other modules); function calls, local variables, mutable-global dependencies, and initializer cycles are rejected. A global reference currently points at another named global; it may not point at a vector or mutable global.
 
 Globals use static LLVM storage—there is no startup initializer execution.
 

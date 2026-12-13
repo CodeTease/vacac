@@ -48,9 +48,35 @@ Calls that return references conservatively propagate every argument correspondi
 
 ## Reference limitations
 
-References still cannot be captured by a closure, returned through a function value or lambda, stored in aggregates or globals, or borrowed from vector elements. Closure capture slots are not borrowable: a closure cannot take a shared reference, mutable reference, or raw address of a binding it captured. Provenance propagation is limited to direct named-function calls, local reference aliases, reborrows, and `if`/`match` joins; function-value calls and other expression forms do not propagate reference origins. Named-lifetime traits and trait functions are not supported. Liveness granularity is per statement and per branch arm: every use inside one statement keeps a loan live for that whole statement, so a write inside a value-producing expression is checked against uses later in the same statement.
+Shared references (`&T`) may now be stored in structs, enums, tuples, fixed
+arrays, vectors, and closure captures. They may also initialize
+`'static` globals that point at other immutable global storage. A value
+containing references keeps its source loans live until the value's last use,
+and returning such a value is allowed only when every reference originates from
+a parameter (or static storage); a reference to a local binding cannot escape
+through a returned aggregate. A closure that captures a non-static reference
+cannot itself escape the source function.
 
-Because references cannot be stored in managed aggregates, globals, or closure environments, the precise collector has no reference fields to scan. Reference-bearing managed storage and weak references are deferred until the corresponding language features exist; see [Current scanner limits](../usage.md#current-scanner-limits).
+Mutable references (`&mut T`) still cannot be stored in aggregates, vectors,
+tuples, or globals. They require the same exclusivity rules as ordinary mutable
+reference bindings, and copying a value containing one would duplicate exclusive
+access. References to vector elements and references to values containing
+vectors also remain unsupported.
+
+References are still not returned through function values or lambdas, and
+named-lifetime traits and trait functions are not supported. Closure capture
+slots are not borrowable: a closure cannot take a shared reference, mutable
+reference, or raw address of a binding it captured. Provenance propagation is
+limited to direct named-function calls, local reference aliases, reborrows,
+aggregate construction/destructuring, and `if`/`match` joins; function-value
+calls and other expression forms do not propagate reference origins. Liveness
+granularity is per statement and per branch arm: every use inside one statement
+keeps a loan live for that whole statement, so a write inside a value-producing
+expression is checked against uses later in the same statement.
+
+Reference-bearing managed storage is traced by the precise collector; see
+[Current scanner limits](../usage.md#current-scanner-limits). Weak references
+are not implemented yet.
 
 ## Raw pointers
 
