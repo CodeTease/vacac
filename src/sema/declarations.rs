@@ -123,11 +123,8 @@ impl Checker {
             let _declared_lifetimes = &declaration.lifetime_params;
             for field in &declaration.fields {
                 let field_type = self.resolve_type(&field.ty, field.span)?;
-                match field_type {
-                    ValueType::Unit => {
-                        return Err(at(field.span, "struct fields cannot have type `unit`"));
-                    }
-                    _ => {}
+                if field_type == ValueType::Unit {
+                    return Err(at(field.span, "struct fields cannot have type `unit`"));
                 }
                 if self.type_has_mutable_references(field_type)? {
                     return Err(at(
