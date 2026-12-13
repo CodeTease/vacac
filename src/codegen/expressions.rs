@@ -199,6 +199,28 @@ impl<'ctx> Codegen<'ctx> {
                         ty: local.ty,
                     });
                 }
+                if let Some(global_name) = self.resolve_global_name(name) {
+                    let declaration = self.global_declarations[&global_name].clone();
+                    if declaration.module != self.module_context && !declaration.is_public {
+                        return Err(Diagnostic::at(
+                            span.into(),
+                            format!("global `{name}` is private"),
+                        ));
+                    }
+                    let ty = self.global_types[&global_name];
+                    let value = self
+                        .builder
+                        .build_load(
+                            self.llvm_type(ty).ok_or("global has no LLVM type")?,
+                            self.globals[&global_name].as_pointer_value(),
+                            name,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    return Ok(TypedValue {
+                        value: Some(value),
+                        ty,
+                    });
+                }
                 if let Some(function_name) = self.resolve_function_name(name)
                     && let Some(function) = self.functions.get(&function_name).copied()
                 {
@@ -234,29 +256,10 @@ impl<'ctx> Codegen<'ctx> {
                         ty,
                     );
                 }
-                let global_name = self.resolve_global_name(name).ok_or_else(|| {
-                    Diagnostic::at(span.into(), format!("undefined variable `{name}`"))
-                })?;
-                let declaration = self.global_declarations[&global_name].clone();
-                if declaration.module != self.module_context && !declaration.is_public {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        format!("global `{name}` is private"),
-                    ));
-                }
-                let ty = self.global_types[&global_name];
-                let value = self
-                    .builder
-                    .build_load(
-                        self.llvm_type(ty).ok_or("global has no LLVM type")?,
-                        self.globals[&global_name].as_pointer_value(),
-                        name,
-                    )
-                    .map_err(|error| error.to_string())?;
-                Ok(TypedValue {
-                    value: Some(value),
-                    ty,
-                })
+                Err(Diagnostic::at(
+                    span.into(),
+                    format!("undefined variable `{name}`"),
+                ))
             }
             Expr::Index { array, index, span } => {
                 if let Some(name) = codegen_borrow_root(expr)
