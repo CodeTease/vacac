@@ -1651,3 +1651,28 @@ fn precise_gc_scans_reference_fields_in_aggregates() {
         assert!(run.status.success(), "{run:?}");
     }
 }
+
+#[test]
+fn precise_gc_weak_references_do_not_retain_targets() {
+    for level in ["-O0", "-O3"] {
+        let run = run_gc_source(
+            include_str!("gc/weak.vca"),
+            &format!("precise-weak-{level}"),
+            level,
+            true,
+        );
+        assert!(run.status.success(), "{run:?}");
+    }
+
+    let (dir, compile) = run_compiler_with_args(
+        include_str!("gc/weak.vca"),
+        "precise-weak-ir",
+        &["--gc=precise", "-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(ir.contains("call ptr @vaca_gc_weak_new"), "{ir}");
+    assert!(ir.contains("call ptr @vaca_gc_weak_get"), "{ir}");
+    assert!(ir.contains("call i64 @vaca_gc_weak_is_alive"), "{ir}");
+}

@@ -121,10 +121,11 @@ target alive without a separate root. Mutable references (`&mut T`) are still
 rejected in aggregates and vectors, so no mutable-reference field reaches the
 collector yet.
 
-Weak references do not exist yet. A weak reference needs separate weak-marking
-and clearing semantics so that it does not keep its target alive but becomes
-invalid when the target is reclaimed; it is not approximated by a raw pointer.
-**Requires a weak-reference language feature.**
+Weak references (`Weak<T>` for `Vec<T>` and `str`) are non-owning managed
+handles. The collector traces the weak slot but not its target. When a target is
+reclaimed, every weak slot that referred to it is cleared, so `weak_get` returns
+its fallback and `weak_is_alive` becomes false. Weak references require precise
+GC.
 
 References in globals are limited to immutable static storage and are traced by
 the same reference scanner; static addresses are ignored by the collector.

@@ -1,0 +1,23 @@
+use std::gc::collect;
+
+fn main() -> i64 {
+    let values: Vec<i64> = vec_new();
+    vec_push(values, 42);
+    let weak: Weak<Vec<i64>> = weak_new(values);
+    if !weak_is_alive(weak) {
+        return 1;
+    }
+    if weak_get(weak, vec_new())[0] != 42 {
+        return 2;
+    }
+    values = vec_new();
+    collect();
+    if weak_is_alive(weak) {
+        return 3;
+    }
+    let empty = weak_get(weak, vec_new());
+    if len(empty) != 0 {
+        return 4;
+    }
+    0
+}

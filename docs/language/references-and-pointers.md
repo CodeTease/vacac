@@ -76,7 +76,7 @@ expression is checked against uses later in the same statement.
 
 Reference-bearing managed storage is traced by the precise collector; see
 [Current scanner limits](../usage.md#current-scanner-limits). Weak references
-are not implemented yet.
+are described below.
 
 ## Raw pointers
 
@@ -87,3 +87,14 @@ Address-taking accepts a named local or global variable and projections through 
 Raw pointers of the same type can be compared with `==` and `!=`; comparison checks the addresses, not the pointees. Typed null uses `null::<*const T>()` or `null::<*mut T>()`. Null cannot be used for non-pointer types or global initializers.
 
 Dereferencing raw pointers has **no runtime validity or lifetime check**: the programmer must ensure the pointer is valid, aligned, and points to live storage. A pointer into a vector refers to that vector's current backing storage and may be invalidated by a later growth. Pointer arithmetic, casts, ordering, null patterns, and raw-pointer global initializers remain unsupported. Raw pointers and safe references are distinct and do not implicitly coerce between one another. See [C FFI](../c-ffi.md) for pointer and string interoperability with native code.
+
+## Weak references
+
+`Weak<T>` is a non-owning managed handle for `Vec<T>` and `str` targets. Create
+it with `weak_new(value)`, inspect it with `weak_is_alive(weak)`, and recover a
+strong handle with `weak_get(weak, fallback)`. `weak_get` returns a fresh strong
+vector/string handle while the target is alive and returns the evaluated
+fallback after the target has been reclaimed. A weak handle never keeps its
+target alive. Weak handles may be stored in structs, enums, tuples, arrays,
+vectors, and closure environments; the collector traces the weak slot itself but
+not its target. Weak references require precise GC.

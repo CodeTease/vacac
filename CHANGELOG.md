@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shared references (`&T`) can be stored in structs, enums, tuples, fixed
   arrays, vectors, closure captures, and `'static` globals. Aggregate loans are
   tracked through NLL, local reference escapes are rejected, and the precise
-  collector traces reference fields with `vaca_gc_mark_address`. Mutable
-  reference fields, function-value reference returns, and weak references
-  remain unsupported.
+  collector traces reference fields with `vaca_gc_mark_address`.
+- `Weak<T>` handles for managed vectors and strings use non-strong GC slots.
+  `weak_new`, `weak_is_alive`, and `weak_get` let code observe a target without
+  retaining it; weak slots are cleared when the target is reclaimed. Mutable
+  reference fields and function-value reference returns remain unsupported.
 
 ## [0.13.0] - 2026-12-13
 
