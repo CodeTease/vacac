@@ -323,10 +323,20 @@ fn unreachable_statements_after_return_are_rejected_during_type_checking() {
 #[test]
 fn value_loop_breaks_must_be_typed_and_bare_breaks_stay_statement_loop_only() {
     assert_compile_error(
-        "fn main() -> i64 { let result = loop { break 1; break true; }; result }\n",
+        "fn main() -> i64 { let flag = true; let result = loop { if flag { break 1; } else { break true; } }; result }\n",
         "loop-break-type-mismatch",
         "loop break value has type bool, expected i64",
     );
+    let result = compile_and_run(
+        "fn main() -> i64 { let result = loop { break 1; break true; }; result }\n",
+        "unreachable-break-value",
+    );
+    assert_eq!(result.status.code(), Some(1));
+    let result = compile_and_run(
+        "fn main() -> i64 { let result = loop { break 1; break; }; result }\n",
+        "unreachable-bare-break",
+    );
+    assert_eq!(result.status.code(), Some(1));
     assert_compile_error(
         "fn main() -> i64 { let result = loop { break; }; 0 }\n",
         "loop-break-value-required",

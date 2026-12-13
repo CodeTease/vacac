@@ -15,6 +15,7 @@ impl Checker {
         self.loop_scopes.push(std::collections::HashSet::new());
         self.push_loan_scope();
         let mut returns = false;
+        let mut unreachable = false;
         for statement in &block.statements {
             if returns {
                 return Err(at(
@@ -22,17 +23,26 @@ impl Checker {
                     "unreachable statement after `return`",
                 ));
             }
+            if unreachable {
+                // Code generation stops after a break or continue. Do not keep
+                // checking statements that can never execute, which previously
+                // rejected unreachable break values against the live type.
+                break;
+            }
             returns = self.check_statement(statement, return_type)?;
+            if !returns && self.nll.current().is_none() {
+                unreachable = true;
+            }
         }
 
-        if returns && let Some(tail) = &block.tail {
+        if !unreachable && returns && let Some(tail) = &block.tail {
             return Err(at(
                 span_of_expr(tail),
                 "unreachable expression after `return`",
             ));
         }
 
-        if let Some(tail) = &block.tail {
+        if !unreachable && let Some(tail) = &block.tail {
             self.nll.fork();
             let tail_type = if function_body {
                 self.check_expr_expected(tail, return_type)?
