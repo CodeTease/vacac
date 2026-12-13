@@ -350,7 +350,10 @@ impl Parser {
                     let enum_name = path
                         .get(path.len() - 2)
                         .expect("path has at least two segments");
-                    if self.enum_names.contains(enum_name) && !self.struct_names.contains(type_name)
+                    if self.enum_names.contains(enum_name)
+                        && !self.struct_names.contains(type_name)
+                        && !self.module_names.contains(enum_name)
+                        && !self.import_names.contains(enum_name)
                     {
                         let variant_name = path.pop().expect("path has multiple segments");
                         return Ok(Expr::Variant {

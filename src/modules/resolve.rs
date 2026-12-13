@@ -645,6 +645,13 @@ fn resolve_reference(
             }
         }
         if let Some(prelude) = prelude_reference(resolved) {
+            // A local module of the same name shadows the prelude enum. The
+            // enum-constructor probe treats a module prefix as "not an enum"
+            // and falls through to function-reference resolution.
+            let local_module = qualify(module, resolved);
+            if scope.module_names.contains(&local_module) {
+                return Ok(local_module);
+            }
             return Ok(prelude.into());
         }
         return Ok(if resolved.contains("::") {

@@ -26,6 +26,8 @@ pub struct Parser {
     struct_names: HashSet<String>,
     /// Names bound by `use` declarations, which may name an imported struct.
     import_names: HashSet<String>,
+    /// Modules declared by `mod name;` in this source file.
+    module_names: HashSet<String>,
     enum_names: HashSet<String>,
     module: String,
     suppress_struct_literal: bool,
@@ -63,11 +65,19 @@ impl Parser {
         enum_names.insert("Option".to_owned());
         enum_names.insert("Result".to_owned());
         let import_names = collect_import_names(&tokens);
+        let module_names = tokens
+            .windows(2)
+            .filter_map(|pair| match (&pair[0].kind, &pair[1].kind) {
+                (TokenKind::Mod, TokenKind::Ident(name)) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
         Self {
             tokens,
             current: 0,
             struct_names,
             import_names,
+            module_names,
             enum_names,
             module,
             suppress_struct_literal: false,
