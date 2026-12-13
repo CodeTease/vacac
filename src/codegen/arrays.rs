@@ -45,7 +45,7 @@ impl<'ctx> Codegen<'ctx> {
             }
             (Expr::Tuple(_, _), ValueType::Tuple(_)) => true,
             (Expr::Call { name, args, .. }, ValueType::Vector(_)) => {
-                name == "vec_new" && args.is_empty()
+                name == "vec_new" && args.is_empty() && self.lookup_local(name).is_none()
             }
             _ => false,
         };
@@ -73,6 +73,7 @@ impl<'ctx> Codegen<'ctx> {
         if let (Expr::Call { name, args, .. }, ValueType::Vector(vector_id)) =
             (expression, array_type)
             && name == "vec_new"
+            && self.lookup_local(name).is_none()
         {
             if !args.is_empty() {
                 return Err(Diagnostic::at(

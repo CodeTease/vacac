@@ -170,7 +170,7 @@ impl<'ctx> Codegen<'ctx> {
             Expr::Array(elements, span) => self.emit_array_literal(elements, *span),
             Expr::Call {
                 name, args, span, ..
-            } if name == "vec_new" => {
+            } if name == "vec_new" && self.lookup_local(name).is_none() => {
                 if !args.is_empty() {
                     return Err(Diagnostic::at(
                         span.into(),

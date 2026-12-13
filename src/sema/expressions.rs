@@ -630,16 +630,11 @@ impl Checker {
                 {
                     return Err(at(*span, format!("function `{name}` is private")));
                 }
-                // The builtin cases below take precedence for these names, but
-                // code generation resolves a same-named local first. Record the
-                // capture so a closure environment contains the local that the
-                // emitted call will load.
-                if matches!(name.as_str(), "len" | "vec_push" | "__std_vec_truncate")
-                    && self.lookup_local(name).is_some()
-                {
-                    self.record_capture_use(name, *span)?;
-                }
-                if name == "vec_new" {
+                // A local binding shadows a builtin callee just like any other
+                // function name; only an unshadowed name reaches the builtin
+                // special cases below. The local path records closure captures.
+                let local_callee = self.lookup_local(name).is_some();
+                if !local_callee && name == "vec_new" {
                     if !args.is_empty() {
                         return Err(at(
                             *span,
@@ -651,7 +646,7 @@ impl Checker {
                     }
                     return Err(at(*span, "`vec_new()` requires a `Vec<T>` type annotation"));
                 }
-                if name == "vec_push" {
+                if !local_callee && name == "vec_push" {
                     if args.len() != 2 {
                         return Err(at(
                             *span,
@@ -678,7 +673,7 @@ impl Checker {
                     )?;
                     return Ok(ValueType::Unit);
                 }
-                if name == "__std_vec_truncate" {
+                if !local_callee && name == "__std_vec_truncate" {
                     if args.len() != 2 {
                         return Err(at(
                             *span,
@@ -704,7 +699,7 @@ impl Checker {
                     )?;
                     return Ok(ValueType::Unit);
                 }
-                if name == "len" {
+                if !local_callee && name == "len" {
                     if args.len() != 1 {
                         return Err(at(
                             *span,
@@ -720,7 +715,6 @@ impl Checker {
                     }
                     return Ok(ValueType::I64);
                 }
-                let local_callee = self.lookup_local(name).is_some();
                 if !local_callee
                     && self.find_global_name(name).is_none()
                     && self.find_function_name(name).is_none()

@@ -37,7 +37,7 @@ impl Checker {
             }
             (Expr::Tuple(elements, _), ValueType::Tuple(_)) => !elements.is_empty(),
             (Expr::Call { name, args, .. }, ValueType::Vector(_)) => {
-                name == "vec_new" && args.is_empty()
+                name == "vec_new" && args.is_empty() && self.lookup_local(name).is_none()
             }
             _ => false,
         };
@@ -83,6 +83,7 @@ impl Checker {
             ValueType::Vector(index),
         ) = (expr, expected)
             && name == "vec_new"
+            && self.lookup_local(name).is_none()
         {
             if !args.is_empty() {
                 return Err(at(
