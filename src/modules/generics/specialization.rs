@@ -206,11 +206,20 @@ impl Specializer {
                 }
             }
             MatchPattern::Struct { name, fields, .. } => {
-                if let Type::Named(actual_name) = ty
-                    && (name.rsplit("::").next() == actual_name.rsplit("::").next()
-                        || actual_name.starts_with(&format!("{name}::<")))
-                {
-                    *name = actual_name.clone();
+                if let Type::Named(actual_name) = ty {
+                    // A bare pattern name resolves against the scrutinee's
+                    // module, and a generic instantiation is spelled
+                    // `Template::<...>`. A pattern that already names a module
+                    // path, such as `a::S`, must not be retargeted to the same
+                    // leaf name in another module.
+                    let same_unqualified_name = !name.contains("::")
+                        && name.rsplit("::").next() == actual_name.rsplit("::").next();
+                    if *name == *actual_name
+                        || same_unqualified_name
+                        || actual_name.starts_with(&format!("{name}::<"))
+                    {
+                        *name = actual_name.clone();
+                    }
                 }
                 let declaration = self.concrete_structs.get(name).cloned().or_else(|| {
                     self.generated_structs
