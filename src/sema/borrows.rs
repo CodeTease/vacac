@@ -149,6 +149,9 @@ impl Checker {
     ) -> Result<(), Diagnostic> {
         for source in &provenance.sources {
             let Some(place) = source.place() else {
+                if matches!(source, ReferenceSource::Static) {
+                    continue;
+                }
                 return Err(at(
                     span,
                     "cannot access a reference whose origin cannot be established",

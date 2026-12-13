@@ -102,27 +102,29 @@ enum ReferenceSource {
         derived: bool,
     },
     Unknown,
+    /// A reference into immutable global/static storage.
+    Static,
 }
 
 impl ReferenceSource {
     fn loans(&self) -> &[usize] {
         match self {
             Self::Parameter { loans, .. } | Self::Borrowed { loans, .. } => loans,
-            Self::Unknown => &[],
+            Self::Unknown | Self::Static => &[],
         }
     }
 
     fn loans_mut(&mut self) -> Option<&mut Vec<usize>> {
         match self {
             Self::Parameter { loans, .. } | Self::Borrowed { loans, .. } => Some(loans),
-            Self::Unknown => None,
+            Self::Unknown | Self::Static => None,
         }
     }
 
     fn place(&self) -> Option<&BorrowPlace> {
         match self {
             Self::Parameter { place, .. } | Self::Borrowed { place, .. } => Some(place),
-            Self::Unknown => None,
+            Self::Unknown | Self::Static => None,
         }
     }
 
@@ -155,6 +157,12 @@ impl ReferenceProvenance {
         }
     }
 
+    fn statically_borrowed() -> Self {
+        Self {
+            sources: vec![ReferenceSource::Static],
+        }
+    }
+
     fn unknown() -> Self {
         Self {
             sources: vec![ReferenceSource::Unknown],
@@ -174,7 +182,7 @@ impl ReferenceProvenance {
             match source {
                 ReferenceSource::Parameter { place, .. }
                 | ReferenceSource::Borrowed { place, .. } => map(place),
-                ReferenceSource::Unknown => {}
+                ReferenceSource::Unknown | ReferenceSource::Static => {}
             }
         }
     }

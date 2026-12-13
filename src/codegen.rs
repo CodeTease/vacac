@@ -424,6 +424,7 @@ enum ConstantData {
     F64(f64),
     Bool(bool),
     Str(String),
+    GlobalReference(String),
     Array(Vec<ConstantValue>),
     Tuple(Vec<ConstantValue>),
     Struct(Vec<ConstantValue>),

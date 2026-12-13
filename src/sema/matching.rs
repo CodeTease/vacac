@@ -163,7 +163,9 @@ impl Checker {
                         place.root,
                         BorrowRoot::Local { scope_index, .. } if scope_index >= arm_scope
                     ),
-                    ReferenceSource::Parameter { .. } | ReferenceSource::Unknown => false,
+                    ReferenceSource::Parameter { .. }
+                    | ReferenceSource::Unknown
+                    | ReferenceSource::Static => false,
                 })
             {
                 return Err(at(

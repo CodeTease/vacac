@@ -550,12 +550,18 @@ impl Checker {
         let result = (|| {
             if let Some(ty) = &declaration.ty {
                 let expected = self.resolve_type(ty, declaration.span)?;
-                if expected == ValueType::Unit
-                    || matches!(expected, ValueType::Vector(_) | ValueType::Reference(_))
+                if expected == ValueType::Unit || matches!(expected, ValueType::Vector(_)) {
+                    return Err(at(
+                        declaration.span,
+                        "global initializer type cannot be `unit` or a vector",
+                    ));
+                }
+                if matches!(expected, ValueType::MutableReference(_))
+                    || self.type_has_mutable_references(expected)?
                 {
                     return Err(at(
                         declaration.span,
-                        "global initializer type cannot be `unit`, a vector, or a reference",
+                        "mutable references cannot be stored in globals",
                     ));
                 }
             }

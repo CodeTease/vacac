@@ -344,13 +344,29 @@ impl Checker {
                             "borrowing currently requires a named local binding",
                         ));
                     };
-                    let Some((scope_index, root_type)) = self.lookup_local_with_scope(name) else {
+                    let local = self.lookup_local_with_scope(name);
+                    let root_type = if let Some((_, root_type)) = local {
+                        root_type
+                    } else if let Some(global) = self.find_global_name(name) {
+                        let declaration = self.global_declarations[&global].clone();
+                        if declaration.module != self.module_context && !declaration.is_public {
+                            return Err(at(*span, format!("global `{name}` is private")));
+                        }
+                        if declaration.mutable {
+                            return Err(at(
+                                *span,
+                                "shared references cannot borrow mutable globals yet",
+                            ));
+                        }
+                        self.check_global(&global, *span)?
+                    } else {
                         return Err(at(*span, "only local bindings can be borrowed"));
                     };
-                    if self
-                        .lambda_scope_boundaries
-                        .last()
-                        .is_some_and(|boundary| scope_index < *boundary)
+                    if let Some((scope_index, _)) = local
+                        && self
+                            .lambda_scope_boundaries
+                            .last()
+                            .is_some_and(|boundary| scope_index < *boundary)
                     {
                         return Err(at(*span, "closures cannot capture references"));
                     }
@@ -364,14 +380,16 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
-                    let borrow_place = self.borrow_place(value, *span)?;
-                    let candidates = self.mutably_borrowed_candidates(&borrow_place);
-                    if !candidates.is_empty() {
-                        self.nll.record_conflict(
-                            *span,
-                            ConflictKind::ImmutableBorrowBlocked,
-                            candidates,
-                        );
+                    if local.is_some() {
+                        let borrow_place = self.borrow_place(value, *span)?;
+                        let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                        if !candidates.is_empty() {
+                            self.nll.record_conflict(
+                                *span,
+                                ConflictKind::ImmutableBorrowBlocked,
+                                candidates,
+                            );
+                        }
                     }
                     if matches!(
                         target_type,
@@ -388,7 +406,9 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
-                    if self.is_immutable_binding(name) {
+                    if let Some((scope_index, _)) = local
+                        && self.is_immutable_binding(name)
+                    {
                         self.record_lambda_capture(name, scope_index);
                     }
                     return Ok(self.reference_type(target_type));

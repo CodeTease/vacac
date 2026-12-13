@@ -476,20 +476,42 @@ impl<'ctx> Codegen<'ctx> {
                             "borrowed place must start with a local binding",
                         ));
                     };
-                    let local = self.lookup_local(name).ok_or_else(|| {
-                        Diagnostic::at(
-                            span.into(),
-                            "only local bindings can be borrowed".to_string(),
+                    let local = self.lookup_local(name);
+                    let (root_pointer, root_type) = if let Some(local) = local {
+                        (local.pointer, local.ty)
+                    } else {
+                        let global_name = self.resolve_global_name(name).ok_or_else(|| {
+                            Diagnostic::at(
+                                span.into(),
+                                "only local bindings can be borrowed".to_string(),
+                            )
+                        })?;
+                        let declaration = self.global_declarations[&global_name].clone();
+                        if declaration.module != self.module_context && !declaration.is_public {
+                            return Err(Diagnostic::at(
+                                span.into(),
+                                format!("global `{name}` is private"),
+                            ));
+                        }
+                        if declaration.mutable {
+                            return Err(Diagnostic::at(
+                                span.into(),
+                                "shared references cannot borrow mutable globals yet".to_string(),
+                            ));
+                        }
+                        (
+                            self.globals[&global_name].as_pointer_value(),
+                            self.global_types[&global_name],
                         )
-                    })?;
-                    if self.place_mutates_vector(value, name, local.ty)? {
+                    };
+                    if self.place_mutates_vector(value, name, root_type)? {
                         return Err(Diagnostic::at(
                             span.into(),
                             "references to values containing vectors are not supported",
                         ));
                     }
                     let (pointer, target_type) =
-                        self.emit_place_pointer(value, name, local.pointer, local.ty)?;
+                        self.emit_place_pointer(value, name, root_pointer, root_type)?;
                     if target_type == ValueType::Unit {
                         return Err(Diagnostic::at(
                             span.into(),

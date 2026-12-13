@@ -22,7 +22,9 @@ impl Checker {
         if origin.sources.iter().any(|source| {
             !matches!(
                 source,
-                ReferenceSource::Parameter { .. } | ReferenceSource::Borrowed { derived: true, .. }
+                ReferenceSource::Parameter { .. }
+                    | ReferenceSource::Borrowed { derived: true, .. }
+                    | ReferenceSource::Static
             )
         }) {
             return Err(at(
@@ -40,16 +42,29 @@ impl Checker {
         expr: &Expr,
     ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
         match expr {
-            Expr::Variable(name, _) => {
-                Ok(self.lookup_local_with_scope(name).and_then(|(scope, _)| {
-                    self.reference_origins.get(&(scope, name.clone())).cloned()
-                }))
+            Expr::Variable(name, span) => {
+                if let Some((scope, _)) = self.lookup_local_with_scope(name) {
+                    return Ok(self.reference_origins.get(&(scope, name.clone())).cloned());
+                }
+                if let Some(global) = self.find_global_name(name) {
+                    let ty = self.check_global(&global, *span)?;
+                    if self.type_has_references(ty)? {
+                        return Ok(Some(ReferenceProvenance::statically_borrowed()));
+                    }
+                }
+                Ok(None)
             }
             Expr::Unary {
                 op: UnaryOp::Borrow | UnaryOp::BorrowMut,
                 value,
                 ..
             } => {
+                if let Some(name) = Self::direct_local_place_root(value)
+                    && self.lookup_local(name).is_none()
+                    && self.find_global_name(name).is_some()
+                {
+                    return Ok(Some(ReferenceProvenance::statically_borrowed()));
+                }
                 if let Some((reference, projections)) = self.reborrow_parts(value, false)? {
                     let Some(mut origin) = self.reference_origin(reference)? else {
                         return Ok(None);
@@ -210,6 +225,7 @@ impl Checker {
                 match source {
                     ReferenceSource::Parameter { .. } => saw_parameter_origin = true,
                     ReferenceSource::Borrowed { derived: true, .. } => saw_parameter_origin = true,
+                    ReferenceSource::Static => saw_parameter_origin = true,
                     ReferenceSource::Borrowed { derived: false, .. } => {
                         return Err(at(
                             span,
@@ -257,6 +273,16 @@ impl Checker {
                 }
                 ReferenceSource::Borrowed { .. } => {
                     saw_non_parameter = true;
+                }
+                ReferenceSource::Static => {
+                    if expected != "static" {
+                        return Err(at(
+                            span,
+                            format!(
+                                "returned reference has lifetime `'static`, expected `'{expected}`"
+                            ),
+                        ));
+                    }
                 }
                 ReferenceSource::Unknown => {
                     return Err(at(
@@ -962,7 +988,9 @@ impl Checker {
                             BorrowRoot::Local { scope_index, .. } if scope_index == exited_scope
                         )
                     }
-                    ReferenceSource::Parameter { .. } | ReferenceSource::Unknown => false,
+                    ReferenceSource::Parameter { .. }
+                    | ReferenceSource::Unknown
+                    | ReferenceSource::Static => false,
                 })
             {
                 return Err(at(
@@ -1453,10 +1481,12 @@ impl Checker {
             return Ok(true);
         }
         match ty {
+            ValueType::Reference(index) => {
+                self.global_type_is_static(self.reference_types[index], visited)
+            }
             ValueType::Unit
             | ValueType::Vector(_)
             | ValueType::Function(_)
-            | ValueType::Reference(_)
             | ValueType::MutableReference(_) => Ok(false),
             ValueType::RawPointer(_) => Ok(false),
             ValueType::Array(index) => {

@@ -14,14 +14,11 @@ impl<'ctx> Codegen<'ctx> {
             })?;
             let ty = self.resolve_type(ty, declaration.span)?;
             if ty == ValueType::Unit
-                || matches!(
-                    ty,
-                    ValueType::Vector(_) | ValueType::Reference(_) | ValueType::MutableReference(_)
-                )
+                || matches!(ty, ValueType::Vector(_) | ValueType::MutableReference(_))
             {
                 return Err(Diagnostic::at(
                     declaration.span.into(),
-                    "global initializer type cannot be `unit`, a vector, or a reference"
+                    "global initializer type cannot be `unit`, a vector, or a mutable reference"
                         .to_string(),
                 ));
             }
