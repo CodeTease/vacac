@@ -501,6 +501,8 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Vector(_)
             | ValueType::Str
             | ValueType::RawPointer(_)
+            | ValueType::Reference(_)
+            | ValueType::MutableReference(_)
             | ValueType::Function(_) => {
                 let scan = self.new_scanner("scan");
                 builder.position_at_end(self.context.append_basic_block(scan, "entry"));
@@ -518,7 +520,13 @@ impl<'ctx> Codegen<'ctx> {
                 let data = builder
                     .build_load(ptr, slot, "gc.pointer")
                     .map_err(|e| e.to_string())?;
-                let mark = if matches!(ty, ValueType::Str | ValueType::RawPointer(_)) {
+                let mark = if matches!(
+                    ty,
+                    ValueType::Str
+                        | ValueType::RawPointer(_)
+                        | ValueType::Reference(_)
+                        | ValueType::MutableReference(_)
+                ) {
                     "vaca_gc_mark_address"
                 } else {
                     "vaca_gc_mark"
