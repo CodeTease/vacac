@@ -2086,6 +2086,13 @@ void *vaca_gc_weak_new(const void *pointer) {
     if (!target) {
         return NULL;
     }
+    /* An unmarked target still on the sweep list can be reclaimed while the
+     * slot allocation below runs. Rescue it once here instead of searching the
+     * whole sweep list from every weak_get. */
+    if (phase == GC_SWEEP
+        && !(target->pins_and_flags & OBJECT_MARKED)) {
+        sweep_rescue(target);
+    }
     /* Keep the target alive if creating the slot triggers a collection. */
     WeakSlot *slot = (WeakSlot *)allocate(sizeof(*slot), NULL, target, NULL,
                                           OBJECT_WEAK_SLOT)->data;
@@ -2107,12 +2114,9 @@ void *vaca_gc_weak_get(void *slot_address, void *fallback) {
     WeakSlot *slot = slot_address;
     if (slot && slot->target) {
         Object *target = slot->target;
-        /* Slots are cleared before sweep, so this is only needed for a target
-         * that became strongly reachable during sweeping. */
-        if (phase == GC_SWEEP
-            && !(target->pins_and_flags & OBJECT_MARKED)) {
-            sweep_rescue(target);
-        }
+        /* Slots are cleared before each sweep, so a surviving target is either
+         * marked in the pending sweep list or already back on the live list.
+         * weak_new rescues targets that become reachable during a sweep. */
         return (unsigned char *)target->data + slot->offset;
     }
     return fallback;
