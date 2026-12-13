@@ -1344,6 +1344,47 @@ fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
 }
 
 #[test]
+fn dereferenced_assignments_use_the_destination_aggregate_scope() {
+    let result = compile_and_run(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Outer { inner: Inner }
+        const BASE: i64 = 1;
+        fn main() -> i64 {
+            let holder = Outer { inner: Inner { reference: &BASE } };
+            let outer = 3;
+            if true {
+                const reference = &mut holder;
+                (*reference).inner = Inner { reference: &outer };
+            }
+            *holder.inner.reference - 3
+        }
+        "#,
+        "references-dereference-assignment-destination",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Outer { inner: Inner }
+        const BASE: i64 = 1;
+        fn main() -> i64 {
+            let holder = Outer { inner: Inner { reference: &BASE } };
+            if true {
+                const reference = &mut holder;
+                let local = 2;
+                (*reference).inner = Inner { reference: &local };
+            }
+            *holder.inner.reference
+        }
+        "#,
+        "references-dereference-assignment-local",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
 fn global_assignments_reject_non_static_reference_origins() {
     let result = compile_and_run(
         r#"

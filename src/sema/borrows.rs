@@ -156,6 +156,43 @@ impl Checker {
         Ok(())
     }
 
+    /// A value stored through a dereferenced mutable reference must outlive the
+    /// aggregate that reference points at, not just the reference binding.
+    pub(super) fn validate_dereferenced_assignment_origin(
+        &self,
+        value: &ReferenceProvenance,
+        destination: &ReferenceProvenance,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let mut destination_scope = None;
+        for source in &destination.sources {
+            let source_scope = match source {
+                ReferenceSource::Parameter { place, .. }
+                | ReferenceSource::Borrowed { place, .. } => match &place.root {
+                    BorrowRoot::Local { scope_index, .. } => *scope_index,
+                    BorrowRoot::Parameter { .. } => 0,
+                },
+                ReferenceSource::Static => 0,
+                ReferenceSource::Unknown => {
+                    return Err(at(
+                        span,
+                        "cannot establish the destination of this assignment",
+                    ));
+                }
+            };
+            destination_scope = Some(
+                destination_scope.map_or(source_scope, |scope: usize| scope.min(source_scope)),
+            );
+        }
+        let Some(destination_scope) = destination_scope else {
+            return Err(at(
+                span,
+                "cannot establish the destination of this assignment",
+            ));
+        };
+        self.validate_assignment_origin(value, destination_scope, span)
+    }
+
     /// A global outlives every function activation, so any reference stored
     /// there must point into static storage rather than a local or parameter.
     pub(super) fn validate_global_assignment_origin(

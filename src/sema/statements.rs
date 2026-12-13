@@ -391,6 +391,7 @@ impl Checker {
                 };
                 self.record_capture_use(root, *span)?;
                 self.nll_record_local_use(root);
+                let mut destination_origin = None;
                 let target_type = if through_pointer {
                     match self.reference_place_access(target, *span)? {
                         Some(ReferencePlaceAccess::Raw { target_type }) => target_type,
@@ -406,6 +407,7 @@ impl Checker {
                                 AccessMode::Write,
                                 *span,
                             )?;
+                            destination_origin = Some(provenance);
                             target_type
                         }
                         None => self.check_place(target, binding_type)?,
@@ -442,7 +444,14 @@ impl Checker {
                         span_of_expr(value),
                         "vector element assignment",
                     )?;
-                    self.record_place_assignment_origin(root, value, target_type, *span)?;
+                    self.record_place_assignment_origin(
+                        root,
+                        value,
+                        target_type,
+                        through_pointer,
+                        destination_origin.as_ref(),
+                        *span,
+                    )?;
                     self.nll_record_target_uses(target);
                     return Ok(false);
                 }
@@ -466,7 +475,14 @@ impl Checker {
                     _ => format!("assignment to `{root}`"),
                 };
                 self.expect_type(value_type, target_type, span_of_expr(value), &context)?;
-                self.record_place_assignment_origin(root, value, target_type, *span)?;
+                self.record_place_assignment_origin(
+                    root,
+                    value,
+                    target_type,
+                    through_pointer,
+                    destination_origin.as_ref(),
+                    *span,
+                )?;
                 self.nll_record_target_uses(target);
                 Ok(false)
             }
@@ -738,6 +754,8 @@ impl Checker {
         root: &str,
         value: &Expr,
         target_type: ValueType,
+        through_pointer: bool,
+        destination: Option<&ReferenceProvenance>,
         span: Span,
     ) -> Result<(), Diagnostic> {
         let value_origin = self.reference_origin(value)?;
@@ -764,30 +782,62 @@ impl Checker {
         let Some(provenance) = value_origin else {
             return Ok(());
         };
-        if scope == 0 && matches!(root_type, ValueType::Vector(_)) {
+        if !through_pointer && scope == 0 && matches!(root_type, ValueType::Vector(_)) {
             return Err(at(
                 span,
                 "cannot assign a reference-bearing value through a vector parameter",
             ));
         }
-        self.validate_assignment_origin(&provenance, scope, span)?;
+        if through_pointer {
+            let Some(destination) = destination else {
+                return Err(at(
+                    span,
+                    "cannot assign a reference-bearing value through an untracked pointer",
+                ));
+            };
+            self.validate_dereferenced_assignment_origin(&provenance, destination, span)?;
+        } else {
+            self.validate_assignment_origin(&provenance, scope, span)?;
+        }
         let bound = self.bind_assignment_reference(provenance, span)?;
-        if matches!(root_type, ValueType::Vector(_)) {
+        if !through_pointer && matches!(root_type, ValueType::Vector(_)) {
             self.record_vector_origin_aliases(root_type, &bound)?;
         } else {
-            let key = (scope, root.to_owned());
-            let mut origin = self
-                .reference_origins
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| ReferenceProvenance {
-                    sources: Vec::new(),
-                });
-            origin.extend(bound);
-            self.reference_origins.insert(key, origin.clone());
-            self.nll_record_reference_binding(scope, root, &origin);
+            self.extend_reference_origin(scope, root, &bound);
+            if through_pointer && let Some(destination) = destination {
+                let mut destinations = Vec::new();
+                for source in &destination.sources {
+                    let Some(place) = source.place() else {
+                        continue;
+                    };
+                    let BorrowRoot::Local { scope_index, name } = &place.root else {
+                        continue;
+                    };
+                    let key = (*scope_index, name.clone());
+                    if key != (scope, root.to_owned()) && !destinations.contains(&key) {
+                        destinations.push(key);
+                    }
+                }
+                for (destination_scope, destination_name) in destinations {
+                    self.extend_reference_origin(destination_scope, &destination_name, &bound);
+                }
+            }
         }
         Ok(())
+    }
+
+    fn extend_reference_origin(&mut self, scope: usize, name: &str, origin: &ReferenceProvenance) {
+        let key = (scope, name.to_owned());
+        let mut combined = self
+            .reference_origins
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| ReferenceProvenance {
+                sources: Vec::new(),
+            });
+        combined.extend(origin.clone());
+        self.reference_origins.insert(key, combined.clone());
+        self.nll_record_reference_binding(scope, name, &combined);
     }
 
     /// Record every local read an assignment target performs at the current
