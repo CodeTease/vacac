@@ -1344,6 +1344,27 @@ fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
 }
 
 #[test]
+fn loop_assignments_keep_the_zero_iteration_origin() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        fn main() -> i64 {
+            let first = 1;
+            let second = 2;
+            let holder = Holder { reference: &first };
+            while false {
+                holder = Holder { reference: &second };
+            }
+            first = 3;
+            *holder.reference
+        }
+        "#,
+        "references-loop-assignment-zero-iterations",
+        "cannot modify `first` while it is borrowed",
+    );
+}
+
+#[test]
 fn weak_upgrades_keep_target_and_fallback_origins() {
     let result = compile_and_run(
         r#"

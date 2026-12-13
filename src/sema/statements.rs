@@ -575,6 +575,7 @@ impl Checker {
                 }
                 self.nll.push_loop(header, exit);
                 self.nll.set_current(Some(body_entry));
+                let snapshot = self.reference_origins.clone();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
@@ -585,6 +586,8 @@ impl Checker {
                 self.nll.pop_loop();
                 self.nll.set_current(Some(exit));
                 body_result?;
+                let body_origins = self.reference_origins.clone();
+                self.merge_reference_origins(vec![snapshot, body_origins]);
                 Ok(false)
             }
             Stmt::For {
@@ -620,6 +623,7 @@ impl Checker {
                 self.nll.push_loop(header, exit);
                 self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
+                let snapshot = self.reference_origins.clone();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
@@ -634,6 +638,8 @@ impl Checker {
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
+                let body_origins = self.reference_origins.clone();
+                self.merge_reference_origins(vec![snapshot, body_origins]);
                 Ok(false)
             }
             Stmt::ForArray {
@@ -664,6 +670,7 @@ impl Checker {
                 self.nll.push_loop(header, exit);
                 self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
+                let snapshot = self.reference_origins.clone();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
@@ -678,6 +685,8 @@ impl Checker {
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
+                let body_origins = self.reference_origins.clone();
+                self.merge_reference_origins(vec![snapshot, body_origins]);
                 Ok(false)
             }
             Stmt::Break { value, span } => {
