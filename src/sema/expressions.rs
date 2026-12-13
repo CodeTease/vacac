@@ -630,6 +630,15 @@ impl Checker {
                 {
                     return Err(at(*span, format!("function `{name}` is private")));
                 }
+                // The builtin cases below take precedence for these names, but
+                // code generation resolves a same-named local first. Record the
+                // capture so a closure environment contains the local that the
+                // emitted call will load.
+                if matches!(name.as_str(), "len" | "vec_push" | "__std_vec_truncate")
+                    && self.lookup_local(name).is_some()
+                {
+                    self.record_capture_use(name, *span)?;
+                }
                 if name == "vec_new" {
                     if !args.is_empty() {
                         return Err(at(
