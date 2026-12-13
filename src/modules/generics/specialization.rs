@@ -308,10 +308,19 @@ impl Specializer {
                     .into_iter()
                     .map(|argument| self.normalize_type(argument, substitutions, span))
                     .collect::<Result<Vec<_>, _>>()?;
+                let type_arguments = arguments
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .cloned()
+                    .collect::<Vec<_>>();
                 if self.generic_structs.contains_key(&name) {
-                    self.instantiate_struct(&name, arguments, span)?
+                    self.instantiate_struct(&name, type_arguments, span)?
                 } else if self.generic_enums.contains_key(&name) {
-                    self.instantiate_enum(&name, arguments, span)?
+                    self.instantiate_enum(&name, type_arguments, span)?
+                } else if type_arguments.is_empty() {
+                    // Lifetime arguments on a non-generic aggregate are
+                    // erasure-only for the initial storage implementation.
+                    Type::Named(name)
                 } else {
                     return Err(Diagnostic::at(
                         span.into(),

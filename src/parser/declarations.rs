@@ -587,7 +587,7 @@ impl Parser {
     fn parse_type_inner(&mut self) -> Result<Type, Diagnostic> {
         if self.take(&TokenKind::Amp) {
             let lifetime = if let TokenKind::Lifetime(name) = &self.peek().kind {
-                if name != "static" && !self.lifetime_parameters.contains(name) {
+                if name != "static" && name != "_" && !self.lifetime_parameters.contains(name) {
                     return Err(Diagnostic::at(
                         Span::from(self.peek()).into(),
                         format!("undeclared lifetime `'{name}`"),
@@ -717,7 +717,10 @@ impl Parser {
                 }
                 loop {
                     if let TokenKind::Lifetime(name) = &self.peek().kind {
-                        if name != "static" && !self.lifetime_parameters.contains(name) {
+                        if name != "static"
+                            && name != "_"
+                            && !self.lifetime_parameters.contains(name)
+                        {
                             return Err(Diagnostic::at(
                                 Span::from(self.peek()).into(),
                                 format!("undeclared lifetime `'{name}`"),
@@ -765,7 +768,7 @@ impl Parser {
             match ty {
                 Type::Reference(element, lifetime) | Type::MutableReference(element, lifetime) => {
                     if let Some(lifetime) = lifetime {
-                        if lifetime != "static" && !declared.contains(lifetime) {
+                        if lifetime != "static" && lifetime != "_" && !declared.contains(lifetime) {
                             return Err(Diagnostic::at(
                                 span.into(),
                                 format!("undeclared lifetime `'{lifetime}`"),
@@ -780,7 +783,7 @@ impl Parser {
                     visit(element, declared, span)
                 }
                 Type::Lifetime(lifetime) => {
-                    if lifetime != "static" && !declared.contains(lifetime) {
+                    if lifetime != "static" && lifetime != "_" && !declared.contains(lifetime) {
                         return Err(Diagnostic::at(
                             span.into(),
                             format!("undeclared lifetime `'{lifetime}`"),
@@ -938,10 +941,10 @@ impl Parser {
             match self.peek().kind.clone() {
                 TokenKind::Lifetime(parameter) => {
                     let token = self.advance().clone();
-                    if parameter == "static" {
+                    if parameter == "static" || parameter == "_" {
                         return Err(Diagnostic::at(
                             Span::from(&token).into(),
-                            "`'static` is reserved and cannot be declared as a lifetime parameter",
+                            "`'static` and `'_` are reserved and cannot be declared as lifetime parameters",
                         ));
                     }
                     if lifetime_parameters.contains(&parameter) {
