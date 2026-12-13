@@ -530,6 +530,9 @@ impl Parser {
         }
         loop {
             arguments.push(self.parse_type()?);
+            if self.type_close_debt > 0 {
+                break;
+            }
             if !self.take(&TokenKind::Comma) {
                 break;
             }

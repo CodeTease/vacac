@@ -406,11 +406,34 @@ impl Parser {
         if self.take(&TokenKind::Greater) {
             return Ok(());
         }
+        if self.at(&TokenKind::GreaterEqual) {
+            // `>=` here is the close of a generic argument list immediately
+            // followed by an assignment's `=`. Split the token so the `>`
+            // closes the type and the `=` remains for the caller.
+            let token = &mut self.tokens[self.current];
+            token.kind = TokenKind::Equal;
+            token.column += 1;
+            return Ok(());
+        }
         if self.take(&TokenKind::ShiftRight) {
             self.type_close_debt = 1;
             return Ok(());
         }
         Err(unexpected(self.peek(), "`>` after generic type argument"))
+    }
+
+    /// A `>>` close records one extra `>` as debt for the enclosing generic
+    /// list. At the outermost generic parameter list there is no enclosing list,
+    /// so debt left over means the source contained a stray `>`.
+    pub(super) fn reject_extra_type_close(&mut self, context: &str) -> Result<(), Diagnostic> {
+        if self.type_close_debt > 0 {
+            self.type_close_debt = 0;
+            return Err(Diagnostic::at(
+                Span::from(self.previous()).into(),
+                format!("unexpected `>` after {context}"),
+            ));
+        }
+        Ok(())
     }
 
     /// Bound recursive syntax so untrusted input cannot exhaust the compiler's

@@ -694,6 +694,12 @@ impl Parser {
                 }
                 loop {
                     arguments.push(self.parse_type()?);
+                    if self.type_close_debt > 0 {
+                        // A `>>` consumed this type's closing `>` together with
+                        // an enclosing one; the following comma belongs to that
+                        // enclosing argument list.
+                        break;
+                    }
                     if !self.take(&TokenKind::Comma) {
                         break;
                     }
@@ -816,6 +822,7 @@ impl Parser {
             }
         }
         self.consume_type_greater()?;
+        self.reject_extra_type_close("the generic parameter list")?;
         Ok(parameters)
     }
 
@@ -849,6 +856,9 @@ impl Parser {
             }
             loop {
                 type_arguments.push(self.parse_type()?);
+                if self.type_close_debt > 0 {
+                    break;
+                }
                 if !self.take(&TokenKind::Comma) {
                     break;
                 }
@@ -950,6 +960,7 @@ impl Parser {
             }
         }
         self.consume_type_greater()?;
+        self.reject_extra_type_close("the generic parameter list")?;
         let names = type_parameters
             .iter()
             .map(|parameter| parameter.name.clone())
