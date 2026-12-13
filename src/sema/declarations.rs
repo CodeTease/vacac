@@ -24,6 +24,9 @@ impl Checker {
                     | "len"
                     | "vec_new"
                     | "vec_push"
+                    | "weak_new"
+                    | "weak_get"
+                    | "weak_is_alive"
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
@@ -169,6 +172,9 @@ impl Checker {
                     | "len"
                     | "vec_new"
                     | "vec_push"
+                    | "weak_new"
+                    | "weak_get"
+                    | "weak_is_alive"
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
@@ -300,6 +306,9 @@ impl Checker {
             "len",
             "vec_new",
             "vec_push",
+            "weak_new",
+            "weak_get",
+            "weak_is_alive",
             "realloc",
             "vaca_vec_new",
             "vaca_vec_push",
