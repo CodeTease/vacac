@@ -413,11 +413,12 @@ fn native_stdlib_runtime_is_linked_only_when_needed() {
         std::env::var("PATH").unwrap_or_default()
     );
 
-    let compile = |name: &str, source: &str| {
+    let compile = |name: &str, args: &[&str], source: &str| {
         fs::write(dir.join(format!("{name}.vca")), source).unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
             .current_dir(&dir)
             .arg(format!("{name}.vca"))
+            .args(args)
             .arg("-o")
             .arg(name)
             .env("PATH", &path)
@@ -430,19 +431,35 @@ fn native_stdlib_runtime_is_linked_only_when_needed() {
             "{name}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
+        let link_log = fs::read_to_string(&log).unwrap();
+        fs::remove_file(&log).unwrap();
+        link_log
     };
 
-    compile("plain", "fn main() -> i64 { 0 }\n");
-    let plain_log = fs::read_to_string(&log).unwrap();
-    assert!(!plain_log.contains("stdlib.c"), "{plain_log}");
+    let plain_log = compile("plain", &[], "fn main() -> i64 { 0 }\n");
+    assert!(plain_log.contains("vaca_gc.o"), "{plain_log}");
+    assert!(!plain_log.contains("vaca_stdlib.o"), "{plain_log}");
+    assert!(!plain_log.contains("-std=c11"), "{plain_log}");
+    assert!(!plain_log.contains("runtime/gc.c"), "{plain_log}");
+    assert!(!plain_log.contains("runtime/stdlib.c"), "{plain_log}");
 
-    fs::remove_file(&log).unwrap();
-    compile(
-        "fs",
-        "use std::fs::exists;\nfn main() -> i64 { if exists(\".\") { 0 } else { 1 } }\n",
-    );
-    let fs_log = fs::read_to_string(&log).unwrap();
-    assert!(fs_log.contains("stdlib.c"), "{fs_log}");
+    let plain_off_log = compile("plain-off", &["--gc=off"], "fn main() -> i64 { 0 }\n");
+    assert!(!plain_off_log.contains("vaca_gc.o"), "{plain_off_log}");
+    assert!(!plain_off_log.contains("vaca_stdlib.o"), "{plain_off_log}");
+
+    let fs_source =
+        "use std::fs::exists;\nfn main() -> i64 { if exists(\".\") { 0 } else { 1 } }\n";
+    let fs_log = compile("fs", &[], fs_source);
+    assert!(fs_log.contains("vaca_gc.o"), "{fs_log}");
+    assert!(fs_log.contains("vaca_stdlib.o"), "{fs_log}");
+    assert!(!fs_log.contains("-std=c11"), "{fs_log}");
+    assert!(!fs_log.contains("runtime/gc.c"), "{fs_log}");
+    assert!(!fs_log.contains("runtime/stdlib.c"), "{fs_log}");
+
+    let fs_off_log = compile("fs-off", &["--gc=off"], fs_source);
+    assert!(!fs_off_log.contains("vaca_gc.o"), "{fs_off_log}");
+    assert!(fs_off_log.contains("vaca_stdlib.o"), "{fs_off_log}");
+
     let _ = fs::remove_dir_all(dir);
 }
 

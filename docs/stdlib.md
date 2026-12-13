@@ -340,8 +340,10 @@ for library modules that survive that pass. A program that does not use the
 library therefore has the same generic-instance budget and IR surface as before
 the standard library existed.
 
-`vacac` links a small native support file, `runtime/stdlib.c`, into executable
-and `--run` builds that use directory, clock, sleeping, random, or simple
-path/environment helpers, in both GC modes. Precise builds also link
-`runtime/gc.c`. When relinking an emitted object yourself, include the
-corresponding runtime sources; see [Linking](usage.md#linking-native-code).
+`vacac` links an embedded object built from the small native support file
+`runtime/stdlib.c` into executable and `--run` builds that use directory, clock,
+sleeping, random, or simple path/environment helpers, in both GC modes. Precise
+builds also link the embedded object built from `runtime/gc.c`; the sources are
+precompiled by `build.rs` when `vacac` itself is built. When relinking an
+emitted object yourself, include the corresponding runtime sources; see
+[Linking](usage.md#linking-native-code).

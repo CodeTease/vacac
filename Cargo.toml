@@ -7,6 +7,10 @@ description = "A small static compiler for the Vaca language"
 [dependencies]
 inkwell = { version = "0.11.0", features = ["llvm23-1"] }
 
+[build-dependencies]
+# Compiles the bundled C runtimes once when the compiler is built.
+cc = "1"
+
 [lints.clippy]
 # `Diagnostic` is a deliberately rich error value threaded through the whole
 # pipeline by value; boxing every `Result` would churn every signature.

@@ -44,6 +44,11 @@ Options:
   -V, --version        Show version information
 ";
 
+/// Runtime objects compiled by `build.rs` and embedded so installed compilers
+/// do not need the C sources at link time.
+const GC_RUNTIME_OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vaca_gc.o"));
+const STDLIB_RUNTIME_OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vaca_stdlib.o"));
+
 /// C library symbols that root Vaca functions must not replace in the
 /// always-linked standard-library runtime.
 const NATIVE_STDLIB_LIBC_SYMBOLS: &[&str] = &[
@@ -607,22 +612,20 @@ fn link_object(
         .then(TempBuildDir::new)
         .transpose()?;
     if let Some(runtime) = &runtime {
-        command.args(["-std=c11", "-O2"]);
         if needs_native_stdlib {
-            let stdlib_source = runtime.path().join("stdlib.c");
-            std::fs::write(&stdlib_source, include_bytes!("../runtime/stdlib.c")).map_err(|e| {
-                Diagnostic::new(format!("could not write standard-library runtime: {e}"))
+            let object = runtime.path().join("vaca_stdlib.o");
+            std::fs::write(&object, STDLIB_RUNTIME_OBJECT).map_err(|e| {
+                Diagnostic::new(format!(
+                    "could not write standard-library runtime object: {e}"
+                ))
             })?;
-            command.arg(stdlib_source);
+            command.arg(object);
         }
         if precise_gc {
-            let source = runtime.path().join("gc.c");
-            std::fs::write(&source, include_bytes!("../runtime/gc.c"))
-                .map_err(|e| Diagnostic::new(format!("could not write GC runtime source: {e}")))?;
-            let header = runtime.path().join("vaca_gc.h");
-            std::fs::write(&header, include_bytes!("../runtime/vaca_gc.h"))
-                .map_err(|e| Diagnostic::new(format!("could not write GC runtime header: {e}")))?;
-            command.arg(source);
+            let object = runtime.path().join("vaca_gc.o");
+            std::fs::write(&object, GC_RUNTIME_OBJECT)
+                .map_err(|e| Diagnostic::new(format!("could not write GC runtime object: {e}")))?;
+            command.arg(object);
         }
     }
     for path in link_search {
