@@ -50,6 +50,7 @@ pub(crate) fn validate_aggregate_cycles(
             | Type::Bool
             | Type::Str
             | Type::Unit => {}
+            Type::Lifetime(_) => {}
             Type::Parameter(_) => {}
             Type::SelfType => {}
         }

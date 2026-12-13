@@ -90,6 +90,7 @@ fn prelude_enum(
                 span,
             })
             .collect(),
+        lifetime_params: Vec::new(),
         variants: variants
             .iter()
             .map(|(variant, payload)| EnumVariant {

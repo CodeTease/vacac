@@ -572,6 +572,7 @@ pub(super) fn type_key(ty: &Type) -> String {
         Type::Str => "str".into(),
         Type::Unit => "unit".into(),
         Type::Named(name) | Type::Parameter(name) => name.clone(),
+        Type::Lifetime(name) => format!("'{name}"),
         Type::SelfType => "Self".into(),
         Type::Applied(name, arguments) => format!(
             "{name}<{}>",

@@ -904,6 +904,7 @@ fn contains_unresolved_type(ty: &Type) -> bool {
         | Type::Bool
         | Type::Str
         | Type::Unit
-        | Type::Named(_) => false,
+        | Type::Named(_)
+        | Type::Lifetime(_) => false,
     }
 }

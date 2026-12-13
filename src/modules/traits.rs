@@ -286,19 +286,26 @@ fn validate_type_shape(
             Err(at(span, format!("unknown type `{name}`")))
         }
         Type::Applied(name, arguments) => {
+            let type_arguments = arguments
+                .iter()
+                .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                .collect::<Vec<_>>();
             let Some(expected) = shapes.generic_arity.get(name).copied() else {
+                if type_arguments.is_empty() {
+                    return Ok(());
+                }
                 return Err(at(span, format!("`{name}` is not a generic type")));
             };
-            if arguments.len() != expected {
+            if type_arguments.len() != expected {
                 return Err(at(
                     span,
                     format!(
                         "generic type `{name}` expects {expected} type argument(s), got {}",
-                        arguments.len()
+                        type_arguments.len()
                     ),
                 ));
             }
-            for argument in arguments {
+            for argument in type_arguments {
                 validate_type_shape(argument, parameters, self_allowed, shapes, span)?;
             }
             Ok(())
@@ -340,6 +347,7 @@ fn validate_type_shape(
         | Type::Unit
         | Type::Named(_)
         | Type::Parameter(_)
+        | Type::Lifetime(_)
         | Type::SelfType => Ok(()),
     }
 }
@@ -392,6 +400,9 @@ fn validate_signature_type(
         Type::RawPointer(element, _) => validate_signature_type(element, false, false, span),
         Type::Applied(_, arguments) => {
             for argument in arguments {
+                if matches!(argument, Type::Lifetime(_)) {
+                    continue;
+                }
                 validate_signature_type(argument, false, true, span)?;
             }
             Ok(())
@@ -404,6 +415,7 @@ fn validate_signature_type(
         | Type::Unit
         | Type::Named(_)
         | Type::Parameter(_)
+        | Type::Lifetime(_)
         | Type::SelfType => Ok(()),
     }
 }
@@ -630,6 +642,9 @@ fn collect_target_parameters(
         }
         Type::Applied(_, arguments) => {
             for argument in arguments {
+                if matches!(argument, Type::Lifetime(_)) {
+                    continue;
+                }
                 collect_target_parameters(argument, allowed, used)?;
             }
         }
@@ -638,6 +653,7 @@ fn collect_target_parameters(
         | Type::F64
         | Type::Bool
         | Type::Str
+        | Type::Lifetime(_)
         | Type::Unit
         | Type::Named(_) => {}
     }
@@ -1224,6 +1240,7 @@ pub(crate) fn type_name(ty: &Type) -> String {
         Type::Unit => "unit".into(),
         Type::SelfType => "Self".into(),
         Type::Named(name) | Type::Parameter(name) => name.clone(),
+        Type::Lifetime(name) => format!("'{name}"),
         Type::Applied(name, arguments) => format!(
             "{name}<{}>",
             arguments
@@ -1476,6 +1493,7 @@ fn occurs_overlap(variable: &str, ty: &Type, bindings: &HashMap<String, Type>) -
         | Type::Str
         | Type::Unit
         | Type::Named(_)
+        | Type::Lifetime(_)
         | Type::SelfType => false,
     }
 }

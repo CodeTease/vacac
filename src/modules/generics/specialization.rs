@@ -419,7 +419,13 @@ impl Specializer {
                 Box::new(self.substitute_known_type(element, substitutions)?),
                 *mutable,
             ),
-            Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Str | Type::Unit => ty.clone(),
+            Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Str
+            | Type::Unit
+            | Type::Lifetime(_) => ty.clone(),
             Type::SelfType => return None,
         })
     }

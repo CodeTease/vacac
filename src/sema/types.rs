@@ -206,6 +206,9 @@ impl Checker {
             Type::SelfType => {
                 return Err(at(span, "unresolved `Self` type reached semantic analysis"));
             }
+            Type::Lifetime(_) => {
+                return Err(at(span, "lifetime argument used as a type"));
+            }
             Type::Reference(element, _) => {
                 let element = self.resolve_type(element, span)?;
                 if element == ValueType::Unit {
@@ -488,6 +491,9 @@ impl Checker {
             Type::Str => ArrayElementType::Str,
             Type::SelfType => {
                 return Err(at(span, "unresolved `Self` type reached semantic analysis"));
+            }
+            Type::Lifetime(_) => {
+                return Err(at(span, "lifetime argument used as an array element type"));
             }
             Type::Named(name) => {
                 if let Some(index) = self.enum_ids.get(name) {

@@ -355,6 +355,12 @@ impl<'ctx> Codegen<'ctx> {
                     "unresolved `Self` type reached code generation".to_string(),
                 ));
             }
+            Type::Lifetime(_) => {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    "lifetime argument used as a type".to_string(),
+                ));
+            }
             Type::Reference(element, _) => {
                 let element = self.resolve_type(element, span)?;
                 if element == ValueType::Unit {
@@ -942,6 +948,12 @@ impl<'ctx> Codegen<'ctx> {
                         return Err(Diagnostic::at(
                             field.span.into(),
                             "unresolved `Self` type reached code generation".to_string(),
+                        ));
+                    }
+                    Type::Lifetime(_) => {
+                        return Err(Diagnostic::at(
+                            field.span.into(),
+                            "lifetime argument used as a type".to_string(),
                         ));
                     }
                     Type::Reference(_, _) | Type::MutableReference(_, _) => {

@@ -477,6 +477,10 @@ impl<'ctx> Codegen<'ctx> {
                 span.into(),
                 "unresolved `Self` type reached code generation".to_string(),
             )),
+            Type::Lifetime(_) => Err(Diagnostic::at(
+                span.into(),
+                "lifetime argument used as a type".to_string(),
+            )),
             Type::Reference(_, _) => Err(Diagnostic::at(
                 span.into(),
                 "references cannot be stored in arrays or vectors".to_string(),

@@ -37,6 +37,7 @@ fn type_mentions_std(ty: &Type, names: &HashSet<&str>) -> bool {
         | Type::Str
         | Type::Unit
         | Type::Parameter(_)
+        | Type::Lifetime(_)
         | Type::SelfType => false,
     }
 }
