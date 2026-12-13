@@ -305,15 +305,31 @@ fn direct_calls_to_standard_library_intrinsics_are_private() {
 
 #[test]
 fn standard_library_runtime_rejects_c_library_name_collisions() {
-    for name in ["fopen", "access", "remove", "rename", "unlink", "getcwd"] {
+    for (name, use_source) in [
+        ("fopen", "std::fs::exists(\"x\");"),
+        ("access", "std::fs::exists(\"x\");"),
+        ("remove", "std::fs::exists(\"x\");"),
+        ("rename", "std::fs::exists(\"x\");"),
+        ("unlink", "std::fs::exists(\"x\");"),
+        ("getcwd", "std::env::var(\"HOME\");"),
+    ] {
         assert_compile_error(
-            &format!("fn {name}(path: str) -> str {{ path }}\nfn main() -> i64 {{ 0 }}\n"),
+            &format!(
+                "fn {name}() -> i64 {{ 0 }}\nfn main() -> i64 {{ {use_source} 0 }}\n"
+            ),
             "stdlib-libc-name-collision",
             &format!(
                 "function `{name}` conflicts with a C library function used by the standard library"
             ),
         );
     }
+    // The native runtime is not linked for a program that uses no standard
+    // module, so these names are only conditionally reserved.
+    let result = compile_and_run(
+        "fn remove() -> i64 { 5 }\nfn main() -> i64 { remove() }\n",
+        "stdlib-libc-name-without-runtime",
+    );
+    assert_eq!(result.status.code(), Some(5));
 }
 
 #[test]

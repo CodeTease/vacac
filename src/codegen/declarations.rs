@@ -59,7 +59,7 @@ impl<'ctx> Codegen<'ctx> {
             codegen.emit_std_math_builtins(program)?;
         }
         if uses_std_module("std::env") || uses_std_module("std::process") {
-            codegen.emit_std_process_builtins()?;
+            codegen.emit_std_process_builtins(program)?;
         }
         if uses_std_module("std::io") {
             codegen.emit_std_io_builtins(program)?;
@@ -68,10 +68,10 @@ impl<'ctx> Codegen<'ctx> {
             codegen.emit_std_fs_builtins(program)?;
         }
         if uses_std_module("std::time") {
-            codegen.emit_std_time_builtins()?;
+            codegen.emit_std_time_builtins(program)?;
         }
         if uses_std_module("std::random") {
-            codegen.emit_std_random_builtins()?;
+            codegen.emit_std_random_builtins(program)?;
         }
         if uses_std_module("std::gc") {
             codegen.emit_std_gc_builtins()?;

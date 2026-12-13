@@ -1186,7 +1186,7 @@ impl<'ctx> Codegen<'ctx> {
         // and the native helpers would treat code as a `FILE`.
         self.reject_runtime_libc_collisions(
             program,
-            &["ferror", "free", "stderr", "stdin", "stdout"],
+            &["ferror", "fflush", "free", "fwrite", "stderr", "stdin", "stdout"],
             "the standard library",
         )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
@@ -2077,7 +2077,22 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<(), Diagnostic> {
         self.reject_runtime_libc_collisions(
             program,
-            &["fopen", "fclose", "ferror", "fread", "fwrite"],
+            &[
+                "access",
+                "closedir",
+                "fclose",
+                "ferror",
+                "fopen",
+                "fread",
+                "fwrite",
+                "mkdir",
+                "opendir",
+                "readdir",
+                "remove",
+                "rename",
+                "rmdir",
+                "unlink",
+            ],
             "the standard library",
         )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
@@ -2888,7 +2903,17 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    pub(in crate::codegen) fn emit_std_process_builtins(&mut self) -> Result<(), Diagnostic> {
+    pub(in crate::codegen) fn emit_std_process_builtins(
+        &mut self,
+        program: &Program,
+    ) -> Result<(), Diagnostic> {
+        // `vaca_std_env_var` and `vaca_std_current_dir` in the native runtime
+        // call these libc entry points.
+        self.reject_runtime_libc_collisions(
+            program,
+            &["getcwd", "getenv"],
+            "the standard library",
+        )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
@@ -3355,7 +3380,16 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    pub(in crate::codegen) fn emit_std_time_builtins(&mut self) -> Result<(), Diagnostic> {
+    pub(in crate::codegen) fn emit_std_time_builtins(
+        &mut self,
+        program: &Program,
+    ) -> Result<(), Diagnostic> {
+        // The native clock and sleep helpers call these libc functions.
+        self.reject_runtime_libc_collisions(
+            program,
+            &["clock_gettime", "nanosleep"],
+            "the standard library",
+        )?;
         let i64_type = self.i64_type();
         let monotonic = self.module.add_function(
             "vaca_std_monotonic_millis",
@@ -3380,7 +3414,16 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    pub(in crate::codegen) fn emit_std_random_builtins(&mut self) -> Result<(), Diagnostic> {
+    pub(in crate::codegen) fn emit_std_random_builtins(
+        &mut self,
+        program: &Program,
+    ) -> Result<(), Diagnostic> {
+        // Seeding the native generator calls these libc functions.
+        self.reject_runtime_libc_collisions(
+            program,
+            &["clock_gettime", "getpid"],
+            "the standard library",
+        )?;
         let i64_type = self.i64_type();
         let random =
             self.module
