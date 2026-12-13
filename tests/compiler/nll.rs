@@ -431,7 +431,7 @@ fn short_circuit_skip_path_keeps_left_operand_uses_live() {
             let value = 0;
             const reference: &mut i64 = &mut value;
             let flag = (if true { value = 2; true } else { true })
-                && loop { continue; break true; };
+                && loop { if false { continue; } break true; };
             *reference + if flag { 0 } else { 1 }
         }
         "#,
