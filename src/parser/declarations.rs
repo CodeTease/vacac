@@ -137,6 +137,12 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
+        if name == "Weak" {
+            return Err(Diagnostic::at(
+                Span::from(self.previous()).into(),
+                "`Weak` is reserved and cannot name a type",
+            ));
+        }
         let (generic_params, lifetime_params) = self.parse_generic_parameters_with_lifetimes()?;
         let previous_type_parameters = std::mem::replace(
             &mut self.type_parameters,
@@ -212,6 +218,12 @@ impl Parser {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
                 "`Self` is reserved and cannot name a type",
+            ));
+        }
+        if name == "Weak" {
+            return Err(Diagnostic::at(
+                Span::from(self.previous()).into(),
+                "`Weak` is reserved and cannot name a type",
             ));
         }
         let (generic_params, lifetime_params) = self.parse_generic_parameters_with_lifetimes()?;
@@ -402,6 +414,12 @@ impl Parser {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
                 "`Self` is reserved and cannot name a type",
+            ));
+        }
+        if name == "Weak" {
+            return Err(Diagnostic::at(
+                Span::from(self.previous()).into(),
+                "`Weak` is reserved and cannot name a type",
             ));
         }
         let generic_params = self.parse_generic_parameters()?;
@@ -696,6 +714,12 @@ impl Parser {
             if self.type_parameters.contains(&first) {
                 return Ok(Type::Parameter(first));
             }
+            if first == "Weak" {
+                self.consume(&TokenKind::Less, "`<` after `Weak`")?;
+                let inner = self.parse_type()?;
+                self.consume_type_greater()?;
+                return Ok(Type::Weak(Box::new(inner)));
+            }
             if first == "Vec" {
                 self.consume(&TokenKind::Less, "`<` after `Vec`")?;
                 let element = self.parse_type()?;
@@ -791,9 +815,10 @@ impl Parser {
                     }
                     Ok(())
                 }
-                Type::Array(element, _) | Type::Vector(element) | Type::RawPointer(element, _) => {
-                    visit(element, declared, span)
-                }
+                Type::Array(element, _)
+                | Type::Vector(element)
+                | Type::Weak(element)
+                | Type::RawPointer(element, _) => visit(element, declared, span),
                 Type::Tuple(elements) | Type::Applied(_, elements) => {
                     for element in elements {
                         visit(element, declared, span)?;
@@ -1049,6 +1074,7 @@ fn reclassify_parameter_names(ty: &mut Type, names: &HashSet<String>) {
         }
         Type::Array(element, _)
         | Type::Vector(element)
+        | Type::Weak(element)
         | Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::RawPointer(element, _) => reclassify_parameter_names(element, names),

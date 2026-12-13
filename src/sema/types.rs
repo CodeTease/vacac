@@ -391,6 +391,16 @@ impl Checker {
                 }
                 self.mutable_reference_type(element)
             }
+            Type::Weak(element) => {
+                let element = self.resolve_type(element, span)?;
+                if !matches!(element, ValueType::Vector(_) | ValueType::Str) {
+                    return Err(at(
+                        span,
+                        "`Weak<T>` currently supports only managed vectors and strings",
+                    ));
+                }
+                self.weak_type(element)
+            }
             Type::RawPointer(element, mutable) => {
                 let element = self.resolve_type(element, span)?;
                 if element == ValueType::Unit {
@@ -511,6 +521,9 @@ impl Checker {
                     self.type_name(self.mutable_reference_types[index])
                 )
             }
+            ValueType::Weak(index) => {
+                format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -581,6 +594,9 @@ impl Checker {
                     "&mut {}",
                     self.type_name(self.mutable_reference_types[index])
                 )
+            }
+            ArrayElementType::Weak(index) => {
+                format!("Weak<{}>", self.type_name(self.weak_types[index]))
             }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
@@ -692,6 +708,12 @@ impl Checker {
                     "mutable references cannot be stored in aggregates yet",
                 ));
             }
+            Type::Weak(_) => {
+                let ValueType::Weak(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                ArrayElementType::Weak(index)
+            }
             Type::RawPointer(element, mutable) => {
                 let ValueType::RawPointer(index) =
                     self.resolve_type(&Type::RawPointer(element.clone(), *mutable), span)?
@@ -792,6 +814,7 @@ impl Checker {
             | ValueType::Str
             | ValueType::Unit
             | ValueType::Function(_)
+            | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok((false, false)),
         }
     }
@@ -858,6 +881,7 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -927,6 +951,18 @@ impl Checker {
             index
         };
         ValueType::MutableReference(index)
+    }
+
+    pub(super) fn weak_type(&mut self, element: ValueType) -> ValueType {
+        let index = if let Some(index) = self.weak_type_ids.get(&element) {
+            *index
+        } else {
+            let index = self.weak_types.len();
+            self.weak_types.push(element);
+            self.weak_type_ids.insert(element, index);
+            index
+        };
+        ValueType::Weak(index)
     }
 
     pub(super) fn raw_pointer_type(&mut self, element: ValueType, mutable: bool) -> ValueType {
@@ -1392,7 +1428,8 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Reference(_)
-            | ValueType::MutableReference(_) => Ok(false),
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_) => Ok(false),
         }
     }
 
@@ -1422,6 +1459,9 @@ impl Checker {
                 Box::new(self.type_from_value(self.mutable_reference_types[index])),
                 None,
             ),
+            ValueType::Weak(index) => {
+                Type::Weak(Box::new(self.type_from_value(self.weak_types[index])))
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -1465,6 +1505,7 @@ impl Checker {
             ArrayElementType::MutableReference(index) => {
                 self.type_from_value(ValueType::MutableReference(index))
             }
+            ArrayElementType::Weak(index) => self.type_from_value(ValueType::Weak(index)),
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -1487,7 +1528,8 @@ impl Checker {
             ValueType::Unit
             | ValueType::Vector(_)
             | ValueType::Function(_)
-            | ValueType::MutableReference(_) => Ok(false),
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_) => Ok(false),
             ValueType::RawPointer(_) => Ok(false),
             ValueType::Array(index) => {
                 self.global_element_is_static(self.array_shapes[index].element, visited)
@@ -1601,6 +1643,7 @@ impl From<ArrayElementType> for ValueType {
             ArrayElementType::Function(index) => Self::Function(index),
             ArrayElementType::Reference(index) => Self::Reference(index),
             ArrayElementType::MutableReference(index) => Self::MutableReference(index),
+            ArrayElementType::Weak(index) => Self::Weak(index),
             ArrayElementType::RawPointer(index) => Self::RawPointer(index),
         }
     }

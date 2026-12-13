@@ -892,6 +892,7 @@ fn contains_unresolved_type(ty: &Type) -> bool {
         Type::Array(element, _) | Type::Vector(element) => contains_unresolved_type(element),
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
+        | Type::Weak(element)
         | Type::RawPointer(element, _) => contains_unresolved_type(element),
         Type::Tuple(elements) => elements.iter().any(contains_unresolved_type),
         Type::Function(params, result) => {

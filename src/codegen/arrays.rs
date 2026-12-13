@@ -264,6 +264,7 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::RawPointer(index) => ArrayElementType::RawPointer(index),
             ValueType::Reference(index) => ArrayElementType::Reference(index),
             ValueType::MutableReference(index) => ArrayElementType::MutableReference(index),
+            ValueType::Weak(index) => ArrayElementType::Weak(index),
             ValueType::Unit => return Err("array elements cannot have type `unit`".into()),
         };
         let array_type = self.array_type(element, elements.len() as u32);

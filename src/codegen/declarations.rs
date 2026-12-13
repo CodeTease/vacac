@@ -135,6 +135,8 @@ impl<'ctx> Codegen<'ctx> {
             reference_type_ids: HashMap::new(),
             mutable_reference_types: Vec::new(),
             mutable_reference_type_ids: HashMap::new(),
+            weak_types: Vec::new(),
+            weak_type_ids: HashMap::new(),
             raw_pointer_types: Vec::new(),
             raw_pointer_type_ids: HashMap::new(),
             scopes: Vec::new(),
@@ -303,7 +305,10 @@ impl<'ctx> Codegen<'ctx> {
                     )
                     .into(),
             ),
-            ValueType::Reference(_) | ValueType::MutableReference(_) | ValueType::RawPointer(_) => {
+            ValueType::Reference(_)
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
+            | ValueType::RawPointer(_) => {
                 Some(self.context.ptr_type(AddressSpace::default()).into())
             }
             ValueType::Array(index) => Some(self.llvm_array_type(index)?.into()),
@@ -410,6 +415,16 @@ impl<'ctx> Codegen<'ctx> {
                     ));
                 }
                 self.mutable_reference_type(element)
+            }
+            Type::Weak(element) => {
+                let element = self.resolve_type(element, span)?;
+                if !matches!(element, ValueType::Vector(_) | ValueType::Str) {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        "`Weak<T>` currently supports only managed vectors and strings".to_string(),
+                    ));
+                }
+                self.weak_type(element)
             }
             Type::RawPointer(element, mutable) => {
                 let element = self.resolve_type(element, span)?;
@@ -558,6 +573,18 @@ impl<'ctx> Codegen<'ctx> {
         ValueType::MutableReference(index)
     }
 
+    pub(super) fn weak_type(&mut self, element: ValueType) -> ValueType {
+        let index = if let Some(index) = self.weak_type_ids.get(&element) {
+            *index
+        } else {
+            let index = self.weak_types.len();
+            self.weak_types.push(element);
+            self.weak_type_ids.insert(element, index);
+            index
+        };
+        ValueType::Weak(index)
+    }
+
     pub(super) fn raw_pointer_type(&mut self, element: ValueType, mutable: bool) -> ValueType {
         let key = (element, mutable);
         let index = if let Some(index) = self.raw_pointer_type_ids.get(&key) {
@@ -621,6 +648,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Function(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -916,6 +944,7 @@ impl<'ctx> Codegen<'ctx> {
                     | Type::Vector(_)
                     | Type::Reference(_, _)
                     | Type::MutableReference(_, _)
+                    | Type::Weak(_)
                     | Type::RawPointer(_, _) => {}
                     Type::Tuple(_) => {}
                     Type::F32 | Type::F64 => {}

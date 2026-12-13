@@ -70,6 +70,7 @@ impl Checker {
                     ValueType::RawPointer(index) => ArrayElementType::RawPointer(index),
                     ValueType::Reference(index) => ArrayElementType::Reference(index),
                     ValueType::MutableReference(index) => ArrayElementType::MutableReference(index),
+                    ValueType::Weak(index) => ArrayElementType::Weak(index),
                     ValueType::Unit => {
                         return Err(at(*span, "array elements cannot have type `unit`"));
                     }
@@ -704,6 +705,66 @@ impl Checker {
                         self.record_vector_push_origin(&args[0], origin, *span)?;
                     }
                     return Ok(ValueType::Unit);
+                }
+                if !local_callee && name == "weak_new" {
+                    if args.len() != 1 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `weak_new` expects 1 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let value_type = self.check_expr(&args[0], false)?;
+                    if !matches!(value_type, ValueType::Vector(_) | ValueType::Str) {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "`weak_new` requires a managed vector or string value",
+                        ));
+                    }
+                    return Ok(self.weak_type(value_type));
+                }
+                if !local_callee && name == "weak_is_alive" {
+                    if args.len() != 1 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `weak_is_alive` expects 1 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let weak_type = self.check_expr(&args[0], false)?;
+                    if !matches!(weak_type, ValueType::Weak(_)) {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "`weak_is_alive` requires a `Weak<T>` value",
+                        ));
+                    }
+                    return Ok(ValueType::Bool);
+                }
+                if !local_callee && name == "weak_get" {
+                    if args.len() != 2 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `weak_get` expects 2 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let weak_type = self.check_expr(&args[0], false)?;
+                    let ValueType::Weak(index) = weak_type else {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "`weak_get` requires a `Weak<T>` value",
+                        ));
+                    };
+                    let target = self.weak_types[index];
+                    let fallback = self.check_expr_expected(&args[1], target)?;
+                    self.expect_type(fallback, target, span_of_expr(&args[1]), "weak fallback")?;
+                    return Ok(target);
                 }
                 if !local_callee && name == "__std_vec_truncate" {
                     if args.len() != 2 {

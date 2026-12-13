@@ -37,6 +37,7 @@ enum ValueType {
     Function(usize),
     Reference(usize),
     MutableReference(usize),
+    Weak(usize),
     RawPointer(usize),
 }
 
@@ -181,6 +182,8 @@ struct Codegen<'ctx> {
     reference_type_ids: HashMap<ValueType, usize>,
     mutable_reference_types: Vec<ValueType>,
     mutable_reference_type_ids: HashMap<ValueType, usize>,
+    weak_types: Vec<ValueType>,
+    weak_type_ids: HashMap<ValueType, usize>,
     raw_pointer_types: Vec<(ValueType, bool)>,
     raw_pointer_type_ids: HashMap<(ValueType, bool), usize>,
     scopes: Vec<HashMap<String, Local<'ctx>>>,
@@ -338,6 +341,9 @@ impl<'ctx> Codegen<'ctx> {
                     self.type_name(self.mutable_reference_types[index])
                 )
             }
+            ValueType::Weak(index) => {
+                format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -392,6 +398,9 @@ impl<'ctx> Codegen<'ctx> {
                     "&mut {}",
                     self.type_name(self.mutable_reference_types[index])
                 )
+            }
+            ArrayElementType::Weak(index) => {
+                format!("Weak<{}>", self.type_name(self.weak_types[index]))
             }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];

@@ -110,7 +110,9 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 known_types,
                 span,
             ),
-            Type::MutableReference(element, _) | Type::RawPointer(element, _) => check_type(
+            Type::MutableReference(element, _)
+            | Type::Weak(element)
+            | Type::RawPointer(element, _) => check_type(
                 element,
                 parameters,
                 generic_structs,

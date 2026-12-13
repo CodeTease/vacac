@@ -103,6 +103,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Unit
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
     }
@@ -167,6 +168,7 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Function(index) => Some(ArrayElementType::Function(index)),
             ValueType::Reference(index) => Some(ArrayElementType::Reference(index)),
             ValueType::MutableReference(index) => Some(ArrayElementType::MutableReference(index)),
+            ValueType::Weak(index) => Some(ArrayElementType::Weak(index)),
             ValueType::Unit => None,
             ValueType::RawPointer(index) => Some(ArrayElementType::RawPointer(index)),
         }

@@ -362,6 +362,11 @@ impl Specializer {
                 substitutions,
                 span,
             )?)),
+            Type::Weak(element) => Type::Weak(Box::new(self.normalize_type(
+                *element,
+                substitutions,
+                span,
+            )?)),
             Type::Reference(element, lifetime) => Type::Reference(
                 Box::new(self.normalize_type(*element, substitutions, span)?),
                 lifetime,
@@ -414,6 +419,9 @@ impl Specializer {
                 Box::new(self.substitute_known_type(result, substitutions)?),
             ),
             Type::Vector(element) => Type::Vector(Box::new(
+                self.substitute_known_type(element, substitutions)?,
+            )),
+            Type::Weak(element) => Type::Weak(Box::new(
                 self.substitute_known_type(element, substitutions)?,
             )),
             Type::Reference(element, lifetime) => Type::Reference(

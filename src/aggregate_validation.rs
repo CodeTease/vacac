@@ -42,6 +42,7 @@ pub(crate) fn validate_aggregate_cycles(
             Type::Vector(_)
             | Type::Reference(_, _)
             | Type::MutableReference(_, _)
+            | Type::Weak(_)
             | Type::RawPointer(_, _)
             | Type::Function(_, _)
             | Type::I64

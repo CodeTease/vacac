@@ -22,6 +22,7 @@ enum ValueType {
     Function(usize),
     Reference(usize),
     MutableReference(usize),
+    Weak(usize),
     RawPointer(usize),
 }
 
@@ -324,6 +325,8 @@ struct Checker {
     reference_type_ids: HashMap<ValueType, usize>,
     mutable_reference_types: Vec<ValueType>,
     mutable_reference_type_ids: HashMap<ValueType, usize>,
+    weak_types: Vec<ValueType>,
+    weak_type_ids: HashMap<ValueType, usize>,
     raw_pointer_types: Vec<(ValueType, bool)>,
     raw_pointer_type_ids: HashMap<(ValueType, bool), usize>,
     allow_shared_borrow: bool,
@@ -378,6 +381,8 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         reference_type_ids: HashMap::new(),
         mutable_reference_types: Vec::new(),
         mutable_reference_type_ids: HashMap::new(),
+        weak_types: Vec::new(),
+        weak_type_ids: HashMap::new(),
         raw_pointer_types: Vec::new(),
         raw_pointer_type_ids: HashMap::new(),
         allow_shared_borrow: false,

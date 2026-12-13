@@ -121,6 +121,7 @@ impl From<ArrayElementType> for ValueType {
             ArrayElementType::Function(index) => Self::Function(index),
             ArrayElementType::Reference(index) => Self::Reference(index),
             ArrayElementType::MutableReference(index) => Self::MutableReference(index),
+            ArrayElementType::Weak(index) => Self::Weak(index),
             ArrayElementType::RawPointer(index) => Self::RawPointer(index),
         }
     }

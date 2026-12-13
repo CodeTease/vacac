@@ -485,6 +485,12 @@ impl<'ctx> Codegen<'ctx> {
                 };
                 Ok(ArrayElementType::MutableReference(index))
             }
+            Type::Weak(_) => {
+                let ValueType::Weak(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                Ok(ArrayElementType::Weak(index))
+            }
             Type::RawPointer(_, _) => {
                 let ValueType::RawPointer(index) = self.resolve_type(element, span)? else {
                     unreachable!()

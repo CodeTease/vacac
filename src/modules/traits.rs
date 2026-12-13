@@ -315,6 +315,7 @@ fn validate_type_shape(
         }
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
+        | Type::Weak(element)
         | Type::RawPointer(element, _) => {
             validate_type_shape(element, parameters, self_allowed, shapes, span)
         }
@@ -376,7 +377,7 @@ fn validate_signature_type(
             }
             validate_signature_type(element, false, false, span)
         }
-        Type::Array(element, _) | Type::Vector(element) => {
+        Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
             validate_signature_type(element, false, false, span)
         }
         Type::Tuple(elements) => {
@@ -626,6 +627,7 @@ fn collect_target_parameters(
         }
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
+        | Type::Weak(element)
         | Type::RawPointer(element, _) => {
             collect_target_parameters(element, allowed, used)?;
         }
@@ -1263,6 +1265,7 @@ pub(crate) fn type_name(ty: &Type) -> String {
             params.iter().map(type_name).collect::<Vec<_>>().join(","),
             type_name(result)
         ),
+        Type::Weak(element) => format!("Weak<{}>", type_name(element)),
         Type::Reference(element, _) => format!("&{}", type_name(element)),
         Type::MutableReference(element, _) => format!("&mut {}", type_name(element)),
         Type::RawPointer(element, mutable) => format!(
@@ -1473,6 +1476,7 @@ fn occurs_overlap(variable: &str, ty: &Type, bindings: &HashMap<String, Type>) -
         }
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
+        | Type::Weak(element)
         | Type::RawPointer(element, _) => occurs_overlap(variable, element, bindings),
         Type::Tuple(elements) => elements
             .iter()
