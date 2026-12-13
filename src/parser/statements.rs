@@ -2,6 +2,13 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_block(&mut self) -> Result<Block, Diagnostic> {
+        self.enter_nesting()?;
+        let parsed = self.parse_block_inner();
+        self.leave_nesting();
+        parsed
+    }
+
+    fn parse_block_inner(&mut self) -> Result<Block, Diagnostic> {
         self.consume(&TokenKind::LBrace, "`{")?;
         // A committed block is a fresh context: header struct-literal
         // suppression from an enclosing `if`/`match` does not apply inside it.

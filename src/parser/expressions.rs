@@ -2,6 +2,13 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_expression(&mut self, min_precedence: u8) -> Result<Expr, Diagnostic> {
+        self.enter_nesting()?;
+        let result = self.parse_expression_inner(min_precedence);
+        self.leave_nesting();
+        result
+    }
+
+    fn parse_expression_inner(&mut self, min_precedence: u8) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_prefix()?;
         loop {
             if self.at(&TokenKind::LBracket) {

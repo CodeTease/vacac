@@ -555,6 +555,13 @@ impl Parser {
     }
 
     pub(super) fn parse_type(&mut self) -> Result<Type, Diagnostic> {
+        self.enter_nesting()?;
+        let parsed = self.parse_type_inner();
+        self.leave_nesting();
+        parsed
+    }
+
+    fn parse_type_inner(&mut self) -> Result<Type, Diagnostic> {
         if self.take(&TokenKind::Amp) {
             let lifetime = if let TokenKind::Lifetime(name) = &self.peek().kind {
                 if !self.lifetime_parameters.contains(name) {

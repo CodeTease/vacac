@@ -34,6 +34,7 @@ pub struct Parser {
     lifetime_parameters: HashSet<String>,
     self_type_allowed: bool,
     diagnostics: Vec<Diagnostic>,
+    nesting_depth: usize,
 }
 
 impl Parser {
@@ -75,6 +76,7 @@ impl Parser {
             lifetime_parameters: HashSet::new(),
             self_type_allowed: false,
             diagnostics: Vec::new(),
+            nesting_depth: 0,
         }
     }
 
@@ -375,9 +377,13 @@ impl Parser {
         }
     }
     fn advance(&mut self) -> &Token {
-        if !self.at(&TokenKind::Eof) {
-            self.current += 1;
+        if self.at(&TokenKind::Eof) {
+            // Stay at EOF and return the EOF token itself. Returning the
+            // previous token here made prefixes such as `(` or `if` restart
+            // their recursive parse without consuming anything.
+            return &self.tokens[self.current];
         }
+        self.current += 1;
         self.previous()
     }
     fn peek(&self) -> &Token {
@@ -406,7 +412,28 @@ impl Parser {
         }
         Err(unexpected(self.peek(), "`>` after generic type argument"))
     }
+
+    /// Bound recursive syntax so untrusted input cannot exhaust the compiler's
+    /// native stack.
+    pub(super) fn enter_nesting(&mut self) -> Result<(), Diagnostic> {
+        if self.nesting_depth >= MAX_NESTING_DEPTH {
+            return Err(Diagnostic::at(
+                Span::from(self.peek()).into(),
+                "syntax is nested too deeply",
+            ));
+        }
+        self.nesting_depth += 1;
+        Ok(())
+    }
+
+    pub(super) fn leave_nesting(&mut self) {
+        self.nesting_depth = self.nesting_depth.saturating_sub(1);
+    }
 }
+
+/// Maximum recursive expression, block, type, or pattern depth. Chosen well
+/// below the native stack limit for every compiler build configuration.
+const MAX_NESTING_DEPTH: usize = 256;
 
 /// Names introduced by top-level `use` declarations, scanned like `struct_names`
 /// so an imported struct can be recognized as a struct literal.

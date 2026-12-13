@@ -2,6 +2,13 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_pattern(&mut self) -> Result<MatchPattern, Diagnostic> {
+        self.enter_nesting()?;
+        let parsed = self.parse_pattern_inner();
+        self.leave_nesting();
+        parsed
+    }
+
+    fn parse_pattern_inner(&mut self) -> Result<MatchPattern, Diagnostic> {
         if matches!(&self.peek().kind, TokenKind::Ident(name) if name == "_") {
             self.advance();
             return Ok(MatchPattern::Wildcard);
