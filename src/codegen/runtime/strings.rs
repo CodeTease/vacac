@@ -172,82 +172,88 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    /// Wrap extern functions that return `str` so a `NULL` C string cannot
-    /// enter Vaca as a non-null `str`. Raw-pointer returns stay nullable.
-    pub(in crate::codegen) fn emit_c_string_result_wrappers(
+    /// Wrap an extern function that returns `str` so a `NULL` C string cannot
+    /// enter Vaca as a non-null `str`. The wrapper is created only when the
+    /// declaration is actually called or used as a value, so an unused extern
+    /// does not reference the C symbol.
+    pub(in crate::codegen) fn emit_c_string_wrapper(
         &mut self,
-        program: &Program,
+        name: &str,
     ) -> Result<(), Diagnostic> {
-        for (index, function) in program.extern_functions.iter().enumerate() {
-            if function.return_type != Type::Str {
-                continue;
-            }
-            let link = self
-                .module
-                .get_function(&function.link_name)
-                .ok_or_else(|| {
-                    Diagnostic::at(
-                        function.span.into(),
-                        format!("missing C symbol `{}`", function.link_name),
-                    )
-                })?;
-            let wrapper = self.module.add_function(
-                &format!("vaca.extern.str.{index}"),
-                link.get_type(),
-                Some(Linkage::Internal),
-            );
-            let entry = self.context.append_basic_block(wrapper, "entry");
-            let failure = self.context.append_basic_block(wrapper, "string.null");
-            let success = self.context.append_basic_block(wrapper, "string.valid");
-
-            self.builder.position_at_end(entry);
-            let mut arguments = Vec::with_capacity(function.params.len());
-            for parameter in 0..function.params.len() {
-                arguments.push(
-                    wrapper
-                        .get_nth_param(parameter as u32)
-                        .ok_or("extern string wrapper parameter missing")?
-                        .into(),
-                );
-            }
-            let result = self
-                .builder
-                .build_call(link, &arguments, "extern.string")
-                .map_err(|error| error.to_string())?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("extern string call returned void")?
-                .into_pointer_value();
-            let is_null = self
-                .builder
-                .build_is_null(result, "extern.string.null")
-                .map_err(|error| error.to_string())?;
-            self.builder
-                .build_conditional_branch(is_null, failure, success)
-                .map_err(|error| error.to_string())?;
-
-            self.builder.position_at_end(failure);
-            let exit = self
-                .module
-                .get_function(self.runtime_exit_name())
-                .ok_or("missing runtime exit declaration")?;
-            self.builder
-                .build_call(
-                    exit,
-                    &[self.context.i32_type().const_int(1, false).into()],
-                    "extern.string.exit",
+        let function = self.extern_string_functions.get(name).cloned().ok_or_else(|| {
+            Diagnostic::new(format!("missing extern string declaration `{name}`"))
+        })?;
+        let link = self
+            .module
+            .get_function(&function.link_name)
+            .ok_or_else(|| {
+                Diagnostic::at(
+                    function.span.into(),
+                    format!("missing C symbol `{}`", function.link_name),
                 )
-                .map_err(|error| error.to_string())?;
-            self.builder
-                .build_unreachable()
-                .map_err(|error| error.to_string())?;
+            })?;
+        let wrapper_name = format!("vaca.extern.str.{}", self.c_string_wrappers.len());
+        let wrapper = self.module.add_function(
+            &wrapper_name,
+            link.get_type(),
+            Some(Linkage::Internal),
+        );
+        let saved = self.builder.get_insert_block();
+        let entry = self.context.append_basic_block(wrapper, "entry");
+        let failure = self.context.append_basic_block(wrapper, "string.null");
+        let success = self.context.append_basic_block(wrapper, "string.valid");
 
-            self.builder.position_at_end(success);
-            self.builder
-                .build_return(Some(&result))
-                .map_err(|error| error.to_string())?;
-            self.functions.insert(function.name.clone(), wrapper);
+        self.builder.position_at_end(entry);
+        let mut arguments = Vec::with_capacity(function.params.len());
+        for parameter in 0..function.params.len() {
+            arguments.push(
+                wrapper
+                    .get_nth_param(parameter as u32)
+                    .ok_or("extern string wrapper parameter missing")?
+                    .into(),
+            );
         }
+        let result = self
+            .builder
+            .build_call(link, &arguments, "extern.string")
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("extern string call returned void")?
+            .into_pointer_value();
+        let is_null = self
+            .builder
+            .build_is_null(result, "extern.string.null")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(is_null, failure, success)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(failure);
+        let exit = self
+            .module
+            .get_function(self.runtime_exit_name())
+            .ok_or("missing runtime exit declaration")?;
+        self.builder
+            .build_call(
+                exit,
+                &[self.context.i32_type().const_int(1, false).into()],
+                "extern.string.exit",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(success);
+        self.builder
+            .build_return(Some(&result))
+            .map_err(|error| error.to_string())?;
+        if let Some(saved) = saved {
+            self.builder.position_at_end(saved);
+        }
+        self.functions.insert(function.name.clone(), wrapper);
+        self.c_string_wrappers.insert(function.name.clone(), wrapper);
         Ok(())
     }
 

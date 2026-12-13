@@ -221,9 +221,7 @@ impl<'ctx> Codegen<'ctx> {
                         ty,
                     });
                 }
-                if let Some(function_name) = self.resolve_function_name(name)
-                    && let Some(function) = self.functions.get(&function_name).copied()
-                {
+                if let Some(function_name) = self.resolve_function_name(name) {
                     if self
                         .function_visibility
                         .get(&function_name)
@@ -245,11 +243,7 @@ impl<'ctx> Codegen<'ctx> {
                         ));
                     }
                     let ty = self.function_type(params, result);
-                    let adapter = self
-                        .function_adapters
-                        .get(&function_name)
-                        .copied()
-                        .unwrap_or(function);
+                    let adapter = self.function_adapter(&function_name)?;
                     return self.make_closure(
                         adapter.as_global_value().as_pointer_value(),
                         self.context.ptr_type(AddressSpace::default()).const_null(),

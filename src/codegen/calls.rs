@@ -294,10 +294,7 @@ impl<'ctx> Codegen<'ctx> {
             }
             values.push(value.value.ok_or("call argument has no value")?.into());
         }
-        let function = *self
-            .functions
-            .get(&function_name)
-            .ok_or_else(|| Diagnostic::at(span.into(), format!("missing function `{name}`")))?;
+        let function = self.call_target(&function_name)?;
         let call = self
             .builder
             .build_call(function, &values, "call")

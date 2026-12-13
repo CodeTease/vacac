@@ -79,8 +79,6 @@ impl<'ctx> Codegen<'ctx> {
         if !precise_gc {
             codegen.emit_vector_runtime()?;
         }
-        codegen.emit_c_string_result_wrappers(program)?;
-        codegen.emit_function_adapters()?;
         codegen.define_globals(program)?;
         for function in &program.functions {
             codegen.module_context = function.module.clone();
@@ -159,6 +157,9 @@ impl<'ctx> Codegen<'ctx> {
             lambda_capture_types: HashMap::new(),
             lambda_owner: String::new(),
             function_adapters: HashMap::new(),
+            next_adapter_id: 0,
+            c_string_wrappers: HashMap::new(),
+            extern_string_functions: HashMap::new(),
             precise_gc: false,
             gc_frame: gc::GcFrame::default(),
             gc_scanners: HashMap::new(),
@@ -679,54 +680,76 @@ impl<'ctx> Codegen<'ctx> {
         }
     }
 
-    fn emit_function_adapters(&mut self) -> Result<(), Diagnostic> {
-        let functions = self
-            .functions
-            .iter()
-            .filter(|(name, _)| {
-                !name.starts_with("vaca.lambda.") && !name.starts_with("vaca.adapter.")
-            })
-            .map(|(name, function)| (name.clone(), *function, self.signatures[name].clone()))
-            .collect::<Vec<_>>();
-        for (index, (name, target, (params, ret))) in functions.into_iter().enumerate() {
-            let adapter_name = format!("vaca.adapter.{index}");
-            let adapter = self.module.add_function(
-                &adapter_name,
-                self.closure_function_type(&params, ret)?,
-                Some(Linkage::Internal),
-            );
-            let entry = self.context.append_basic_block(adapter, "entry");
-            let builder = &self.builder;
-            builder.position_at_end(entry);
-            let mut arguments = Vec::with_capacity(params.len());
-            for (param_index, _) in params.iter().enumerate() {
-                arguments.push(
-                    adapter
-                        .get_nth_param(param_index as u32 + 1)
-                        .ok_or("adapter parameter missing")?
-                        .into(),
-                );
-            }
-            let _environment = adapter
-                .get_nth_param(0)
-                .ok_or("adapter environment parameter missing")?
-                .into_pointer_value();
-            let call = builder
-                .build_call(target, &arguments, "adapter.call")
-                .map_err(|error| error.to_string())?;
-            let value = call.try_as_basic_value().basic();
-            if ret == ValueType::Unit {
-                builder
-                    .build_return(None)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                builder
-                    .build_return(Some(&value.ok_or("adapter call returned void")?))
-                    .map_err(|error| error.to_string())?;
-            }
-            self.function_adapters.insert(name, adapter);
+    /// Resolve the emitted function used by a call or a function value. Extern
+    /// string results get their NULL-checking wrapper only when referenced, so
+    /// an unused declaration does not create a link dependency.
+    pub(super) fn call_target(&mut self, name: &str) -> Result<FunctionValue<'ctx>, Diagnostic> {
+        if self.extern_string_functions.contains_key(name)
+            && !self.c_string_wrappers.contains_key(name)
+        {
+            self.emit_c_string_wrapper(name)?;
         }
-        Ok(())
+        self.functions.get(name).copied().ok_or_else(|| {
+            Diagnostic::new(format!("missing function `{name}` in code generation"))
+        })
+    }
+
+    /// Return the closure-ABI adapter for `name`, creating it on first use.
+    /// Eager adapters for extern declarations would reference the C symbol even
+    /// when the Vaca program never mentions the declaration.
+    pub(super) fn function_adapter(
+        &mut self,
+        name: &str,
+    ) -> Result<FunctionValue<'ctx>, Diagnostic> {
+        if let Some(adapter) = self.function_adapters.get(name) {
+            return Ok(*adapter);
+        }
+        let target = self.call_target(name)?;
+        let (params, ret) = self.signatures.get(name).cloned().ok_or_else(|| {
+            Diagnostic::new(format!("missing signature for `{name}` in code generation"))
+        })?;
+        let adapter_name = format!("vaca.adapter.{}", self.next_adapter_id);
+        self.next_adapter_id += 1;
+        let adapter = self.module.add_function(
+            &adapter_name,
+            self.closure_function_type(&params, ret)?,
+            Some(Linkage::Internal),
+        );
+        let saved = self.builder.get_insert_block();
+        let entry = self.context.append_basic_block(adapter, "entry");
+        self.builder.position_at_end(entry);
+        let mut arguments = Vec::with_capacity(params.len());
+        for (param_index, _) in params.iter().enumerate() {
+            arguments.push(
+                adapter
+                    .get_nth_param(param_index as u32 + 1)
+                    .ok_or("adapter parameter missing")?
+                    .into(),
+            );
+        }
+        let _environment = adapter
+            .get_nth_param(0)
+            .ok_or("adapter environment parameter missing")?
+            .into_pointer_value();
+        let call = self
+            .builder
+            .build_call(target, &arguments, "adapter.call")
+            .map_err(|error| error.to_string())?;
+        let value = call.try_as_basic_value().basic();
+        if ret == ValueType::Unit {
+            self.builder
+                .build_return(None)
+                .map_err(|error| error.to_string())?;
+        } else {
+            self.builder
+                .build_return(Some(&value.ok_or("adapter call returned void")?))
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(saved) = saved {
+            self.builder.position_at_end(saved);
+        }
+        self.function_adapters.insert(name.to_owned(), adapter);
+        Ok(adapter)
     }
 
     pub(super) fn closure_environment_type(
@@ -1163,6 +1186,10 @@ impl<'ctx> Codegen<'ctx> {
                 None,
             );
             self.mark_not_builtin(external)?;
+            if ret == ValueType::Str {
+                self.extern_string_functions
+                    .insert(function.name.clone(), function.clone());
+            }
             c_symbols.insert(function.link_name.clone(), function.span);
             self.functions.insert(function.name.clone(), external);
             self.signatures.insert(function.name.clone(), (params, ret));

@@ -1,8 +1,8 @@
 use crate::diagnostic::Diagnostic;
 use crate::parser::{
-    ArrayElementType, BinaryOp, Block, EnumDecl, Expr, Function, GlobalDecl, LambdaCapture,
-    LambdaKey, MatchPattern, Program, Span, Stmt, StructDecl, Type, UnaryOp, is_prelude_enum,
-    is_std_intrinsic, is_std_opaque_struct,
+    ArrayElementType, BinaryOp, Block, EnumDecl, Expr, ExternFunction, Function, GlobalDecl,
+    LambdaCapture, LambdaKey, MatchPattern, Program, Span, Stmt, StructDecl, Type, UnaryOp,
+    is_prelude_enum, is_std_intrinsic, is_std_opaque_struct,
 };
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::basic_block::BasicBlock;
@@ -203,6 +203,9 @@ struct Codegen<'ctx> {
     lambda_capture_types: HashMap<String, Vec<CaptureLayout>>,
     lambda_owner: String,
     function_adapters: HashMap<String, FunctionValue<'ctx>>,
+    next_adapter_id: usize,
+    c_string_wrappers: HashMap<String, FunctionValue<'ctx>>,
+    extern_string_functions: HashMap<String, ExternFunction>,
     precise_gc: bool,
     gc_frame: gc::GcFrame<'ctx>,
     gc_scanners: HashMap<ValueType, Option<FunctionValue<'ctx>>>,
