@@ -72,6 +72,16 @@ typedef struct {
     Scanner scan_element;
 } Vector;
 
+/* A weak handle points at a managed WeakSlot. The slot is traced strongly by
+ * the Weak<T> scanner, but its target pointer is never marked. When a target is
+ * reclaimed, every slot that referred to it is cleared. */
+typedef struct WeakSlot {
+    Object *target;
+    struct WeakSlot *next;
+} WeakSlot;
+
+static WeakSlot *weak_slots;
+
 /* Small managed objects are rounded up to a size class, carved from aligned
  * slabs, and recycled through per-class free lists. Larger objects continue to
  * use malloc/free directly. Class sizes are multiples of the maximum object
@@ -678,7 +688,23 @@ void vaca_gc_pop_root(void) {
     free(scope);
 }
 
+static void weak_forget_target(Object *object) {
+    for (WeakSlot **link = &weak_slots; *link;) {
+        WeakSlot *slot = *link;
+        if ((void *)slot == object->data) {
+            /* The slot itself is unreachable. */
+            *link = slot->next;
+            continue;
+        }
+        if (slot->target == object) {
+            slot->target = NULL;
+        }
+        link = &slot->next;
+    }
+}
+
 static void destroy(Object *object) {
+    weak_forget_target(object);
     size_t footprint = object_footprint(object);
     live_bytes -= footprint;
     --object_count;
@@ -2026,6 +2052,36 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
 
 void *vaca_gc_alloc(uint64_t size, Scanner scan) {
     return allocate(size, scan, NULL, NULL, 0)->data;
+}
+
+/* Create a non-owning weak handle for the managed allocation containing
+ * `pointer`. Stack, literal, and native addresses have no weak referent. */
+void *vaca_gc_weak_new(const void *pointer) {
+    if (finished || collecting) {
+        return NULL;
+    }
+    Object *target = find_indexed(pointer);
+    if (!target) {
+        return NULL;
+    }
+    WeakSlot *slot = (WeakSlot *)allocate(sizeof(*slot), NULL, NULL, NULL, 0)->data;
+    slot->target = target;
+    slot->next = weak_slots;
+    weak_slots = slot;
+    return slot;
+}
+
+void *vaca_gc_weak_get(void *slot_address, void *fallback) {
+    WeakSlot *slot = slot_address;
+    if (slot && slot->target) {
+        return slot->target->data;
+    }
+    return fallback;
+}
+
+int64_t vaca_gc_weak_is_alive(void *slot_address) {
+    WeakSlot *slot = slot_address;
+    return slot && slot->target ? 1 : 0;
 }
 
 /* Grow a byte buffer. `previous` is the managed allocation being replaced; the
