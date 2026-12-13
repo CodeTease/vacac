@@ -1241,6 +1241,59 @@ fn shared_references_can_be_stored_in_aggregates_and_vectors() {
 }
 
 #[test]
+fn vector_push_origins_cover_aggregate_and_outer_aliases() {
+    let result = compile_and_run(
+        r#"
+        struct Holder { refs: Vec<&i64> }
+
+        fn main() -> i64 {
+            let value = 1;
+            let vector: Vec<&i64> = vec_new();
+            let holder = Holder { refs: vector };
+            vec_push(vector, &value);
+            if *holder.refs[0] != 1 { return 1; }
+            0
+        }
+        "#,
+        "references-vector-push-aggregate-alias",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        struct Holder { refs: Vec<&i64> }
+
+        fn main() -> i64 {
+            let value = 1;
+            let vector: Vec<&i64> = vec_new();
+            let holder = Holder { refs: vector };
+            vec_push(vector, &value);
+            value = 2;
+            *holder.refs[0]
+        }
+        "#,
+        "references-vector-push-aggregate-loan",
+        "cannot modify `value` while it is borrowed",
+    );
+
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let vector: Vec<&i64> = vec_new();
+            if true {
+                let local = 1;
+                let alias = vector;
+                vec_push(alias, &local);
+            }
+            0
+        }
+        "#,
+        "references-vector-push-outer-alias",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
 fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
     assert_compile_error(
         "struct Holder { reference: &i64 } fn main() -> i64 { let value = 1; let holder = Holder { reference: &value }; value = 2; *holder.reference }",

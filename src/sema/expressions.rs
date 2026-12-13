@@ -1352,29 +1352,61 @@ impl Checker {
                 "cannot establish the origin of this vector element",
             ));
         }
+        let destinations = self.vector_alias_destinations(ty)?;
+        let mut checked_scopes = std::collections::HashSet::new();
+        for (scope, _) in &destinations {
+            if checked_scopes.insert(*scope) {
+                self.validate_assignment_origin(&pushed, *scope, span)?;
+            }
+        }
         let bound = self.bind_assignment_reference(pushed, span)?;
-        self.record_vector_origin_aliases(ty, &bound);
+        self.record_vector_origins(&destinations, &bound);
         Ok(())
     }
 
     /// Vector handles are copied by value, so every alias of a vector type must
-    /// see a pushed element's reference origins. This is conservative across
-    /// distinct vectors of the same type, which can only add false conflicts.
+    /// see a pushed element's reference origins. This includes aggregates that
+    /// can retain the handle in a field, element, or payload.
     pub(super) fn record_vector_origin_aliases(
         &mut self,
         ty: ValueType,
         origin: &ReferenceProvenance,
-    ) {
-        let mut aliases = Vec::new();
-        for (scope, bindings) in self.scopes.iter().enumerate() {
-            for (name, binding_type) in bindings {
-                if *binding_type == ty {
-                    aliases.push((scope, name.clone()));
-                }
+    ) -> Result<(), Diagnostic> {
+        let destinations = self.vector_alias_destinations(ty)?;
+        self.record_vector_origins(&destinations, origin);
+        Ok(())
+    }
+
+    fn vector_alias_destinations(
+        &mut self,
+        ty: ValueType,
+    ) -> Result<Vec<(usize, String)>, Diagnostic> {
+        let mut bindings = Vec::new();
+        for (scope, names) in self.scopes.iter().enumerate() {
+            for (name, binding_type) in names {
+                bindings.push((scope, name.clone(), *binding_type));
             }
         }
-        for (scope, name) in aliases {
-            let key = (scope, name.clone());
+        let mut aliases = Vec::new();
+        for (scope, name, binding_type) in bindings {
+            if self.type_contains_vector_type(
+                binding_type,
+                ty,
+                &mut std::collections::HashSet::new(),
+            )? {
+                aliases.push((scope, name));
+            }
+        }
+        Ok(aliases)
+    }
+
+    fn record_vector_origins(
+        &mut self,
+        destinations: &[(usize, String)],
+        origin: &ReferenceProvenance,
+    ) {
+        for (scope, name) in destinations {
+            let key = (*scope, name.clone());
             let mut combined = self
                 .reference_origins
                 .get(&key)
@@ -1384,7 +1416,7 @@ impl Checker {
                 });
             combined.extend(origin.clone());
             self.reference_origins.insert(key, combined.clone());
-            self.nll_record_reference_binding(scope, &name, &combined);
+            self.nll_record_reference_binding(*scope, name, &combined);
         }
     }
 

@@ -753,7 +753,7 @@ impl Checker {
         self.validate_assignment_origin(&provenance, scope, span)?;
         let bound = self.bind_assignment_reference(provenance, span)?;
         if matches!(root_type, ValueType::Vector(_)) {
-            self.record_vector_origin_aliases(root_type, &bound);
+            self.record_vector_origin_aliases(root_type, &bound)?;
         } else {
             let key = (scope, root.to_owned());
             let mut origin = self

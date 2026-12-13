@@ -128,7 +128,15 @@ impl Checker {
                 }
                 Ok(origin)
             }
-            Expr::Index { array, .. } => self.reference_origin(array),
+            Expr::Index { array, span, .. } => {
+                if let Some(origin) =
+                    self.expression_reference_origins
+                        .get(&(span.file, span.line, span.column))
+                {
+                    return Ok(Some(origin.clone()));
+                }
+                self.reference_origin(array)
+            }
             Expr::Call { name, args, .. } => {
                 let Some(name) = self.find_function_name(name) else {
                     return Ok(None);
@@ -778,6 +786,78 @@ impl Checker {
 
     pub(super) fn type_contains_function(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
         self.type_function_flags(ty, &mut std::collections::HashSet::new())
+    }
+
+    pub(super) fn type_contains_vector_type(
+        &mut self,
+        ty: ValueType,
+        vector: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        if ty == vector {
+            return Ok(true);
+        }
+        if !visited.insert(ty) {
+            return Ok(false);
+        }
+        match ty {
+            ValueType::Array(index) => {
+                self.element_contains_vector_type(self.array_shapes[index].element, vector, visited)
+            }
+            ValueType::Vector(index) => self.element_contains_vector_type(
+                self.vector_shapes[index].element,
+                vector,
+                visited,
+            ),
+            ValueType::Tuple(index) => {
+                for element in self.tuple_shapes[index].clone() {
+                    if self.type_contains_vector_type(element, vector, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Struct(index) => {
+                for field in self.structs[index].fields.clone() {
+                    let field_type = self.resolve_type(&field.ty, field.span)?;
+                    if self.type_contains_vector_type(field_type, vector, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Enum(index) => {
+                for variant in self.enums[index].variants.clone() {
+                    for payload in variant.payload {
+                        let payload_type = self.resolve_type(&payload, variant.span)?;
+                        if self.type_contains_vector_type(payload_type, vector, visited)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::I64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Bool
+            | ValueType::Str
+            | ValueType::Unit
+            | ValueType::Function(_)
+            | ValueType::Reference(_)
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
+            | ValueType::RawPointer(_) => Ok(false),
+        }
+    }
+
+    fn element_contains_vector_type(
+        &mut self,
+        element: ArrayElementType,
+        vector: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        self.type_contains_vector_type(ValueType::from(element), vector, visited)
     }
 
     fn type_function_flags(
