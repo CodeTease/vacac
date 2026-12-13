@@ -32,8 +32,10 @@ enum PlaceStep<'ctx> {
         array_id: usize,
         index: IntValue<'ctx>,
     },
+    /// The vector handle itself is re-loaded and bounds-checked when the plan
+    /// is applied, because a later selector or the assignment's right-hand
+    /// side can clear or replace the vector after planning.
     Vector {
-        handle: PointerValue<'ctx>,
         index: IntValue<'ctx>,
         element_type: ValueType,
     },
@@ -232,7 +234,6 @@ impl<'ctx> Codegen<'ctx> {
                     let element_pointer =
                         self.vector_element_pointer(handle, index_value, element_type)?;
                     steps.push(PlaceStep::Vector {
-                        handle,
                         index: index_value,
                         element_type,
                     });
@@ -288,13 +289,13 @@ impl<'ctx> Codegen<'ctx> {
     fn apply_place_plan(
         &mut self,
         plan: &PlacePlan<'ctx>,
-    ) -> Result<PointerValue<'ctx>, Diagnostic> {
-        let (pointer, ty) =
+    ) -> Result<(PointerValue<'ctx>, Option<PointerValue<'ctx>>), Diagnostic> {
+        let (pointer, ty, vector_handle) =
             self.apply_place_steps(plan.root_pointer, plan.root_type, &plan.steps)?;
         if ty != plan.final_type {
             return Err("assignment target type changed while planning the store".into());
         }
-        Ok(pointer)
+        Ok((pointer, vector_handle))
     }
 
     /// Re-derives a place's base address after a selector is evaluated, since the
@@ -311,22 +312,39 @@ impl<'ctx> Codegen<'ctx> {
             .iter()
             .any(|step| matches!(step, PlaceStep::Vector { .. }))
         {
-            Ok(self.apply_place_steps(root_pointer, root_type, steps)?.0)
+            Ok(self
+                .apply_place_steps(root_pointer, root_type, steps)?
+                .0)
         } else {
             Ok(base_pointer)
         }
     }
 
-    /// Walks already-evaluated place steps from the root, reloading each vector
-    /// data pointer so the resulting address tracks the vector's current storage.
+    /// Walks already-evaluated place steps from the root. Every vector step
+    /// reloads its handle from the current slot, roots it, and re-checks the
+    /// index against the live length before deriving the element address.
+    ///
+    /// The steps were planned before later selectors and the assignment's
+    /// right-hand side ran, so neither the handle loaded during planning nor an
+    /// earlier bound is trustworthy here. Re-checking prevents reading a slot
+    /// that a clear or reallocation removed.
     fn apply_place_steps(
         &mut self,
         root_pointer: PointerValue<'ctx>,
         root_type: ValueType,
         steps: &[PlaceStep<'ctx>],
-    ) -> Result<(PointerValue<'ctx>, ValueType), Diagnostic> {
+    ) -> Result<
+        (
+            PointerValue<'ctx>,
+            ValueType,
+            Option<PointerValue<'ctx>>,
+        ),
+        Diagnostic,
+    > {
+        let pointer_type = self.context.ptr_type(AddressSpace::default());
         let mut pointer = root_pointer;
         let mut ty = root_type;
+        let mut vector_handle = None;
         for step in steps {
             match step {
                 PlaceStep::Deref {
@@ -363,16 +381,46 @@ impl<'ctx> Codegen<'ctx> {
                     ty = ValueType::from(self.array_shapes[*array_id].element);
                 }
                 PlaceStep::Vector {
-                    handle,
                     index,
                     element_type,
                 } => {
-                    pointer = self.vector_element_pointer(*handle, *index, *element_type)?;
+                    if !matches!(ty, ValueType::Vector(_)) {
+                        return Err("vector assignment target is not a vector".into());
+                    }
+                    let handle = self
+                        .builder
+                        .build_load(pointer_type, pointer, "vec.handle")
+                        .map_err(|error| error.to_string())?
+                        .into_pointer_value();
+                    self.root_value(&TypedValue {
+                        value: Some(handle.into()),
+                        ty,
+                    })?;
+                    let header_type = self.context.struct_type(
+                        &[
+                            pointer_type.into(),
+                            self.i64_type().into(),
+                            self.i64_type().into(),
+                        ],
+                        false,
+                    );
+                    let len_ptr = self
+                        .builder
+                        .build_struct_gep(header_type, handle, 1, "vec.length.ptr")
+                        .map_err(|error| error.to_string())?;
+                    let length = self
+                        .builder
+                        .build_load(self.i64_type(), len_ptr, "vec.length")
+                        .map_err(|error| error.to_string())?
+                        .into_int_value();
+                    self.emit_dynamic_bounds_check(*index, length)?;
+                    pointer = self.vector_element_pointer(handle, *index, *element_type)?;
                     ty = *element_type;
+                    vector_handle = Some(handle);
                 }
             }
         }
-        Ok((pointer, ty))
+        Ok((pointer, ty, vector_handle))
     }
 
     fn vector_element_pointer(
@@ -662,11 +710,7 @@ impl<'ctx> Codegen<'ctx> {
                 if value.ty == ValueType::Unit {
                     return Ok(false);
                 }
-                let vector_owner = plan.steps.iter().rev().find_map(|step| match step {
-                    PlaceStep::Vector { handle, .. } => Some(*handle),
-                    _ => None,
-                });
-                let target_pointer = self.apply_place_plan(&plan)?;
+                let (target_pointer, vector_owner) = self.apply_place_plan(&plan)?;
                 self.builder
                     .build_store(
                         target_pointer,
