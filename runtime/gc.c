@@ -1992,7 +1992,7 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
                 }
             }
             if (exceeds_soft_limit(footprint)) {
-                if (young_objects) {
+                if (young_objects && minor_work_is_bounded()) {
                     collect_minor(GC_REASON_SOFT, protected, protected_second);
                 }
                 if (exceeds_soft_limit(footprint)) {
