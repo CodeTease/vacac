@@ -99,31 +99,30 @@ impl Checker {
         scope: usize,
     ) -> Result<ReferenceProvenance, Diagnostic> {
         self.validate_reference_binding(&provenance, kind, span)?;
-        let loan_id = self.next_loan_id;
-        self.next_loan_id += 1;
-        let mut registered = false;
-        for source in &mut provenance.sources {
+        let mut registered = Vec::new();
+        provenance.for_each_source(&mut |source| {
             let Some(place) = source.place().cloned() else {
-                continue;
+                return;
             };
-            let Some(loans) = source.loans_mut() else {
-                continue;
-            };
-            loans.push(loan_id);
-            self.loans
-                .get_mut(scope)
-                .expect("loan scope exists")
-                .push(ActiveLoan {
-                    id: loan_id,
-                    place,
+            let loan_id = if let Some((_, id)) = registered.iter().find(|(key, _)| *key == place) {
+                *id
+            } else {
+                let id = self.next_loan_id;
+                self.next_loan_id += 1;
+                self.loans[scope].push(ActiveLoan {
+                    id,
+                    place: place.clone(),
                     kind,
                 });
-            registered = true;
+                self.nll.record_loan(id, kind, LoanOrigin::Binding);
+                registered.push((place, id));
+                id
+            };
+            if let Some(loans) = source.loans_mut() {
+                loans.push(loan_id);
+            }
             source.as_derived();
-        }
-        if registered {
-            self.nll.record_loan(loan_id, kind, LoanOrigin::Binding);
-        }
+        });
         Ok(provenance)
     }
 
@@ -165,12 +164,16 @@ impl Checker {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let mut destination_scope = None;
+        let mut caller_owned = false;
         for source in &destination.sources {
             let source_scope = match source {
                 ReferenceSource::Parameter { place, .. }
                 | ReferenceSource::Borrowed { place, .. } => match &place.root {
                     BorrowRoot::Local { scope_index, .. } => *scope_index,
-                    BorrowRoot::Parameter { .. } => 0,
+                    BorrowRoot::Parameter { .. } => {
+                        caller_owned = true;
+                        0
+                    }
                 },
                 ReferenceSource::Static => 0,
                 ReferenceSource::Unknown => {
@@ -190,6 +193,18 @@ impl Checker {
                 "cannot establish the destination of this assignment",
             ));
         };
+        if caller_owned
+            && value.sources.iter().any(|source| {
+                source
+                    .place()
+                    .is_some_and(|place| matches!(place.root, BorrowRoot::Local { .. }))
+            })
+        {
+            return Err(at(
+                span,
+                "cannot assign a reference to a binding that does not outlive the destination",
+            ));
+        }
         self.validate_assignment_origin(value, destination_scope, span)
     }
 

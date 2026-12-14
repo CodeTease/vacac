@@ -55,12 +55,15 @@ _Static_assert(offsetof(Object, data) % _Alignof(max_align_t) == 0,
 #define OBJECT_DIRTY ((size_t)1 << 4)
 #define OBJECT_RESCAN ((size_t)1 << 5)
 #define OBJECT_WEAK_SLOT ((size_t)1 << 6)
-#define OBJECT_PIN_UNIT ((size_t)1 << 7)
-#define OBJECT_PIN_SHIFT 7
+/* Old objects on the live list carry the current sweep epoch. Flipping
+ * it when detaching that list identifies pending objects in constant time. */
+#define OBJECT_SWEEP_EPOCH ((size_t)1 << 7)
+#define OBJECT_PIN_UNIT ((size_t)1 << 8)
+#define OBJECT_PIN_SHIFT 8
 #define OBJECT_PIN_MAX (SIZE_MAX / OBJECT_PIN_UNIT)
 #define OBJECT_FLAG_MASK \
     (OBJECT_MARKED | OBJECT_OLD | OBJECT_GRAY | OBJECT_ELEMENT_SCAN \
-     | OBJECT_DIRTY | OBJECT_RESCAN | OBJECT_WEAK_SLOT)
+     | OBJECT_DIRTY | OBJECT_RESCAN | OBJECT_WEAK_SLOT | OBJECT_SWEEP_EPOCH)
 
 static size_t object_pin_count(const Object *object) {
     return object->pins_and_flags >> OBJECT_PIN_SHIFT;
@@ -114,6 +117,7 @@ static Frame *frames;
 static vaca_gc_root *native_roots;
 static Scanner scan_globals;
 static Object *young_objects, *old_objects, *sweep_old;
+static size_t sweep_epoch;
 static Object **base_index;
 static size_t base_capacity, base_count, base_tombstones;
 static Slab *slabs;
@@ -1442,14 +1446,19 @@ static void scan_protected(Object *protected, Object *protected_second,
     }
 }
 
+static void link_old_object(Object *object) {
+    object->pins_and_flags = (object->pins_and_flags & ~OBJECT_SWEEP_EPOCH)
+        | OBJECT_OLD | sweep_epoch;
+    object->next = old_objects;
+    old_objects = object;
+}
+
 static void promote_all_young(void) {
     Object *object = young_objects;
     while (object) {
         Object *next = object->next;
         size_t footprint = object_footprint(object);
-        object->pins_and_flags |= OBJECT_OLD;
-        object->next = old_objects;
-        old_objects = object;
+        link_old_object(object);
         old_bytes += footprint;
         ++old_count;
         ++promoted_objects;
@@ -1470,7 +1479,9 @@ static void drain_mark_stack(void) {
 /* Keep a protected object alive even if an incremental sweep already started.
  * This is a rare safety path for a native-held object that was not marked. */
 static void sweep_rescue(Object *object) {
-    if (!object || (object->pins_and_flags & OBJECT_MARKED)) {
+    if (!object || !(object->pins_and_flags & OBJECT_OLD)
+        || (object->pins_and_flags & OBJECT_MARKED)
+        || (object->pins_and_flags & OBJECT_SWEEP_EPOCH) == sweep_epoch) {
         return;
     }
     Object **link = &sweep_old;
@@ -1480,9 +1491,7 @@ static void sweep_rescue(Object *object) {
     if (*link) {
         *link = object->next;
         object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
-        object->pins_and_flags |= OBJECT_OLD;
-        object->next = old_objects;
-        old_objects = object;
+        link_old_object(object);
     }
 }
 
@@ -1569,6 +1578,7 @@ static void transition_sweep(void) {
     assert(phase == GC_MARK);
     weak_slots_clear_targets(1);
     sweep_old = old_objects;
+    sweep_epoch ^= OBJECT_SWEEP_EPOCH;
     old_objects = NULL;
     phase = GC_SWEEP;
 }
@@ -1688,9 +1698,7 @@ static void major_sweep_slice(size_t budget, int complete) {
         sweep_old = object->next;
         if (object->pins_and_flags & OBJECT_MARKED) {
             object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
-            object->pins_and_flags |= OBJECT_OLD;
-            object->next = old_objects;
-            old_objects = object;
+            link_old_object(object);
         } else {
             size_t footprint = object_footprint(object);
             old_bytes -= footprint;
@@ -1837,9 +1845,7 @@ static void collect_minor(CollectionReason reason, Object *protected,
         size_t footprint = object_footprint(object);
         if (object->pins_and_flags & OBJECT_MARKED) {
             object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
-            object->pins_and_flags |= OBJECT_OLD;
-            object->next = old_objects;
-            old_objects = object;
+            link_old_object(object);
             old_bytes += footprint;
             ++old_count;
             ++promoted_objects;
@@ -2047,14 +2053,14 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
         gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
     }
     *object = (Object){
-        .next = old ? old_objects : young_objects,
+        .next = young_objects,
         .scan = scan,
         .size = (size_t)size,
         .count = 1,
-        .pins_and_flags = (old ? OBJECT_OLD : 0) | flags,
+        .pins_and_flags = flags,
     };
     if (old) {
-        old_objects = object;
+        link_old_object(object);
         old_bytes += footprint;
         ++old_count;
     } else {
@@ -2093,8 +2099,7 @@ void *vaca_gc_weak_new(const void *pointer) {
     /* An unmarked target still on the sweep list can be reclaimed while the
      * slot allocation below runs. Rescue it once here instead of searching the
      * whole sweep list from every weak_get. */
-    if (phase == GC_SWEEP
-        && !(target->pins_and_flags & OBJECT_MARKED)) {
+    if (phase == GC_SWEEP) {
         sweep_rescue(target);
     }
     /* Keep the target alive if creating the slot triggers a collection. */

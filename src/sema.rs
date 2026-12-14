@@ -51,9 +51,23 @@ struct Signature {
     return_parameter_indices: Vec<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+type OriginSite = (Option<usize>, usize, usize);
+type BindingOrigins = HashMap<(usize, String), ReferenceProvenance>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum OriginComponent {
+    Field(String),
+    Element(usize),
+    Payload(String, usize),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ReferenceProvenance {
     sources: Vec<ReferenceSource>,
+    components: Option<HashMap<OriginComponent, Self>>,
+    // A definite allocation site for a vector handle. Copies preserve this
+    // identity; merging different or opaque handles discards it.
+    vector_site: Option<OriginSite>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +159,7 @@ impl ReferenceProvenance {
                 place: BorrowPlace::parameter(callable, index),
                 loans: vec![loan_id],
             }],
+            ..Self::default()
         }
     }
 
@@ -155,54 +170,107 @@ impl ReferenceProvenance {
                 loans: Vec::new(),
                 derived: false,
             }],
+            ..Self::default()
         }
     }
 
     fn statically_borrowed() -> Self {
         Self {
             sources: vec![ReferenceSource::Static],
+            ..Self::default()
         }
     }
 
     fn unknown() -> Self {
         Self {
             sources: vec![ReferenceSource::Unknown],
+            ..Self::default()
+        }
+    }
+
+    fn product(components: HashMap<OriginComponent, Self>) -> Self {
+        let mut result = Self::default();
+        for child in components.values() {
+            result.include_sources(child.sources.iter().cloned());
+        }
+        result.components = Some(components);
+        result
+    }
+
+    fn project(&self, component: &OriginComponent) -> Self {
+        match &self.components {
+            Some(components) => {
+                let mut origin = components.get(component).cloned().unwrap_or_default();
+                // Projected handles can be replaced by a write through another
+                // place. Use the conservative alias check for those handles.
+                origin.vector_site = None;
+                origin
+            }
+            None => Self {
+                sources: self.sources.clone(),
+                ..Self::default()
+            },
         }
     }
 
     fn extend(&mut self, other: Self) {
-        for source in other.sources {
+        if self.vector_site != other.vector_site {
+            self.vector_site = None;
+        }
+        match (&mut self.components, other.components) {
+            (Some(left), Some(right)) => {
+                for (key, child) in right {
+                    left.entry(key)
+                        .and_modify(|existing| existing.extend(child.clone()))
+                        .or_insert(child);
+                }
+            }
+            (None, Some(right)) if self.sources.is_empty() => self.components = Some(right),
+            (Some(_), None) if !other.sources.is_empty() => self.components = None,
+            _ => {}
+        }
+        self.include_sources(other.sources);
+    }
+
+    fn include_sources(&mut self, sources: impl IntoIterator<Item = ReferenceSource>) {
+        for source in sources {
             if !self.sources.contains(&source) {
                 self.sources.push(source);
             }
         }
     }
 
-    fn map_places(&mut self, mut map: impl FnMut(&mut BorrowPlace)) {
-        for source in &mut self.sources {
-            match source {
-                ReferenceSource::Parameter { place, .. }
-                | ReferenceSource::Borrowed { place, .. } => map(place),
-                ReferenceSource::Unknown | ReferenceSource::Static => {}
+    fn for_each_source(&mut self, visit: &mut impl FnMut(&mut ReferenceSource)) {
+        self.sources.iter_mut().for_each(&mut *visit);
+        if let Some(children) = &mut self.components {
+            for child in children.values_mut() {
+                child.for_each_source(visit);
             }
         }
+    }
+
+    fn map_places(&mut self, mut map: impl FnMut(&mut BorrowPlace)) {
+        self.for_each_source(&mut |source| match source {
+            ReferenceSource::Parameter { place, .. } | ReferenceSource::Borrowed { place, .. } => {
+                map(place)
+            }
+            ReferenceSource::Unknown | ReferenceSource::Static => {}
+        });
     }
 
     /// Forget loans that ended with a block scope. Keep every source place and
     /// the loans inherited from enclosing scopes, so origins that escape an
     /// `if`/`match` still block their actual ancestors.
     fn remove_loans(&mut self, exited: &[usize]) {
-        for source in &mut self.sources {
+        self.for_each_source(&mut |source| {
             if let Some(loans) = source.loans_mut() {
                 loans.retain(|loan| !exited.contains(loan));
             }
-        }
+        });
     }
 
     fn into_derived(mut self) -> Self {
-        for source in &mut self.sources {
-            source.as_derived();
-        }
+        self.for_each_source(&mut ReferenceSource::as_derived);
         self
     }
 
@@ -302,8 +370,9 @@ struct Checker {
     next_loan_id: usize,
     current_callable_id: usize,
     next_callable_id: usize,
-    reference_origins: HashMap<(usize, String), ReferenceProvenance>,
+    reference_origins: BindingOrigins,
     expression_reference_origins: HashMap<(Option<usize>, usize, usize), ReferenceProvenance>,
+    checked_expression_types: HashMap<*const Expr, ValueType>,
     loop_scopes: Vec<std::collections::HashSet<String>>,
     loop_contexts: Vec<LoopContext>,
     current_return_type: ValueType,
@@ -347,6 +416,9 @@ struct Checker {
 struct LoopContext {
     value_loop: bool,
     result_type: Option<ValueType>,
+    break_origins: Vec<BindingOrigins>,
+    continue_origins: Vec<BindingOrigins>,
+    enclosing_scopes: usize,
 }
 
 pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
@@ -360,6 +432,7 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         next_callable_id: 0,
         reference_origins: HashMap::new(),
         expression_reference_origins: HashMap::new(),
+        checked_expression_types: HashMap::new(),
         loop_scopes: Vec::new(),
         loop_contexts: Vec::new(),
         current_return_type: ValueType::Unit,

@@ -1,4 +1,5 @@
 use super::borrows::ReferencePlaceAccess;
+use super::declarations::reference_kind;
 use super::nll::ConflictKind;
 use super::*;
 
@@ -83,22 +84,56 @@ impl Checker {
         Ok(returns)
     }
 
-    pub(super) fn merge_reference_origins(
-        &mut self,
-        states: Vec<HashMap<(usize, String), ReferenceProvenance>>,
-    ) {
+    pub(super) fn merge_reference_origins(&mut self, states: Vec<BindingOrigins>) {
         let mut merged = HashMap::new();
         for state in states {
             for (key, origin) in state {
                 merged
                     .entry(key)
-                    .or_insert_with(|| ReferenceProvenance {
-                        sources: Vec::new(),
+                    .and_modify(|existing: &mut ReferenceProvenance| {
+                        existing.extend(origin.clone())
                     })
-                    .extend(origin);
+                    .or_insert(origin);
             }
         }
         self.reference_origins = merged;
+    }
+
+    fn record_loop_origin_edge(&mut self, is_break: bool) {
+        if self.nll.current().is_none() {
+            return;
+        }
+        let context = self.loop_contexts.last_mut().expect("loop context exists");
+        let state = self
+            .reference_origins
+            .iter()
+            .filter(|((scope, _), _)| *scope < context.enclosing_scopes)
+            .map(|(key, origin)| (key.clone(), origin.clone()))
+            .collect();
+        if is_break {
+            context.break_origins.push(state);
+        } else {
+            context.continue_origins.push(state);
+        }
+    }
+
+    pub(super) fn merge_loop_origins(
+        &mut self,
+        context: LoopContext,
+        entry: BindingOrigins,
+        body_reachable: bool,
+    ) {
+        let mut states = context.break_origins;
+        states.extend(context.continue_origins);
+        // A back edge can reach an exit on a later iteration; while/for can
+        // also exit through their header without ever entering the body.
+        if !context.value_loop {
+            states.push(entry);
+        }
+        if body_reachable {
+            states.push(self.reference_origins.clone());
+        }
+        self.merge_reference_origins(states);
     }
 
     pub(super) fn check_statement(
@@ -241,62 +276,37 @@ impl Checker {
                         format!("`{name}` is already declared in this scope"),
                     ));
                 }
-                let reference_kind = match binding_type {
-                    ValueType::Reference(_) => Some(BorrowKind::Shared),
-                    ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
-                    _ => None,
-                };
-                let value_origin = self.reference_origin(value)?;
-                let value_has_references = reference_kind.is_none()
-                    && (self.type_has_references(binding_type)?
-                        || (value_origin
-                            .as_ref()
-                            .is_some_and(|origin| !origin.sources.is_empty())
-                            && (self.type_contains_function(binding_type)?
-                                || matches!(binding_type, ValueType::Weak(_)))));
-                let bound_origin = if let Some(kind) = reference_kind {
-                    let provenance = value_origin.unwrap_or_else(ReferenceProvenance::unknown);
-                    if bindings.is_empty() {
-                        // A wildcard binding can never be used, so it must not
-                        // keep a loan registered for the rest of the scope.
-                        self.validate_reference_binding(&provenance, kind, *span)?;
-                        None
-                    } else {
-                        Some(self.bind_reference(provenance, kind, *span)?)
-                    }
-                } else if value_has_references {
-                    match value_origin {
-                        Some(provenance) if !bindings.is_empty() => {
-                            Some(self.bind_reference(provenance, BorrowKind::Shared, *span)?)
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                for (name, _) in &bindings {
-                    self.nll_record_local_def(current_scope_index, name);
+                let mut origins = HashMap::new();
+                let origin = self.component_origin(value)?;
+                Self::pattern_origins(pattern, &origin, &mut origins);
+                if bindings.is_empty()
+                    && let Some(kind) = reference_kind(binding_type)
+                {
+                    self.validate_reference_binding(&origin, kind, *span)?;
                 }
-                if let Some(origin) = &bound_origin {
-                    for (name, _) in &bindings {
-                        self.nll_record_reference_binding(current_scope_index, name, origin);
-                    }
-                }
-                let immutable_scope = self
-                    .immutable_scopes
-                    .last_mut()
-                    .expect("block scope exists");
                 for (name, binding_type) in bindings {
+                    self.nll_record_local_def(current_scope_index, &name);
+                    let provenance = origins.remove(&name).unwrap_or_default();
+                    if self.type_has_references(binding_type)?
+                        || matches!(binding_type, ValueType::Vector(_) | ValueType::Weak(_))
+                        || (!provenance.sources.is_empty()
+                            && self.type_contains_function(binding_type)?)
+                    {
+                        let bound = self.bind_reference(
+                            provenance,
+                            reference_kind(binding_type).unwrap_or(BorrowKind::Shared),
+                            *span,
+                        )?;
+                        self.nll_record_reference_binding(current_scope_index, &name, &bound);
+                        self.reference_origins
+                            .insert((current_scope_index, name.clone()), bound);
+                    }
                     self.scopes
                         .last_mut()
-                        .expect("block scope exists")
+                        .unwrap()
                         .insert(name.clone(), binding_type);
-                    if let Some(origin) = &bound_origin {
-                        self.reference_origins
-                            .insert((current_scope_index, name.clone()), origin.clone());
-                    }
                     if *immutable {
-                        immutable_scope.insert(name);
+                        self.immutable_scopes.last_mut().unwrap().insert(name);
                     }
                 }
                 Ok(false)
@@ -353,14 +363,19 @@ impl Checker {
                     span_of_expr(value),
                     &format!("assignment to `{name}`"),
                 )?;
-                let value_origin = self.reference_origin(value)?;
+                let value_origin = self.reference_origin(value)?.map(|mut origin| {
+                    origin.vector_site = None;
+                    origin
+                });
                 let value_has_references = self.type_has_references(binding_type)?
                     || (value_origin
                         .as_ref()
                         .is_some_and(|origin| !origin.sources.is_empty())
                         && (self.type_contains_function(binding_type)?
                             || matches!(binding_type, ValueType::Weak(_))));
-                if value_has_references {
+                if value_has_references
+                    || matches!(binding_type, ValueType::Vector(_) | ValueType::Weak(_))
+                {
                     if let Some((scope, _)) = self.lookup_local_with_scope(name) {
                         self.nll_record_local_def(scope, name);
                         if let Some(provenance) = value_origin {
@@ -370,9 +385,10 @@ impl Checker {
                                 .insert((scope, name.clone()), bound.clone());
                             self.nll_record_reference_binding(scope, name, &bound);
                         } else {
-                            self.reference_origins.remove(&(scope, name.clone()));
+                            self.reference_origins
+                                .insert((scope, name.clone()), ReferenceProvenance::unknown());
                         }
-                    } else if self.find_global_name(name).is_some() {
+                    } else if value_has_references && self.find_global_name(name).is_some() {
                         let Some(provenance) = value_origin else {
                             return Err(at(
                                 *span,
@@ -381,6 +397,12 @@ impl Checker {
                         };
                         self.validate_global_assignment_origin(&provenance, *span)?;
                     }
+                } else if self.type_contains_function(binding_type)?
+                    && let Some((scope, _)) = self.lookup_local_with_scope(name)
+                {
+                    self.nll_record_local_def(scope, name);
+                    self.reference_origins
+                        .insert((scope, name.clone()), value_origin.unwrap_or_default());
                 }
                 Ok(false)
             }
@@ -544,7 +566,8 @@ impl Checker {
                 let else_reachable = self.nll.current().is_some();
                 let else_origins = self.reference_origins.clone();
                 self.nll.link_current(join);
-                self.nll.set_current(Some(join));
+                self.nll
+                    .set_current((then_reachable || else_reachable).then_some(join));
                 let mut branch_origins = Vec::new();
                 if then_reachable {
                     branch_origins.push(then_origins);
@@ -579,15 +602,18 @@ impl Checker {
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
+                    break_origins: Vec::new(),
+                    continue_origins: Vec::new(),
+                    enclosing_scopes: self.scopes.len(),
                 });
                 let body_result = self.check_block(body, return_type, false);
-                self.loop_contexts.pop();
+                let context = self.loop_contexts.pop().expect("loop context exists");
+                let body_reachable = self.nll.current().is_some();
                 self.nll.link_current(header);
                 self.nll.pop_loop();
                 self.nll.set_current(Some(exit));
                 body_result?;
-                let body_origins = self.reference_origins.clone();
-                self.merge_reference_origins(vec![snapshot, body_origins]);
+                self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)
             }
             Stmt::For {
@@ -627,9 +653,13 @@ impl Checker {
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
+                    break_origins: Vec::new(),
+                    continue_origins: Vec::new(),
+                    enclosing_scopes: loop_scope,
                 });
                 let body_result = self.check_block(body, return_type, false);
-                self.loop_contexts.pop();
+                let context = self.loop_contexts.pop().expect("loop context exists");
+                let body_reachable = self.nll.current().is_some();
                 self.nll.link_current(header);
                 self.nll.pop_loop();
                 self.nll.set_current(Some(exit));
@@ -638,8 +668,7 @@ impl Checker {
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
-                let body_origins = self.reference_origins.clone();
-                self.merge_reference_origins(vec![snapshot, body_origins]);
+                self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)
             }
             Stmt::ForArray {
@@ -674,9 +703,13 @@ impl Checker {
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
+                    break_origins: Vec::new(),
+                    continue_origins: Vec::new(),
+                    enclosing_scopes: loop_scope,
                 });
                 let body_result = self.check_block(body, return_type, false);
-                self.loop_contexts.pop();
+                let context = self.loop_contexts.pop().expect("loop context exists");
+                let body_reachable = self.nll.current().is_some();
                 self.nll.link_current(header);
                 self.nll.pop_loop();
                 self.nll.set_current(Some(exit));
@@ -685,8 +718,7 @@ impl Checker {
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
-                let body_origins = self.reference_origins.clone();
-                self.merge_reference_origins(vec![snapshot, body_origins]);
+                self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)
             }
             Stmt::Break { value, span } => {
@@ -748,6 +780,7 @@ impl Checker {
                         self.loop_contexts.last_mut().unwrap().result_type = Some(value_type);
                     }
                 }
+                self.record_loop_origin_edge(true);
                 if let Some(exit) = self.nll.loop_exit() {
                     self.nll.link_current(exit);
                 }
@@ -758,6 +791,7 @@ impl Checker {
                 if self.loop_contexts.is_empty() {
                     return Err(at(*span, "`continue` is only valid inside a loop"));
                 }
+                self.record_loop_origin_edge(false);
                 if let Some(header) = self.nll.loop_header() {
                     self.nll.link_current(header);
                 }
@@ -846,7 +880,7 @@ impl Checker {
         }
         let bound = self.bind_assignment_reference(provenance, span)?;
         if !through_pointer && matches!(root_type, ValueType::Vector(_)) {
-            self.record_vector_origin_aliases(root_type, &bound)?;
+            self.record_vector_origin_aliases(scope, root, root_type, &bound)?;
         } else {
             self.extend_reference_origin(scope, root, &bound);
             if through_pointer && let Some(destination) = destination {
@@ -877,10 +911,10 @@ impl Checker {
             .reference_origins
             .get(&key)
             .cloned()
-            .unwrap_or_else(|| ReferenceProvenance {
-                sources: Vec::new(),
-            });
-        combined.extend(origin.clone());
+            .unwrap_or_default();
+        combined.components = None;
+        combined.vector_site = None;
+        combined.include_sources(origin.sources.iter().cloned());
         self.reference_origins.insert(key, combined.clone());
         self.nll_record_reference_binding(scope, name, &combined);
     }

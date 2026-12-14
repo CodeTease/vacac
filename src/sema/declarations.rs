@@ -776,6 +776,7 @@ impl Checker {
         self.current_callable_id = self.next_callable_id;
         self.next_callable_id += 1;
         self.reference_origins.clear();
+        self.checked_expression_types.clear();
         self.loop_scopes.clear();
         self.loop_contexts.clear();
         self.nll.reset();
@@ -835,7 +836,7 @@ fn declared_reference_lifetime(ty: &Type) -> Option<String> {
     }
 }
 
-fn reference_kind(ty: ValueType) -> Option<BorrowKind> {
+pub(super) fn reference_kind(ty: ValueType) -> Option<BorrowKind> {
     match ty {
         ValueType::Reference(_) => Some(BorrowKind::Shared),
         ValueType::MutableReference(_) => Some(BorrowKind::Mutable),

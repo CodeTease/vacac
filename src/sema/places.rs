@@ -15,20 +15,43 @@ impl Checker {
         self.record_capture_use(root, span_of_expr(expr))?;
         self.nll_record_local_use(root);
         let ty = self.check_place(expr, root_type)?;
-        if self.type_has_references(ty)?
-            && let Some((scope, _)) = self.lookup_local_with_scope(root)
-            && let Some(origin) = self.reference_origins.get(&(scope, root.to_owned()))
+        if (self.type_has_references(ty)? || self.type_contains_function(ty)?)
+            && let Some(origin) = self.local_place_origin(expr)?
         {
             self.expression_reference_origins.insert(
                 {
                     let span = span_of_expr(expr);
                     (span.file, span.line, span.column)
                 },
-                origin.clone(),
+                origin,
             );
         }
         self.reject_mutably_borrowed_place(expr, span_of_expr(expr))?;
         Ok(Some(ty))
+    }
+
+    fn local_place_origin(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
+        match expr {
+            Expr::Field { value, name, .. } => Ok(self
+                .local_place_origin(value)?
+                .map(|origin| origin.project(&OriginComponent::Field(name.clone())))),
+            Expr::Index { array, index, .. } => Ok(self.local_place_origin(array)?.map(|origin| {
+                if let Expr::Integer(index, _) = index.as_ref()
+                    && let Ok(index) = usize::try_from(*index)
+                {
+                    origin.project(&OriginComponent::Element(index))
+                } else {
+                    ReferenceProvenance {
+                        sources: origin.sources,
+                        ..ReferenceProvenance::default()
+                    }
+                }
+            })),
+            _ => self.reference_origin(expr),
+        }
     }
 
     pub(super) fn check_expr_expected(
@@ -61,6 +84,16 @@ impl Checker {
     }
 
     pub(super) fn check_expr_with_type(
+        &mut self,
+        expr: &Expr,
+        expected: ValueType,
+    ) -> Result<ValueType, Diagnostic> {
+        let ty = self.check_expr_with_type_inner(expr, expected)?;
+        self.checked_expression_types.insert(expr, ty);
+        Ok(ty)
+    }
+
+    fn check_expr_with_type_inner(
         &mut self,
         expr: &Expr,
         expected: ValueType,
@@ -312,6 +345,12 @@ impl Checker {
                 ));
             }
             if local_root.is_some() {
+                if matches!(expr, Expr::Variable(..))
+                    && let Some((scope, _)) = local_root
+                    && let Some(origin) = self.reference_origins.get_mut(&(scope, root.to_owned()))
+                {
+                    origin.vector_site = None;
+                }
                 let borrow_place = self.borrow_place(expr, span)?;
                 let candidates = self.shared_borrowed_candidates(&borrow_place);
                 if !candidates.is_empty() {

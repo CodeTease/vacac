@@ -152,22 +152,15 @@ impl Checker {
         self.loop_scopes.push(std::collections::HashSet::new());
         self.push_loan_scope();
         if let Some(origin) = value_origin {
-            let bindings = self.scopes[arm_scope]
-                .iter()
-                .map(|(name, ty)| (name.clone(), *ty))
-                .collect::<Vec<_>>();
-            let carries_origin = !origin.sources.is_empty();
-            let mut reference_bindings = Vec::new();
-            for (name, ty) in bindings {
+            let mut origins = HashMap::new();
+            Self::pattern_origins(&arm.pattern, &origin, &mut origins);
+            for (name, origin) in origins {
+                let ty = self.scopes[arm_scope][&name];
                 if self.type_has_references(ty)?
-                    || (carries_origin && self.type_contains_function(ty)?)
+                    || (!origin.sources.is_empty() && self.type_contains_function(ty)?)
+                    || matches!(ty, ValueType::Vector(_))
                 {
-                    reference_bindings.push(name);
-                }
-            }
-            if !reference_bindings.is_empty() {
-                let bound = self.bind_reference(origin, BorrowKind::Shared, arm.span)?;
-                for name in reference_bindings {
+                    let bound = self.bind_reference(origin, BorrowKind::Shared, arm.span)?;
                     self.reference_origins
                         .insert((arm_scope, name.clone()), bound.clone());
                     self.nll_record_reference_binding(arm_scope, &name, &bound);
@@ -198,7 +191,53 @@ impl Checker {
         self.immutable_scopes.pop();
         self.loop_scopes.pop();
         self.pop_loan_scope();
+        self.reference_origins
+            .retain(|(scope, _), _| *scope < arm_scope);
         result
+    }
+
+    pub(super) fn pattern_origins(
+        pattern: &MatchPattern,
+        origin: &ReferenceProvenance,
+        bindings: &mut HashMap<String, ReferenceProvenance>,
+    ) {
+        match pattern {
+            MatchPattern::Binding(name) => {
+                bindings.insert(name.clone(), origin.clone());
+            }
+            MatchPattern::Tuple(patterns) | MatchPattern::Array(patterns) => {
+                for (index, pattern) in patterns.iter().enumerate() {
+                    Self::pattern_origins(
+                        pattern,
+                        &origin.project(&OriginComponent::Element(index)),
+                        bindings,
+                    );
+                }
+            }
+            MatchPattern::Struct { fields, .. } => {
+                for (name, pattern, _) in fields {
+                    Self::pattern_origins(
+                        pattern,
+                        &origin.project(&OriginComponent::Field(name.clone())),
+                        bindings,
+                    );
+                }
+            }
+            MatchPattern::Variant {
+                variant_name,
+                bindings: payload,
+                ..
+            } => {
+                for (index, pattern) in payload.iter().flatten().enumerate() {
+                    Self::pattern_origins(
+                        pattern,
+                        &origin.project(&OriginComponent::Payload(variant_name.clone(), index)),
+                        bindings,
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Validate a pattern against the type at its position and resolve it into a

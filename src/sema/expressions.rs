@@ -8,6 +8,16 @@ impl Checker {
         expr: &Expr,
         allow_min_magnitude: bool,
     ) -> Result<ValueType, Diagnostic> {
+        let ty = self.check_expr_inner(expr, allow_min_magnitude)?;
+        self.checked_expression_types.insert(expr, ty);
+        Ok(ty)
+    }
+
+    fn check_expr_inner(
+        &mut self,
+        expr: &Expr,
+        allow_min_magnitude: bool,
+    ) -> Result<ValueType, Diagnostic> {
         match expr {
             Expr::Integer(value, span) => {
                 if *value <= i64::MAX as u64
@@ -206,6 +216,13 @@ impl Checker {
                             AccessMode::Read,
                             *span,
                         )?;
+                        if self.type_contains_function(target_type)?
+                            && let Some(origin) =
+                                self.referenced_component_origin(&provenance, &projections)
+                        {
+                            self.expression_reference_origins
+                                .insert((span.file, span.line, span.column), origin);
+                        }
                         return Ok(target_type);
                     }
                     Some(ReferencePlaceAccess::Raw { target_type }) => {
@@ -237,11 +254,13 @@ impl Checker {
                 let field_type = field.ty.clone();
                 let field_span = field.span;
                 let resolved = self.resolve_type(&field_type, field_span)?;
-                if self.type_has_references(resolved)?
+                if (self.type_has_references(resolved)? || self.type_contains_function(resolved)?)
                     && let Some(origin) = self.reference_origin(value)?
                 {
-                    self.expression_reference_origins
-                        .insert((span.file, span.line, span.column), origin);
+                    self.expression_reference_origins.insert(
+                        (span.file, span.line, span.column),
+                        origin.project(&OriginComponent::Field(name.clone())),
+                    );
                 }
                 Ok(resolved)
             }
@@ -496,6 +515,13 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
+                    if matches!(value.as_ref(), Expr::Variable(..))
+                        && let Some(origin) = self
+                            .reference_origins
+                            .get_mut(&(scope_index, name.to_owned()))
+                    {
+                        origin.vector_site = None;
+                    }
                     return Ok(self.mutable_reference_type(target_type));
                 }
                 if matches!(op, UnaryOp::RawBorrowConst | UnaryOp::RawBorrowMut) {
@@ -701,7 +727,8 @@ impl Checker {
                         span_of_expr(&args[1]),
                         "vector element",
                     )?;
-                    if let Some(origin) = self.reference_origin(&args[1])? {
+                    let origin = self.component_origin(&args[1])?;
+                    if !origin.sources.is_empty() {
                         self.record_vector_push_origin(&args[0], origin, *span)?;
                     }
                     return Ok(ValueType::Unit);
@@ -1255,17 +1282,24 @@ impl Checker {
                 }
                 self.nll.push_loop(entry, join);
                 self.nll.set_current(Some(entry));
+                let snapshot = self.reference_origins.clone();
                 self.loop_contexts.push(LoopContext {
                     value_loop: true,
                     result_type: None,
+                    break_origins: Vec::new(),
+                    continue_origins: Vec::new(),
+                    enclosing_scopes: self.scopes.len(),
                 });
                 let body_result = self.check_block(body, self.current_return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
+                let body_reachable = self.nll.current().is_some();
                 self.nll.link_current(entry);
                 self.nll.pop_loop();
                 self.nll.set_current(Some(join));
                 body_result?;
-                context.result_type.ok_or_else(|| {
+                let result_type = context.result_type;
+                self.merge_loop_origins(context, snapshot, body_reachable);
+                result_type.ok_or_else(|| {
                     at(
                         *span,
                         "value-producing loop must contain a `break` with a value",
@@ -1367,7 +1401,10 @@ impl Checker {
                 "cannot establish the origin of this vector element",
             ));
         }
-        let destinations = self.vector_alias_destinations(ty)?;
+        let destinations = self.vector_alias_destinations(
+            matches!(vector, Expr::Variable(..)).then_some((scope, root)),
+            ty,
+        )?;
         let mut checked_scopes = std::collections::HashSet::new();
         for (scope, _) in &destinations {
             if checked_scopes.insert(*scope) {
@@ -1379,23 +1416,32 @@ impl Checker {
         Ok(())
     }
 
-    /// Vector handles are copied by value, so every alias of a vector type must
-    /// see a pushed element's reference origins. This includes aggregates that
-    /// can retain the handle in a field, element, or payload.
+    /// Update any binding that could share the modified vector storage.
     pub(super) fn record_vector_origin_aliases(
         &mut self,
+        scope: usize,
+        root: &str,
         ty: ValueType,
         origin: &ReferenceProvenance,
     ) -> Result<(), Diagnostic> {
-        let destinations = self.vector_alias_destinations(ty)?;
+        let destinations = self.vector_alias_destinations(Some((scope, root)), ty)?;
         self.record_vector_origins(&destinations, origin);
         Ok(())
     }
 
     fn vector_alias_destinations(
         &mut self,
+        receiver: Option<(usize, &str)>,
         ty: ValueType,
     ) -> Result<Vec<(usize, String)>, Diagnostic> {
+        // Inside a loop the next iteration can see a different handle than
+        // the one available during this single pass through the body.
+        let site = self
+            .loop_contexts
+            .is_empty()
+            .then_some(receiver)
+            .flatten()
+            .and_then(|(scope, root)| self.vector_site(scope, root));
         let mut bindings = Vec::new();
         for (scope, names) in self.scopes.iter().enumerate() {
             for (name, binding_type) in names {
@@ -1404,15 +1450,23 @@ impl Checker {
         }
         let mut aliases = Vec::new();
         for (scope, name, binding_type) in bindings {
-            if self.type_contains_vector_type(
-                binding_type,
-                ty,
-                &mut std::collections::HashSet::new(),
-            )? {
+            if site.is_some()
+                && let Some(other) = self.vector_site(scope, &name)
+                && site != Some(other)
+            {
+                continue;
+            }
+            if self.type_may_hold_vector(binding_type, ty, &mut std::collections::HashSet::new())? {
                 aliases.push((scope, name));
             }
         }
         Ok(aliases)
+    }
+
+    fn vector_site(&self, scope: usize, name: &str) -> Option<OriginSite> {
+        self.reference_origins
+            .get(&(scope, name.to_owned()))?
+            .vector_site
     }
 
     fn record_vector_origins(
@@ -1426,10 +1480,11 @@ impl Checker {
                 .reference_origins
                 .get(&key)
                 .cloned()
-                .unwrap_or_else(|| ReferenceProvenance {
-                    sources: Vec::new(),
-                });
-            combined.extend(origin.clone());
+                .unwrap_or_default();
+            combined.include_sources(origin.sources.iter().cloned());
+            if !origin.sources.is_empty() {
+                combined.components = None;
+            }
             self.reference_origins.insert(key, combined.clone());
             self.nll_record_reference_binding(*scope, name, &combined);
         }

@@ -1366,8 +1366,9 @@ fn loop_assignments_keep_the_zero_iteration_origin() {
 
 #[test]
 fn weak_upgrades_keep_target_and_fallback_origins() {
-    let result = compile_and_run(
-        r#"
+    if std::env::var("VACAC_TEST_GC").as_deref() != Ok("off") {
+        let result = compile_and_run(
+            r#"
         fn main() -> i64 {
             let value = 42;
             let vector: Vec<&i64> = vec_new();
@@ -1378,9 +1379,10 @@ fn weak_upgrades_keep_target_and_fallback_origins() {
             *recovered[0] - 42
         }
         "#,
-        "references-weak-upgrade-target",
-    );
-    assert_eq!(result.status.code(), Some(0));
+            "references-weak-upgrade-target",
+        );
+        assert_eq!(result.status.code(), Some(0));
+    }
 
     assert_compile_error(
         r#"
@@ -1548,6 +1550,230 @@ fn static_globals_can_store_references_to_other_globals() {
         }
         "#,
         "references-static-global-storage",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn caller_owned_aggregate_rejects_references_to_by_value_parameters() {
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Holder { inner: Inner }
+        fn store(destination: &mut Holder, value: i64) -> unit {
+            (*destination).inner = Inner { reference: &value };
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-dereferenced-store-parameter-slot",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
+fn projected_callbacks_keep_only_their_own_capture_origins() {
+    for (name, expression) in [
+        ("local", "holder.capturing"),
+        (
+            "temporary",
+            "Holder { capturing: holder.capturing, free: holder.free }.capturing",
+        ),
+        ("borrowed", "(*borrowed).capturing"),
+    ] {
+        assert_compile_error(
+            &format!(
+                r#"
+            struct Holder {{ capturing: fn() -> i64, free: fn() -> i64 }}
+            fn leak() -> fn() -> i64 {{
+                let value = 42;
+                const reference = &value;
+                let holder = Holder {{
+                    capturing: fn() -> i64 {{ *reference }},
+                    free: fn() -> i64 {{ 0 }},
+                }};
+                const borrowed = &holder;
+                {expression}
+            }}
+            fn main() -> i64 {{ 0 }}
+            "#
+            ),
+            &format!("references-projected-callback-{name}"),
+            "closures that capture references cannot escape their source scope",
+        );
+    }
+
+    let result = compile_and_run(
+        r#"
+        struct Holder { capturing: fn() -> i64, free: fn() -> i64 }
+        fn select() -> fn() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let holder = Holder {
+                capturing: fn() -> i64 { *reference },
+                free: fn() -> i64 { 0 },
+            };
+            holder.free
+        }
+        fn main() -> i64 { let callback = select(); callback() }
+        "#,
+        "references-project-capture-free-callback",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn vector_push_distinguishes_separate_allocations_from_copies() {
+    let test = |initializer| {
+        format!(
+            r#"
+        fn main() -> i64 {{
+            let outer: Vec<&i64> = vec_new();
+            if true {{
+                let value = 42;
+                let inner: Vec<&i64> = {initializer};
+                vec_push(inner, &value);
+                if *inner[0] != 42 {{ return 1; }}
+            }}
+            len(outer)
+        }}
+        "#
+        )
+    };
+    let result = compile_and_run(&test("vec_new()"), "references-distinct-vector-handles");
+    assert_eq!(result.status.code(), Some(0));
+    assert_compile_error(
+        &test("outer"),
+        "references-copied-vector-handle",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
+fn match_bindings_do_not_inherit_sibling_capture_origins() {
+    let result = compile_and_run(
+        r#"
+        fn select() -> fn() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let pair = (fn() -> i64 { *reference }, fn() -> i64 { 0 });
+            match pair { (_, callback) => { callback } }
+        }
+        fn main() -> i64 { let callback = select(); callback() }
+        "#,
+        "references-match-independent-callback",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        fn select() -> fn() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let pair = (fn() -> i64 { *reference }, fn() -> i64 { 0 });
+            match pair { (callback, _) => { callback } }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-match-bound-callback-capture",
+        "closures that capture references cannot escape their source scope",
+    );
+}
+
+#[test]
+fn break_origins_reach_the_loop_exit_but_not_the_branch_continuation() {
+    let source = |after_loop| {
+        format!(
+            r#"
+        struct Holder {{ reference: &i64 }}
+        const BASE: i64 = 0;
+        fn select(flag: bool) -> Holder {{
+            let value = 42;
+            let holder = Holder {{ reference: &BASE }};
+            while true {{
+                if flag {{
+                    holder = Holder {{ reference: &value }};
+                    break;
+                }}
+                return holder;
+            }}
+            {after_loop}
+        }}
+        fn two_exits(flag: bool) -> i64 {{
+            loop {{
+                if flag {{ break 1; }} else {{ break 2; }}
+                break false;
+            }}
+        }}
+        fn main() -> i64 {{ let result = select(true); two_exits(true) - 1 }}
+        "#
+        )
+    };
+    let result = compile_and_run(
+        &source("Holder { reference: &BASE }"),
+        "references-break-edge-continuation",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_compile_error(
+        &source("holder"),
+        "references-break-edge-exit",
+        "cannot return a value containing a reference to a local binding",
+    );
+}
+
+#[test]
+fn empty_variants_can_join_and_return_without_bypassing_payload_checks() {
+    let result = compile_and_run(
+        r#"
+        enum Maybe { Some(&i64), None, Number(i64) }
+        fn empty() -> Maybe { Maybe::None }
+        fn choose(value: &i64, flag: bool) -> Maybe {
+            if flag { Maybe::Some(value) } else { Maybe::Number(2) }
+        }
+        fn main() -> i64 {
+            let value = 1;
+            match (empty(), choose(&value, false)) {
+                (Maybe::None, Maybe::Number(2)) => { 0 },
+                _ => { 1 },
+            }
+        }
+        "#,
+        "references-return-empty-variants",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        enum Maybe { Some(&i64), None }
+        fn leak(flag: bool) -> Maybe {
+            let value = 42;
+            const reference = &value;
+            if flag { Maybe::Some(reference) } else { Maybe::None }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-variant-join-with-local-payload",
+        "cannot return a value containing a reference to a local binding",
+    );
+}
+
+#[test]
+fn local_functions_named_like_weak_builtins_do_not_forward_origins() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let weak_new = fn(reference: &i64) -> fn() -> i64 { fn() -> i64 { 0 } };
+            let weak_get = fn(reference: &i64, fallback: &i64) -> fn() -> i64 {
+                fn() -> i64 { 0 }
+            };
+            let first = weak_new(reference);
+            let second = weak_get(reference, reference);
+            value = 1;
+            first() + second()
+        }
+        "#,
+        "references-shadowed-weak-builtins",
     );
     assert_eq!(result.status.code(), Some(0));
 }

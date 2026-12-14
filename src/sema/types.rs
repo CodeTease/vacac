@@ -85,72 +85,78 @@ impl Checker {
                 .get(&(span.file, span.line, span.column))
                 .cloned()),
             Expr::Array(elements, _) | Expr::Tuple(elements, _) => {
-                let mut origin: Option<ReferenceProvenance> = None;
-                for element in elements {
-                    let Some(element_origin) = self.reference_origin(element)? else {
-                        continue;
-                    };
-                    if let Some(origin) = &mut origin {
-                        origin.extend(element_origin);
-                    } else {
-                        origin = Some(element_origin);
-                    }
+                let mut components = HashMap::new();
+                for (index, element) in elements.iter().enumerate() {
+                    components.insert(
+                        OriginComponent::Element(index),
+                        self.component_origin(element)?,
+                    );
                 }
-                Ok(origin)
+                Ok(Some(ReferenceProvenance::product(components)))
             }
             Expr::Struct { fields, .. } => {
-                let mut origin: Option<ReferenceProvenance> = None;
-                for (_, value, _) in fields {
-                    let Some(field_origin) = self.reference_origin(value)? else {
-                        continue;
-                    };
-                    if let Some(origin) = &mut origin {
-                        origin.extend(field_origin);
-                    } else {
-                        origin = Some(field_origin);
-                    }
+                let mut components = HashMap::new();
+                for (name, value, _) in fields {
+                    components.insert(
+                        OriginComponent::Field(name.clone()),
+                        self.component_origin(value)?,
+                    );
                 }
-                Ok(origin)
+                Ok(Some(ReferenceProvenance::product(components)))
             }
-            Expr::Variant { payload, .. } => {
-                let mut origin: Option<ReferenceProvenance> = None;
-                if let Some(payload) = payload {
-                    for value in payload {
-                        let Some(payload_origin) = self.reference_origin(value)? else {
-                            continue;
-                        };
-                        if let Some(origin) = &mut origin {
-                            origin.extend(payload_origin);
-                        } else {
-                            origin = Some(payload_origin);
-                        }
-                    }
+            Expr::Variant {
+                variant_name,
+                payload,
+                ..
+            } => {
+                let mut components = HashMap::new();
+                for (index, value) in payload.iter().flatten().enumerate() {
+                    components.insert(
+                        OriginComponent::Payload(variant_name.clone(), index),
+                        self.component_origin(value)?,
+                    );
                 }
-                Ok(origin)
+                Ok(Some(ReferenceProvenance::product(components)))
             }
-            Expr::Index { array, span, .. } => {
+            Expr::Index { array, index, span } => {
                 if let Some(origin) =
                     self.expression_reference_origins
                         .get(&(span.file, span.line, span.column))
                 {
                     return Ok(Some(origin.clone()));
                 }
-                self.reference_origin(array)
+                Ok(self.reference_origin(array)?.map(|origin| {
+                    if let Expr::Integer(index, _) = index.as_ref()
+                        && let Ok(index) = usize::try_from(*index)
+                    {
+                        origin.project(&OriginComponent::Element(index))
+                    } else {
+                        ReferenceProvenance {
+                            sources: origin.sources,
+                            ..ReferenceProvenance::default()
+                        }
+                    }
+                }))
             }
-            Expr::Call { name, args, .. } => {
+            Expr::Call {
+                name, args, span, ..
+            } => {
+                if self.lookup_local(name).is_some() {
+                    return Ok(None);
+                }
+                if name == "vec_new" && args.is_empty() {
+                    return Ok(Some(ReferenceProvenance {
+                        vector_site: Some((span.file, span.line, span.column)),
+                        ..ReferenceProvenance::default()
+                    }));
+                }
                 if name == "weak_new" && args.len() == 1 {
                     return self.reference_origin(&args[0]);
                 }
                 if name == "weak_get" && args.len() == 2 {
-                    let mut origin = self.reference_origin(&args[0])?;
-                    if let Some(fallback) = self.reference_origin(&args[1])? {
-                        if let Some(origin) = &mut origin {
-                            origin.extend(fallback);
-                        } else {
-                            origin = Some(fallback);
-                        }
-                    }
-                    return Ok(origin);
+                    let mut origin = self.component_origin(&args[0])?;
+                    origin.extend(self.component_origin(&args[1])?);
+                    return Ok(Some(origin));
                 }
                 let Some(name) = self.find_function_name(name) else {
                     return Ok(None);
@@ -164,16 +170,22 @@ impl Checker {
                     }
                     let mut origin: Option<ReferenceProvenance> = None;
                     for argument in args {
-                        let Some(argument_origin) = self.reference_origin(argument)? else {
-                            continue;
-                        };
+                        let argument_origin = self.component_origin(argument)?;
                         if let Some(origin) = &mut origin {
                             origin.extend(argument_origin);
                         } else {
                             origin = Some(argument_origin);
                         }
                     }
-                    return Ok(origin.map(ReferenceProvenance::into_derived));
+                    return Ok(origin
+                        .filter(|origin| !origin.sources.is_empty())
+                        .map(|origin| {
+                            ReferenceProvenance {
+                                sources: origin.sources,
+                                ..ReferenceProvenance::default()
+                            }
+                            .into_derived()
+                        }));
                 }
                 let return_parameter_indices = signature.return_parameter_indices.clone();
                 let mut origin: Option<ReferenceProvenance> = None;
@@ -217,13 +229,87 @@ impl Checker {
         }
     }
 
+    pub(super) fn referenced_component_origin(
+        &self,
+        reference: &ReferenceProvenance,
+        projections: &[BorrowProjection],
+    ) -> Option<ReferenceProvenance> {
+        let mut result: Option<ReferenceProvenance> = None;
+        for source in &reference.sources {
+            let Some(place) = source.place() else {
+                continue;
+            };
+            let BorrowRoot::Local { scope_index, name } = &place.root else {
+                continue;
+            };
+            let Some(mut origin) = self
+                .reference_origins
+                .get(&(*scope_index, name.clone()))
+                .cloned()
+            else {
+                continue;
+            };
+            for projection in place.projections.iter().chain(projections) {
+                let component = match projection {
+                    BorrowProjection::Field(name) => Some(OriginComponent::Field(name.clone())),
+                    BorrowProjection::Index(Some(index)) => {
+                        usize::try_from(*index).ok().map(OriginComponent::Element)
+                    }
+                    _ => None,
+                };
+                let Some(component) = component else {
+                    origin.components = None;
+                    origin.vector_site = None;
+                    break;
+                };
+                origin = origin.project(&component);
+            }
+            if let Some(result) = &mut result {
+                result.extend(origin);
+            } else {
+                result = Some(origin);
+            }
+        }
+        result
+    }
+
+    pub(super) fn component_origin(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<ReferenceProvenance, Diagnostic> {
+        let has_references =
+            if let Some(&ty) = self.checked_expression_types.get(&(expr as *const Expr)) {
+                let target = match ty {
+                    ValueType::Weak(index) => self.weak_types[index],
+                    _ => ty,
+                };
+                let has_references = self.type_has_references(target)?;
+                if !has_references && !self.type_contains_function(target)? {
+                    return Ok(ReferenceProvenance::default());
+                }
+                has_references
+            } else {
+                false
+            };
+        Ok(self.reference_origin(expr)?.unwrap_or_else(|| {
+            if has_references {
+                ReferenceProvenance::unknown()
+            } else {
+                ReferenceProvenance::default()
+            }
+        }))
+    }
+
     pub(super) fn validate_return_provenance(
         &mut self,
         expr: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
         if matches!(self.current_return_type, ValueType::Function(_)) {
-            if self.reference_origin(expr)?.is_some() {
+            if self
+                .reference_origin(expr)?
+                .is_some_and(|origin| !origin.sources.is_empty())
+            {
                 return Err(at(
                     span,
                     "closures that capture references cannot escape their source scope",
@@ -253,24 +339,21 @@ impl Checker {
                     "cannot return a value containing references whose origins cannot be established",
                 ));
             };
-            let mut saw_parameter_origin = false;
             for source in &origin.sources {
                 match source {
-                    ReferenceSource::Parameter { .. } => saw_parameter_origin = true,
+                    ReferenceSource::Parameter { .. } => {}
                     ReferenceSource::Borrowed {
                         derived: true,
                         place,
                         ..
-                    } if matches!(place.root, BorrowRoot::Parameter { .. }) => {
-                        saw_parameter_origin = true;
-                    }
+                    } if matches!(place.root, BorrowRoot::Parameter { .. }) => {}
                     ReferenceSource::Borrowed { .. } => {
                         return Err(at(
                             span,
                             "cannot return a value containing a reference to a local binding",
                         ));
                     }
-                    ReferenceSource::Static => saw_parameter_origin = true,
+                    ReferenceSource::Static => {}
                     ReferenceSource::Unknown => {
                         return Err(at(
                             span,
@@ -278,12 +361,6 @@ impl Checker {
                         ));
                     }
                 }
-            }
-            if !saw_parameter_origin {
-                return Err(at(
-                    span,
-                    "cannot return a value containing references that do not originate from parameters",
-                ));
             }
             return Ok(());
         }
@@ -802,7 +879,7 @@ impl Checker {
         self.type_function_flags(ty, &mut std::collections::HashSet::new())
     }
 
-    pub(super) fn type_contains_vector_type(
+    pub(super) fn type_may_hold_vector(
         &mut self,
         ty: ValueType,
         vector: ValueType,
@@ -825,7 +902,7 @@ impl Checker {
             ),
             ValueType::Tuple(index) => {
                 for element in self.tuple_shapes[index].clone() {
-                    if self.type_contains_vector_type(element, vector, visited)? {
+                    if self.type_may_hold_vector(element, vector, visited)? {
                         return Ok(true);
                     }
                 }
@@ -834,7 +911,7 @@ impl Checker {
             ValueType::Struct(index) => {
                 for field in self.structs[index].fields.clone() {
                     let field_type = self.resolve_type(&field.ty, field.span)?;
-                    if self.type_contains_vector_type(field_type, vector, visited)? {
+                    if self.type_may_hold_vector(field_type, vector, visited)? {
                         return Ok(true);
                     }
                 }
@@ -844,12 +921,15 @@ impl Checker {
                 for variant in self.enums[index].variants.clone() {
                     for payload in variant.payload {
                         let payload_type = self.resolve_type(&payload, variant.span)?;
-                        if self.type_contains_vector_type(payload_type, vector, visited)? {
+                        if self.type_may_hold_vector(payload_type, vector, visited)? {
                             return Ok(true);
                         }
                     }
                 }
                 Ok(false)
+            }
+            ValueType::Weak(index) => {
+                self.type_may_hold_vector(self.weak_types[index], vector, visited)
             }
             ValueType::I64
             | ValueType::F32
@@ -860,7 +940,6 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
-            | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
     }
@@ -871,7 +950,7 @@ impl Checker {
         vector: ValueType,
         visited: &mut std::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
-        self.type_contains_vector_type(ValueType::from(element), vector, visited)
+        self.type_may_hold_vector(ValueType::from(element), vector, visited)
     }
 
     fn type_function_flags(
@@ -1200,9 +1279,7 @@ impl Checker {
             let origin = match self.reference_origin(tail)? {
                 Some(origin) => origin,
                 None if has_references => ReferenceProvenance::unknown(),
-                None => ReferenceProvenance {
-                    sources: Vec::new(),
-                },
+                None => ReferenceProvenance::default(),
             };
             if (has_references
                 || (!origin.sources.is_empty() && self.type_contains_function(ty)?))
