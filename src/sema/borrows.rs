@@ -193,13 +193,7 @@ impl Checker {
                 "cannot establish the destination of this assignment",
             ));
         };
-        if caller_owned
-            && value.sources.iter().any(|source| {
-                source
-                    .place()
-                    .is_some_and(|place| matches!(place.root, BorrowRoot::Local { .. }))
-            })
-        {
+        if caller_owned && value.sources.iter().any(|source| source.place().is_some()) {
             return Err(at(
                 span,
                 "cannot assign a reference to a binding that does not outlive the destination",

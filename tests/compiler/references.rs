@@ -1571,6 +1571,34 @@ fn caller_owned_aggregate_rejects_references_to_by_value_parameters() {
 }
 
 #[test]
+fn caller_owned_aggregate_rejects_reference_parameters_and_reborrows() {
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Holder { inner: Inner }
+        fn store(destination: &mut Holder, source: &i64) -> unit {
+            (*destination).inner = Inner { reference: source };
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-dereferenced-store-reference-parameter",
+        "does not outlive the destination",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Holder { inner: Inner }
+        fn store(destination: &mut Holder, source: &i64) -> unit {
+            (*destination).inner = Inner { reference: &*source };
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-dereferenced-store-reference-reborrow",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
 fn projected_callbacks_keep_only_their_own_capture_origins() {
     for (name, expression) in [
         ("local", "holder.capturing"),
