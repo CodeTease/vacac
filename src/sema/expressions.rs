@@ -595,14 +595,22 @@ impl Checker {
                     let rhs = self.nll.new_node();
                     self.nll.link_current(rhs);
                     self.nll.set_current(Some(rhs));
-                    Some(join)
+                    let skipped_bindings = self.reference_origins.clone();
+                    Some((join, skipped_bindings))
                 } else {
                     None
                 };
                 let right_type = self.check_expr(right, false)?;
-                if let Some(join) = short_circuit_join {
+                if let Some((join, skipped_bindings)) = short_circuit_join {
+                    let right_reachable = self.nll.current().is_some();
+                    let right_bindings = self.reference_origins.clone();
                     self.nll.link_current(join);
                     self.nll.set_current(Some(join));
+                    let mut branch_bindings = vec![skipped_bindings];
+                    if right_reachable {
+                        branch_bindings.push(right_bindings);
+                    }
+                    self.merge_reference_origins(branch_bindings);
                 }
                 if left_type != right_type {
                     return Err(at(

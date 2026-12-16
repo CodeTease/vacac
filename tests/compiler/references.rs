@@ -1858,3 +1858,32 @@ fn vector_places_through_parameters_reject_reference_stores() {
         "cannot assign a reference-bearing value through a vector parameter",
     );
 }
+
+#[test]
+fn short_circuit_operands_merge_skipped_right_origins() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        const BASE: i64 = 0;
+        fn leak(flag: bool) -> Holder {
+            let value = 42;
+            let holder = Holder { reference: &value };
+            if false
+                && (if flag {
+                    holder = Holder { reference: &BASE };
+                    true
+                } else {
+                    holder = Holder { reference: &BASE };
+                    true
+                })
+            {
+                return Holder { reference: &BASE };
+            }
+            holder
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-short-circuit-skipped-right-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+}
