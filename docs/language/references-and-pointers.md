@@ -57,11 +57,23 @@ a parameter (or static storage); a reference to a local binding cannot escape
 through a returned aggregate. A closure that captures a non-static reference
 cannot itself escape the source function.
 
-Mutable references (`&mut T`) still cannot be stored in aggregates, vectors,
-tuples, or globals. They require the same exclusivity rules as ordinary mutable
-reference bindings, and copying a value containing one would duplicate exclusive
-access. References to vector elements and references to values containing
-vectors also remain unsupported.
+Mutable references (`&mut T`) may be stored in structs, enums, tuples, and
+fixed arrays. A value containing a mutable reference is **affine**: it cannot be
+copied, and evaluating it as a value moves it. Reading a mutable-reference field
+as a value moves that field; use `&mut *value.field` to reborrow it and keep the
+aggregate usable. A moved field may be restored by assigning a fresh reference,
+and assigning the whole aggregate restores all of its fields. Moving only part
+of an aggregate makes the whole value unavailable until the moved parts are
+restored, while unrelated fields remain readable and assignable. Moving a value
+that is itself borrowed, moving out of borrowed content, and moving through a
+non-constant index are rejected. References assembled into one aggregate may not
+overlap mutably, and a value containing mutable references may not be moved
+while a derived reborrow is live.
+
+Mutable references cannot be stored in vectors, closure captures, or globals.
+References to vector elements and references to values containing vectors also
+remain unsupported. These restrictions also apply to aggregate types reached
+through generic instantiation.
 
 References are still not returned through function values or lambdas, and
 named-lifetime traits and trait functions are not supported. Closure capture

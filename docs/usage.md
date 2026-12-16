@@ -113,13 +113,12 @@ tuple, fixed array, active enum payload, vector element, or closure capture is
 scanned according to its declared type, so a managed string, vector, closure,
 aggregate, or raw pointer stored there remains reachable.
 
-Shared references (`&T`) stored in those aggregates or captures are scanned
-with `vaca_gc_mark_address`. That marks the containing managed allocation for a
-base or interior pointer, and ignores stack addresses, literals, and static
-global storage. A reference-bearing aggregate can therefore keep a managed
-target alive without a separate root. Mutable references (`&mut T`) are still
-rejected in aggregates and vectors, so no mutable-reference field reaches the
-collector yet.
+Shared and mutable references stored in aggregates are scanned with
+`vaca_gc_mark_address`. That marks the containing managed allocation for a base
+or interior pointer, and ignores stack addresses, literals, and static global
+storage. A reference-bearing aggregate can therefore keep a managed target
+alive without a separate root. Mutable-reference aggregates remain affine and
+are rejected as vector elements, closure captures, and globals.
 
 Weak references (`Weak<T>` for `Vec<T>` and `str`) are non-owning managed
 handles. The collector traces the weak slot but not its target. When a target is
