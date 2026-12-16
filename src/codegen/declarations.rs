@@ -1033,6 +1033,53 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
+    fn type_has_reference_lifetime(
+        &self,
+        ty: &Type,
+        lifetime: &str,
+        kind: ReferenceKind,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> bool {
+        match ty {
+            Type::Reference(_, Some(found)) => kind == ReferenceKind::Shared && found == lifetime,
+            Type::MutableReference(_, Some(found)) => {
+                kind == ReferenceKind::Mutable && found == lifetime
+            }
+            Type::Tuple(elements) => elements
+                .iter()
+                .any(|element| self.type_has_reference_lifetime(element, lifetime, kind, visited)),
+            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
+                self.type_has_reference_lifetime(element, lifetime, kind, visited)
+            }
+            Type::Named(name) | Type::Applied(name, _) => {
+                let aggregate = self
+                    .struct_ids
+                    .get(name)
+                    .copied()
+                    .map(ValueType::Struct)
+                    .or_else(|| self.enum_ids.get(name).copied().map(ValueType::Enum));
+                let Some(aggregate) = aggregate else {
+                    return false;
+                };
+                if !visited.insert(aggregate) {
+                    return false;
+                }
+                match aggregate {
+                    ValueType::Struct(index) => self.structs[index].fields.iter().any(|field| {
+                        self.type_has_reference_lifetime(&field.ty, lifetime, kind, visited)
+                    }),
+                    ValueType::Enum(index) => self.enums[index].variants.iter().any(|variant| {
+                        variant.payload.iter().any(|payload| {
+                            self.type_has_reference_lifetime(payload, lifetime, kind, visited)
+                        })
+                    }),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn declare_functions(&mut self, program: &Program) -> Result<(), Diagnostic> {
         let mut saw_main = false;
         let mut c_symbols = std::collections::HashMap::<String, Span>::new();
@@ -1106,8 +1153,13 @@ impl<'ctx> Codegen<'ctx> {
                     })?;
                 if !function.lifetime_params.contains(&lifetime)
                     || !function.params.iter().any(|param| {
-                        codegen_type_reference_kind(&param.ty) == Some(return_kind)
-                            && codegen_reference_lifetime(&param.ty).as_deref() == Some(&lifetime)
+                        let mut visited = std::collections::HashSet::new();
+                        self.type_has_reference_lifetime(
+                            &param.ty,
+                            &lifetime,
+                            return_kind,
+                            &mut visited,
+                        )
                     })
                 {
                     return Err(Diagnostic::at(
@@ -1307,14 +1359,6 @@ impl<'ctx> Codegen<'ctx> {
 fn codegen_reference_lifetime(ty: &Type) -> Option<String> {
     match ty {
         Type::Reference(_, lifetime) | Type::MutableReference(_, lifetime) => lifetime.clone(),
-        _ => None,
-    }
-}
-
-fn codegen_type_reference_kind(ty: &Type) -> Option<ReferenceKind> {
-    match ty {
-        Type::Reference(_, _) => Some(ReferenceKind::Shared),
-        Type::MutableReference(_, _) => Some(ReferenceKind::Mutable),
         _ => None,
     }
 }

@@ -9,6 +9,31 @@ impl Checker {
         allow_min_magnitude: bool,
     ) -> Result<ValueType, Diagnostic> {
         let ty = self.check_expr_inner(expr, allow_min_magnitude)?;
+        if matches!(
+            expr,
+            Expr::Variable(..)
+                | Expr::Field { .. }
+                | Expr::Index { .. }
+                | Expr::Unary {
+                    op: UnaryOp::Dereference,
+                    ..
+                }
+        ) {
+            self.consume_place_value(expr, ty, span_of_expr(expr))?;
+        }
+        self.checked_expression_types.insert(expr, ty);
+        Ok(ty)
+    }
+
+    /// Type-check an expression whose result is only inspected or borrowed,
+    /// not consumed as a value. This is used for the reference operand of a
+    /// dereference and for a field expression that still names a place.
+    pub(super) fn check_expr_no_place_move(
+        &mut self,
+        expr: &Expr,
+        allow_min_magnitude: bool,
+    ) -> Result<ValueType, Diagnostic> {
+        let ty = self.check_expr_inner(expr, allow_min_magnitude)?;
         self.checked_expression_types.insert(expr, ty);
         Ok(ty)
     }
@@ -64,7 +89,11 @@ impl Checker {
                 if elements.len() > u32::MAX as usize {
                     return Err(at(*span, "array literal is too large"));
                 }
-                let first_type = self.check_expr(first, false)?;
+                let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                self.allow_mutable_borrow_initializer = true;
+                let first_result = self.check_expr(first, false);
+                self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                let first_type = first_result?;
                 let element = match first_type {
                     ValueType::I64 => ArrayElementType::I64,
                     ValueType::F32 => ArrayElementType::F32,
@@ -85,43 +114,50 @@ impl Checker {
                         return Err(at(*span, "array elements cannot have type `unit`"));
                     }
                 };
-                if matches!(first_type, ValueType::MutableReference(_)) {
-                    return Err(at(
-                        *span,
-                        "mutable references cannot be stored in aggregates yet",
-                    ));
-                }
+                self.consume_plain_reference_for_storage(first, first_type, span_of_expr(first))?;
                 for value in &elements[1..] {
-                    let value_type = if matches!(
+                    let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                    self.allow_mutable_borrow_initializer = true;
+                    let checked = if matches!(
                         element,
                         ArrayElementType::Array(_)
                             | ArrayElementType::Vector(_)
                             | ArrayElementType::Tuple(_)
                             | ArrayElementType::Function(_)
                     ) {
-                        self.check_expr_expected(value, first_type)?
+                        self.check_expr_expected(value, first_type)
                     } else {
-                        self.check_expr(value, false)?
+                        self.check_expr(value, false)
                     };
+                    self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                    let value_type = checked?;
                     self.expect_type(value_type, first_type, span_of_expr(value), "array element")?;
+                    self.consume_plain_reference_for_storage(
+                        value,
+                        value_type,
+                        span_of_expr(value),
+                    )?;
                 }
+                let component_exprs: Vec<&Expr> = elements.iter().collect();
+                self.reject_overlapping_checked_components(&component_exprs)?;
                 Ok(self.array_type(element, elements.len() as u32))
             }
             Expr::Tuple(elements, span) => {
                 let mut types = Vec::with_capacity(elements.len());
                 for element in elements {
-                    let ty = self.check_expr(element, false)?;
+                    let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                    self.allow_mutable_borrow_initializer = true;
+                    let checked = self.check_expr(element, false);
+                    self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                    let ty = checked?;
                     if ty == ValueType::Unit {
                         return Err(at(*span, "tuple elements cannot have type `unit`"));
                     }
-                    if matches!(ty, ValueType::MutableReference(_)) {
-                        return Err(at(
-                            *span,
-                            "mutable references cannot be stored in aggregates yet",
-                        ));
-                    }
+                    self.consume_plain_reference_for_storage(element, ty, span_of_expr(element))?;
                     types.push(ty);
                 }
+                let component_exprs: Vec<&Expr> = elements.iter().collect();
+                self.reject_overlapping_checked_components(&component_exprs)?;
                 Ok(self.tuple_type(types))
             }
             Expr::Variable(name, span) => {
@@ -322,13 +358,18 @@ impl Checker {
                             error
                         })?;
                     let expected = self.resolve_type(&field.ty, field.span)?;
-                    let actual = self.check_expr_expected(value, expected)?;
+                    let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                    self.allow_mutable_borrow_initializer = true;
+                    let checked = self.check_expr_expected(value, expected);
+                    self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                    let actual = checked?;
                     self.expect_type(
                         actual,
                         expected,
                         span_of_expr(value),
                         &format!("initializer for field `{field_name}`"),
                     )?;
+                    self.consume_plain_reference_for_storage(value, actual, span_of_expr(value))?;
                 }
                 if fields.len() != declaration.fields.len() {
                     let missing = declaration
@@ -343,6 +384,9 @@ impl Checker {
                         format!("struct `{name}` is missing field(s): {missing}"),
                     ));
                 }
+                let component_exprs: Vec<&Expr> =
+                    fields.iter().map(|(_, value, _)| value).collect();
+                self.reject_overlapping_checked_components(&component_exprs)?;
                 Ok(ValueType::Struct(struct_id))
             }
             Expr::Unary { op, value, span } => {
@@ -391,6 +435,7 @@ impl Checker {
                         return Err(at(*span, "closures cannot capture references"));
                     }
                     let target_type = self.check_place(value, root_type)?;
+                    self.ensure_place_available(value, *span)?;
                     if target_type == ValueType::Unit {
                         return Err(at(*span, "references cannot target `unit`"));
                     }
@@ -473,6 +518,7 @@ impl Checker {
                         ));
                     }
                     let target_type = self.check_place(value, root_type)?;
+                    self.ensure_place_available(value, *span)?;
                     if target_type == ValueType::Unit {
                         return Err(at(*span, "references cannot target `unit`"));
                     }
@@ -538,7 +584,8 @@ impl Checker {
                     );
                 }
                 if matches!(op, UnaryOp::Dereference) {
-                    let reference_type = self.check_expr(value, false)?;
+                    self.ensure_place_available(value, *span)?;
+                    let reference_type = self.check_expr_no_place_move(value, false)?;
                     let target = match reference_type {
                         ValueType::Reference(index) => self.reference_types[index],
                         ValueType::MutableReference(index) => self.mutable_reference_types[index],
@@ -596,14 +643,24 @@ impl Checker {
                     self.nll.link_current(rhs);
                     self.nll.set_current(Some(rhs));
                     let skipped_bindings = self.reference_origins.clone();
-                    Some((join, skipped_bindings))
+                    let skipped_moves = self.move_snapshot();
+                    Some((join, skipped_bindings, skipped_moves))
                 } else {
                     None
                 };
-                let right_type = self.check_expr(right, false)?;
-                if let Some((join, skipped_bindings)) = short_circuit_join {
+                let conditional = short_circuit_join.is_some();
+                if conditional {
+                    self.conditional_depth += 1;
+                }
+                let right_result = self.check_expr(right, false);
+                if conditional {
+                    self.conditional_depth -= 1;
+                }
+                let right_type = right_result?;
+                if let Some((join, skipped_bindings, skipped_moves)) = short_circuit_join {
                     let right_reachable = self.nll.current().is_some();
                     let right_bindings = self.reference_origins.clone();
+                    let right_moves = self.move_snapshot();
                     self.nll.link_current(join);
                     self.nll.set_current(Some(join));
                     let mut branch_bindings = vec![skipped_bindings];
@@ -611,6 +668,11 @@ impl Checker {
                         branch_bindings.push(right_bindings);
                     }
                     self.merge_reference_origins(branch_bindings);
+                    let mut branch_moves = vec![skipped_moves];
+                    if right_reachable {
+                        branch_moves.push(right_moves);
+                    }
+                    self.merge_move_states(branch_moves);
                 }
                 if left_type != right_type {
                     return Err(at(
@@ -834,7 +896,8 @@ impl Checker {
                             format!("function `len` expects 1 argument(s), got {}", args.len()),
                         ));
                     }
-                    let array_type = self.check_expr(&args[0], false)?;
+                    self.ensure_place_available(&args[0], span_of_expr(&args[0]))?;
+                    let array_type = self.check_expr_no_place_move(&args[0], false)?;
                     if !matches!(array_type, ValueType::Array(_) | ValueType::Vector(_)) {
                         return Err(at(
                             span_of_expr(&args[0]),
@@ -885,6 +948,7 @@ impl Checker {
                 self.push_loan_scope();
                 let checked_arguments: Result<(), Diagnostic> = (|| {
                     let mut origins = Vec::with_capacity(args.len());
+                    let mut actuals = Vec::with_capacity(args.len());
                     for (index, (arg, expected)) in args.iter().zip(&params).enumerate() {
                         if let Expr::Unary {
                             op: UnaryOp::BorrowMut,
@@ -926,9 +990,10 @@ impl Checker {
                             origin.as_ref(),
                         )?;
                         origins.push(origin);
+                        actuals.push(actual);
                     }
-                    self.reject_overlapping_reference_arguments(args, &params, &origins)?;
-                    self.record_reference_argument_uses(&origins, &params);
+                    self.reject_overlapping_reference_arguments(args, &actuals, &origins)?;
+                    self.record_reference_argument_uses(&actuals, &origins);
                     if name == "vec_push"
                         && args.len() == 2
                         && let Some(origin) = origins.get(1).cloned().flatten()
@@ -994,6 +1059,7 @@ impl Checker {
                         .last_mut()
                         .unwrap()
                         .insert(param.name.clone(), *ty);
+                    self.initialize_move_binding(lambda_scope, &param.name, *ty)?;
                     if let Some(kind) = match ty {
                         ValueType::Reference(_) => Some(BorrowKind::Shared),
                         ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
@@ -1006,6 +1072,15 @@ impl Checker {
                             .last_mut()
                             .unwrap()
                             .insert(param.name.clone());
+                    } else if self.type_has_references(*ty)? {
+                        let kind = if self.type_has_mutable_references(*ty)? {
+                            BorrowKind::Mutable
+                        } else {
+                            BorrowKind::Shared
+                        };
+                        let provenance = self.parameter_loan(index, None, kind);
+                        self.reference_origins
+                            .insert((lambda_scope, param.name.clone()), provenance);
                     }
                 }
                 let previous_return_type = self.current_return_type;
@@ -1022,6 +1097,7 @@ impl Checker {
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
+                self.clear_move_scope(lambda_scope);
                 self.lambda_scope_boundaries.pop();
                 let captures = self.lambda_capture_scopes.pop().unwrap_or_default();
                 let borrow_snapshot = self
@@ -1086,17 +1162,23 @@ impl Checker {
                     self.nll.link(fork, else_entry);
                 }
                 let snapshot = self.reference_origins.clone();
+                let move_snapshot = self.move_snapshot();
+                self.conditional_depth += 1;
                 self.nll.set_current(Some(then_entry));
                 self.reference_origins = snapshot.clone();
+                self.restore_move_snapshot(&move_snapshot);
                 let (then_type, then_origin) = self.check_block_result(then_block, *span)?;
                 let then_reachable = self.nll.current().is_some();
                 let then_bindings = self.reference_origins.clone();
+                let then_moves = self.move_snapshot();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(else_entry));
                 self.reference_origins = snapshot.clone();
+                self.restore_move_snapshot(&move_snapshot);
                 let (else_type, else_origin) = self.check_block_result(else_block, *span)?;
                 let else_reachable = self.nll.current().is_some();
                 let else_bindings = self.reference_origins.clone();
+                let else_moves = self.move_snapshot();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(join));
                 let mut branch_bindings = Vec::new();
@@ -1107,6 +1189,15 @@ impl Checker {
                     branch_bindings.push(else_bindings);
                 }
                 self.merge_reference_origins(branch_bindings);
+                let mut branch_moves = Vec::new();
+                if then_reachable {
+                    branch_moves.push(then_moves);
+                }
+                if else_reachable {
+                    branch_moves.push(else_moves);
+                }
+                self.merge_move_states(branch_moves);
+                self.conditional_depth -= 1;
                 if then_type != else_type {
                     return Err(at(
                         *span,
@@ -1161,12 +1252,21 @@ impl Checker {
                     (expected, Some(values)) if expected.len() == values.len() => {
                         for (expected, value) in expected.iter().zip(values) {
                             let expected = self.resolve_type(expected, variant.span)?;
-                            let actual = self.check_expr_expected(value, expected)?;
+                            let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                            self.allow_mutable_borrow_initializer = true;
+                            let checked = self.check_expr_expected(value, expected);
+                            self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                            let actual = checked?;
                             self.expect_type(
                                 actual,
                                 expected,
                                 span_of_expr(value),
                                 "enum payload",
+                            )?;
+                            self.consume_plain_reference_for_storage(
+                                value,
+                                actual,
+                                span_of_expr(value),
                             )?;
                         }
                     }
@@ -1186,6 +1286,10 @@ impl Checker {
                             format!("variant `{enum_name}::{variant_name}` requires a payload"),
                         ));
                     }
+                }
+                if let Some(values) = payload {
+                    let component_exprs: Vec<&Expr> = values.iter().collect();
+                    self.reject_overlapping_checked_components(&component_exprs)?;
                 }
                 Ok(ValueType::Enum(enum_id))
             }
@@ -1297,14 +1401,21 @@ impl Checker {
                     break_origins: Vec::new(),
                     continue_origins: Vec::new(),
                     enclosing_scopes: self.scopes.len(),
+                    moves: ownership::LoopMoveContext {
+                        entry: self.move_snapshot(),
+                        breaks: Vec::new(),
+                        continues: Vec::new(),
+                    },
                 });
                 let body_result = self.check_block(body, self.current_return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
                 let body_reachable = self.nll.current().is_some();
+                let body_moves = body_reachable.then(|| self.move_snapshot());
                 self.nll.link_current(entry);
                 self.nll.pop_loop();
                 self.nll.set_current(Some(join));
                 body_result?;
+                self.finish_loop_moves(&context.moves, body_moves.as_ref(), *span)?;
                 let result_type = context.result_type;
                 self.merge_loop_origins(context, snapshot, body_reachable);
                 result_type.ok_or_else(|| {
@@ -1338,6 +1449,7 @@ impl Checker {
         self.push_loan_scope();
         let checked_arguments: Result<(), Diagnostic> = (|| {
             let mut origins = Vec::with_capacity(args.len());
+            let mut actuals = Vec::with_capacity(args.len());
             for (index, (arg, expected)) in args.iter().zip(&shape.params).enumerate() {
                 let previous_shared_borrow_permission = self.allow_shared_borrow;
                 if matches!(*expected, ValueType::Reference(_)) {
@@ -1355,9 +1467,10 @@ impl Checker {
                 let origin = self.reference_origin(arg)?;
                 self.reserve_reference_argument_for_type(arg, *expected, actual, origin.as_ref())?;
                 origins.push(origin);
+                actuals.push(actual);
             }
-            self.reject_overlapping_reference_arguments(args, &shape.params, &origins)?;
-            self.record_reference_argument_uses(&origins, &shape.params);
+            self.reject_overlapping_reference_arguments(args, &actuals, &origins)?;
+            self.record_reference_argument_uses(&actuals, &origins);
             Ok(())
         })();
         self.pop_loan_scope();
@@ -1500,15 +1613,12 @@ impl Checker {
 
     fn record_reference_argument_uses(
         &mut self,
+        actuals: &[ValueType],
         origins: &[Option<ReferenceProvenance>],
-        params: &[ValueType],
     ) {
         let mut loans = Vec::new();
-        for (origin, expected) in origins.iter().zip(params) {
-            if !matches!(
-                expected,
-                ValueType::Reference(_) | ValueType::MutableReference(_)
-            ) {
+        for (origin, actual) in origins.iter().zip(actuals) {
+            if !self.type_has_references(*actual).unwrap_or(false) {
                 continue;
             }
             let Some(origin) = origin else {

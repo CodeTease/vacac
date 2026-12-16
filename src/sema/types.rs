@@ -72,6 +72,7 @@ impl Checker {
                         return Ok(None);
                     };
                     origin.map_places(|place| place.projections.extend(projections.clone()));
+                    origin.clear_owned_capability();
                     return Ok(Some(origin.into_derived()));
                 }
                 Ok(self
@@ -168,9 +169,23 @@ impl Checker {
                     if !self.type_has_references(signature.return_type)? {
                         return Ok(None);
                     }
+                    let return_affine = self.type_needs_move_tracking(signature.return_type)?;
+                    let mut transferred = return_affine;
                     let mut origin: Option<ReferenceProvenance> = None;
-                    for argument in args {
+                    for (index, argument) in args.iter().enumerate() {
                         let argument_origin = self.component_origin(argument)?;
+                        if !argument_origin.sources.is_empty() {
+                            let parameter_moves = signature
+                                .params
+                                .get(index)
+                                .copied()
+                                .map(|parameter| self.type_needs_move_tracking(parameter))
+                                .transpose()?
+                                .unwrap_or(false);
+                            if !parameter_moves || !argument_origin.owned_capability {
+                                transferred = false;
+                            }
+                        }
                         if let Some(origin) = &mut origin {
                             origin.extend(argument_origin);
                         } else {
@@ -182,6 +197,7 @@ impl Checker {
                         .map(|origin| {
                             ReferenceProvenance {
                                 sources: origin.sources,
+                                owned_capability: transferred,
                                 ..ReferenceProvenance::default()
                             }
                             .into_derived()
@@ -210,6 +226,7 @@ impl Checker {
                         // returned reference cannot narrow it.
                         origin
                             .map_places(|place| place.projections.push(BorrowProjection::Unknown));
+                        origin.clear_owned_capability();
                         origin.into_derived()
                     })
                     .or_else(|| Some(ReferenceProvenance::unknown())))
@@ -537,12 +554,6 @@ impl Checker {
                     if element_type == ValueType::Unit {
                         return Err(at(span, "tuple elements cannot have type `unit`"));
                     }
-                    if matches!(element_type, ValueType::MutableReference(_)) {
-                        return Err(at(
-                            span,
-                            "mutable references cannot be stored in aggregates yet",
-                        ));
-                    }
                     types.push(element_type);
                 }
                 if types.is_empty() {
@@ -574,6 +585,12 @@ impl Checker {
             }
             Type::Vector(element) => {
                 let element = self.resolve_array_element(element, span)?;
+                if self.type_has_mutable_references(ValueType::from(element))? {
+                    return Err(at(
+                        span,
+                        "types containing mutable references cannot be stored in vectors",
+                    ));
+                }
                 self.vector_type(element)
             }
             Type::Named(name) => {
@@ -860,19 +877,25 @@ impl Checker {
         })
     }
 
+    fn type_reference_kinds(&mut self, ty: ValueType) -> Result<(bool, bool), Diagnostic> {
+        if !self.reference_checks_in_progress.insert(ty) {
+            return Ok((false, false));
+        }
+        let result = self.type_reference_flags(ty, &mut std::collections::HashSet::new());
+        self.reference_checks_in_progress.remove(&ty);
+        result
+    }
+
     pub(super) fn type_has_references(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
-        Ok(self
-            .type_reference_flags(ty, &mut std::collections::HashSet::new())?
-            .0)
+        let kinds = self.type_reference_kinds(ty)?;
+        Ok(kinds.0 || kinds.1)
     }
 
     pub(super) fn type_has_mutable_references(
         &mut self,
         ty: ValueType,
     ) -> Result<bool, Diagnostic> {
-        Ok(self
-            .type_reference_flags(ty, &mut std::collections::HashSet::new())?
-            .1)
+        Ok(self.type_reference_kinds(ty)?.1)
     }
 
     pub(super) fn type_contains_function(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
@@ -1031,7 +1054,7 @@ impl Checker {
         }
         match ty {
             ValueType::Reference(_) => Ok((true, false)),
-            ValueType::MutableReference(_) => Ok((true, true)),
+            ValueType::MutableReference(_) => Ok((false, true)),
             ValueType::Array(index) => {
                 self.element_reference_flags(self.array_shapes[index].element, visited)
             }
@@ -1088,7 +1111,7 @@ impl Checker {
     ) -> Result<(bool, bool), Diagnostic> {
         match element {
             ArrayElementType::Reference(_) => Ok((true, false)),
-            ArrayElementType::MutableReference(_) => Ok((true, true)),
+            ArrayElementType::MutableReference(_) => Ok((false, true)),
             _ => self.type_reference_flags(ValueType::from(element), visited),
         }
     }
@@ -1384,11 +1407,15 @@ impl Checker {
         {
             return Ok(());
         }
-        if matches!(
-            self.scopes[scope_index].get(name),
-            Some(ValueType::MutableReference(_))
-        ) {
+        let ty = self.scopes[scope_index][name];
+        if matches!(ty, ValueType::MutableReference(_)) {
             return Err(at(_span, "closures cannot capture references"));
+        }
+        if self.type_has_mutable_references(ty)? {
+            return Err(at(
+                _span,
+                "closures cannot capture values containing mutable references",
+            ));
         }
         self.record_lambda_capture(name, scope_index);
         Ok(())
@@ -1640,7 +1667,7 @@ impl Checker {
                 op: UnaryOp::Dereference,
                 value,
                 span,
-            } => match self.check_expr(value, false)? {
+            } => match self.check_expr_no_place_move(value, false)? {
                 ValueType::MutableReference(_) => Ok(true),
                 ValueType::Reference(_) => Ok(false),
                 ValueType::RawPointer(index) => Ok(self.raw_pointer_types[index].1),

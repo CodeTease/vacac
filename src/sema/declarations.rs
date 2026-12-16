@@ -111,13 +111,7 @@ impl Checker {
             let _declared_lifetimes = &declaration.lifetime_params;
             for variant in &declaration.variants {
                 for payload_type in &variant.payload {
-                    let resolved = self.resolve_type(payload_type, variant.span)?;
-                    if self.type_has_mutable_references(resolved)? {
-                        return Err(at(
-                            variant.span,
-                            "mutable references cannot be stored in aggregates yet",
-                        ));
-                    }
+                    let _ = self.resolve_type(payload_type, variant.span)?;
                 }
             }
         }
@@ -128,12 +122,6 @@ impl Checker {
                 let field_type = self.resolve_type(&field.ty, field.span)?;
                 if field_type == ValueType::Unit {
                     return Err(at(field.span, "struct fields cannot have type `unit`"));
-                }
-                if self.type_has_mutable_references(field_type)? {
-                    return Err(at(
-                        field.span,
-                        "mutable references cannot be stored in aggregates yet",
-                    ));
                 }
             }
         }
@@ -215,11 +203,10 @@ impl Checker {
             let return_type = self.resolve_type(&function.return_type, function.span)?;
             let return_lifetime = declared_reference_lifetime(&function.return_type);
             let return_kind = reference_kind(return_type);
-            let param_lifetimes = function
-                .params
-                .iter()
-                .map(|param| declared_reference_lifetime(&param.ty))
-                .collect::<Vec<_>>();
+            let mut param_lifetimes = Vec::with_capacity(function.params.len());
+            for (param, resolved) in function.params.iter().zip(&params) {
+                param_lifetimes.push(self.parameter_reference_lifetimes(&param.ty, *resolved)?);
+            }
             let mut return_parameter_indices = Vec::new();
             if let Some(return_kind) = return_kind {
                 let Some(lifetime) = return_lifetime.as_ref() else {
@@ -237,10 +224,13 @@ impl Checker {
                 return_parameter_indices = param_lifetimes
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, param_lifetime)| {
-                        (param_lifetime.as_ref() == Some(lifetime)
-                            && reference_kind(params[index]) == Some(return_kind))
-                        .then_some(index)
+                    .filter_map(|(index, param_lifetimes)| {
+                        param_lifetimes
+                            .iter()
+                            .any(|(param_lifetime, kind)| {
+                                param_lifetime == lifetime && *kind == return_kind
+                            })
+                            .then_some(index)
                     })
                     .collect();
                 if return_parameter_indices.is_empty() {
@@ -767,6 +757,87 @@ impl Checker {
         }
     }
 
+    fn parameter_reference_lifetimes(
+        &mut self,
+        ty: &Type,
+        resolved: ValueType,
+    ) -> Result<Vec<(String, BorrowKind)>, Diagnostic> {
+        if let Some(lifetime) = declared_reference_lifetime(ty)
+            && let Some(kind) = reference_kind(resolved)
+        {
+            return Ok(vec![(lifetime, kind)]);
+        }
+        let mut visited = std::collections::HashSet::new();
+        let mut result = self.collect_type_reference_lifetimes(ty, &mut visited);
+        result.sort_by(|left, right| {
+            left.0.cmp(&right.0).then_with(|| {
+                matches!(left.1, BorrowKind::Mutable).cmp(&matches!(right.1, BorrowKind::Mutable))
+            })
+        });
+        result.dedup();
+        Ok(result)
+    }
+
+    fn collect_type_reference_lifetimes(
+        &mut self,
+        ty: &Type,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Vec<(String, BorrowKind)> {
+        let mut result = Vec::new();
+        match ty {
+            Type::Reference(_, Some(lifetime)) => {
+                result.push((lifetime.clone(), BorrowKind::Shared));
+            }
+            Type::MutableReference(_, Some(lifetime)) => {
+                result.push((lifetime.clone(), BorrowKind::Mutable));
+            }
+            Type::Tuple(elements) => {
+                for element in elements {
+                    result.extend(self.collect_type_reference_lifetimes(element, visited));
+                }
+            }
+            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
+                result.extend(self.collect_type_reference_lifetimes(element, visited));
+            }
+            Type::Named(name) | Type::Applied(name, _) => {
+                let aggregate = self
+                    .struct_ids
+                    .get(name)
+                    .copied()
+                    .map(ValueType::Struct)
+                    .or_else(|| self.enum_ids.get(name).copied().map(ValueType::Enum));
+                let Some(aggregate) = aggregate else {
+                    return result;
+                };
+                if !visited.insert(aggregate) {
+                    return result;
+                }
+                match aggregate {
+                    ValueType::Struct(index) => {
+                        let fields = self.structs[index].fields.clone();
+                        for field in fields {
+                            result
+                                .extend(self.collect_type_reference_lifetimes(&field.ty, visited));
+                        }
+                    }
+                    ValueType::Enum(index) => {
+                        let variants = self.enums[index].variants.clone();
+                        for variant in variants {
+                            for payload in variant.payload {
+                                result.extend(
+                                    self.collect_type_reference_lifetimes(&payload, visited),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        result
+    }
+
     pub(super) fn check_function(&mut self, function: &Function) -> Result<(), Diagnostic> {
         self.current_function_owner = function.name.clone();
         self.scopes.clear();
@@ -780,6 +851,8 @@ impl Checker {
         self.loop_scopes.clear();
         self.loop_contexts.clear();
         self.nll.reset();
+        self.reset_move_state();
+        self.detached_loans.clear();
         self.scopes.push(HashMap::new());
         self.immutable_scopes.push(std::collections::HashSet::new());
         self.loop_scopes.push(std::collections::HashSet::new());
@@ -792,6 +865,7 @@ impl Checker {
         for (parameter_index, param) in function.params.iter().enumerate() {
             let ty = self.resolve_type(&param.ty, param.span)?;
             self.scopes[0].insert(param.name.clone(), ty);
+            self.initialize_move_binding(0, &param.name, ty)?;
             if let Some(kind) = reference_kind(ty) {
                 let provenance = self.parameter_loan(
                     parameter_index,
@@ -801,7 +875,20 @@ impl Checker {
                 self.reference_origins
                     .insert((0, param.name.clone()), provenance);
             } else if self.type_has_references(ty)? {
-                let provenance = self.parameter_loan(parameter_index, None, BorrowKind::Shared);
+                let kind = if self.type_has_mutable_references(ty)? {
+                    BorrowKind::Mutable
+                } else {
+                    BorrowKind::Shared
+                };
+                let declared = self.parameter_reference_lifetimes(&param.ty, ty)?;
+                let mut names = Vec::new();
+                for (lifetime, _) in declared {
+                    if !names.contains(&lifetime) {
+                        names.push(lifetime);
+                    }
+                }
+                let lifetime = (names.len() == 1).then(|| names.remove(0));
+                let provenance = self.parameter_loan(parameter_index, lifetime, kind);
                 self.reference_origins
                     .insert((0, param.name.clone()), provenance);
             }

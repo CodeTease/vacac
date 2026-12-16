@@ -56,7 +56,10 @@ impl Checker {
         let fork = self.nll.current();
         let join = self.nll.new_node();
         let snapshot = self.reference_origins.clone();
+        let move_snapshot = self.move_snapshot();
+        self.conditional_depth += 1;
         let mut arm_origins = Vec::new();
+        let mut arm_moves = Vec::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut bindings = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -84,13 +87,15 @@ impl Checker {
             }
             self.nll.set_current(Some(arm_entry));
             self.reference_origins = snapshot.clone();
-            let (actual, origin) =
+            self.restore_move_snapshot(&move_snapshot);
+            let (actual, origin, moves_after_arm) =
                 self.check_match_arm_body(arm, bindings, value_origin.clone())?;
             let arm_reachable = self.nll.current().is_some();
             let origins_after_arm = self.reference_origins.clone();
             self.nll.link_current(join);
             if arm_reachable {
                 arm_origins.push(origins_after_arm);
+                arm_moves.push(moves_after_arm);
             }
             result_origins.push(origin);
             if let Some(expected) = result_type {
@@ -101,6 +106,8 @@ impl Checker {
             rows.push(vec![row]);
         }
         self.merge_reference_origins(arm_origins);
+        self.merge_move_states(arm_moves);
+        self.conditional_depth -= 1;
         self.nll.set_current(Some(join));
         let exhaustive = !self
             .is_useful(
@@ -140,7 +147,7 @@ impl Checker {
         arm: &MatchArm,
         bindings: Vec<(String, ValueType)>,
         value_origin: Option<ReferenceProvenance>,
-    ) -> Result<(ValueType, ReferenceProvenance), Diagnostic> {
+    ) -> Result<(ValueType, ReferenceProvenance, ownership::MoveState), Diagnostic> {
         let arm_scope = self.scopes.len();
         for (name, _) in &bindings {
             self.nll.record_def(arm_scope, name);
@@ -148,6 +155,10 @@ impl Checker {
         self.scopes
             .push(bindings.into_iter().collect::<HashMap<_, _>>());
         let arm_scope = self.scopes.len() - 1;
+        let bound_types = self.scopes[arm_scope].clone();
+        for (name, ty) in bound_types {
+            self.initialize_move_binding(arm_scope, &name, ty)?;
+        }
         self.immutable_scopes.push(std::collections::HashSet::new());
         self.loop_scopes.push(std::collections::HashSet::new());
         self.push_loan_scope();
@@ -160,7 +171,14 @@ impl Checker {
                     || (!origin.sources.is_empty() && self.type_contains_function(ty)?)
                     || matches!(ty, ValueType::Vector(_))
                 {
-                    let bound = self.bind_reference(origin, BorrowKind::Shared, arm.span)?;
+                    let bound = if origin.owned_capability {
+                        // The match consumed the scrutinee, so its capability
+                        // moves to the pattern binding instead of becoming a
+                        // second child loan of the dying source.
+                        origin
+                    } else {
+                        self.bind_reference(origin, BorrowKind::Shared, arm.span)?
+                    };
                     self.reference_origins
                         .insert((arm_scope, name.clone()), bound.clone());
                     self.nll_record_reference_binding(arm_scope, &name, &bound);
@@ -187,13 +205,15 @@ impl Checker {
             }
             Ok((ty, origin))
         });
+        let moves_after_arm = self.move_snapshot();
         self.scopes.pop();
         self.immutable_scopes.pop();
         self.loop_scopes.pop();
         self.pop_loan_scope();
         self.reference_origins
             .retain(|(scope, _), _| *scope < arm_scope);
-        result
+        self.clear_move_scope(arm_scope);
+        result.map(|(ty, origin)| (ty, origin, moves_after_arm))
     }
 
     pub(super) fn pattern_origins(

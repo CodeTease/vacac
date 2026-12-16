@@ -1332,11 +1332,6 @@ fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
         "cannot return a value containing a reference to a local binding",
     );
     assert_compile_error(
-        "struct Holder { reference: &mut i64 } fn main() -> i64 { 0 }",
-        "references-mutable-aggregate-field",
-        "mutable references cannot be stored in aggregates yet",
-    );
-    assert_compile_error(
         "fn leak() -> fn() -> i64 { let value = 1; const reference = &value; fn() -> i64 { *reference } } fn main() -> i64 { 0 }",
         "references-closure-aggregate-escape",
         "closures that capture references cannot escape their source scope",

@@ -123,6 +123,7 @@ impl Checker {
             }
             source.as_derived();
         });
+        provenance.mark_owned_capability();
         Ok(provenance)
     }
 
@@ -265,6 +266,7 @@ impl Checker {
         mode: AccessMode,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        let owned_loans = provenance.referenced_loans();
         for source in &provenance.sources {
             let Some(place) = source.place() else {
                 if matches!(source, ReferenceSource::Static) {
@@ -277,7 +279,7 @@ impl Checker {
             };
             let mut place = place.clone();
             place.projections.extend_from_slice(projections);
-            let candidates = self.reference_conflict_candidates(&place, source.loans(), mode);
+            let candidates = self.reference_conflict_candidates(&place, &owned_loans, mode);
             if !candidates.is_empty() {
                 let name = place.root_name().to_owned();
                 self.nll
@@ -352,7 +354,8 @@ impl Checker {
         let Some((reference, projections)) = self.reborrow_parts(expr, true)? else {
             return Ok(None);
         };
-        let reference_type = self.check_expr(reference, false)?;
+        self.ensure_place_available(reference, span)?;
+        let reference_type = self.check_expr_no_place_move(reference, false)?;
         let (target, provenance, kind) = match reference_type {
             ValueType::Reference(index) => {
                 let target = self.reference_types[index];
@@ -491,29 +494,26 @@ impl Checker {
     fn reject_overlapping_reference_arguments_with(
         &mut self,
         args: &[Expr],
-        params: &[ValueType],
+        types: &[ValueType],
         origins: &[Option<ReferenceProvenance>],
         conservative: bool,
     ) -> Result<(), Diagnostic> {
         debug_assert_eq!(args.len(), origins.len());
         for later in 0..args.len() {
-            let later_expected = params.get(later).copied();
-            let later_mutable = matches!(later_expected, Some(ValueType::MutableReference(_)));
-            let later_reference = matches!(
-                later_expected,
-                Some(ValueType::Reference(_) | ValueType::MutableReference(_))
-            );
+            let Some(later_type) = types.get(later).copied() else {
+                continue;
+            };
+            let later_mutable = self.type_has_mutable_references(later_type)?;
+            let later_reference = self.type_has_references(later_type)?;
             if !later_reference {
                 continue;
             }
             for earlier in 0..later {
-                let earlier_expected = params.get(earlier).copied();
-                let earlier_mutable =
-                    matches!(earlier_expected, Some(ValueType::MutableReference(_)));
-                let earlier_reference = matches!(
-                    earlier_expected,
-                    Some(ValueType::Reference(_) | ValueType::MutableReference(_))
-                );
+                let Some(earlier_type) = types.get(earlier).copied() else {
+                    continue;
+                };
+                let earlier_mutable = self.type_has_mutable_references(earlier_type)?;
+                let earlier_reference = self.type_has_references(earlier_type)?;
                 if !earlier_reference || (!earlier_mutable && !later_mutable) {
                     continue;
                 }
@@ -537,6 +537,57 @@ impl Checker {
         Ok(())
     }
 
+    pub(super) fn reject_overlapping_checked_components(
+        &mut self,
+        expressions: &[&Expr],
+    ) -> Result<(), Diagnostic> {
+        let mut components = Vec::new();
+        for expression in expressions {
+            let key = *expression as *const Expr;
+            let Some(ty) = self.checked_expression_types.get(&key).copied() else {
+                continue;
+            };
+            let origin = self.reference_origin(expression)?;
+            components.push((*expression, ty, origin));
+        }
+        self.reject_overlapping_reference_components(&components)
+    }
+
+    /// Reject overlapping mutable capabilities assembled into one aggregate.
+    /// Checking each fresh borrow on its own cannot see another borrow that is
+    /// evaluated in the same constructor before the aggregate owns it.
+    pub(super) fn reject_overlapping_reference_components(
+        &mut self,
+        components: &[(&Expr, ValueType, Option<ReferenceProvenance>)],
+    ) -> Result<(), Diagnostic> {
+        for later in 0..components.len() {
+            let (later_expr, later_type, later_origin) = &components[later];
+            let later_mutable = self.type_has_mutable_references(*later_type)?;
+            let later_reference = self.type_has_references(*later_type)?;
+            if !later_reference {
+                continue;
+            }
+            for (_, earlier_type, earlier_origin) in components.iter().take(later) {
+                let earlier_mutable = self.type_has_mutable_references(*earlier_type)?;
+                let earlier_reference = self.type_has_references(*earlier_type)?;
+                if !earlier_reference || (!earlier_mutable && !later_mutable) {
+                    continue;
+                }
+                let overlaps = match (earlier_origin, later_origin) {
+                    (Some(earlier), Some(later)) => Self::provenance_may_overlap(earlier, later),
+                    _ => true,
+                };
+                if overlaps {
+                    self.nll.record_unconditional_conflict(
+                        span_of_expr(later_expr),
+                        ConflictKind::OverlappingAggregate,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn reject_known_overlapping_reference_arguments(
         &mut self,
         args: &[Expr],
@@ -552,10 +603,10 @@ impl Checker {
     pub(super) fn reject_overlapping_reference_arguments(
         &mut self,
         args: &[Expr],
-        params: &[ValueType],
+        types: &[ValueType],
         origins: &[Option<ReferenceProvenance>],
     ) -> Result<(), Diagnostic> {
-        self.reject_overlapping_reference_arguments_with(args, params, origins, true)
+        self.reject_overlapping_reference_arguments_with(args, types, origins, true)
     }
 }
 

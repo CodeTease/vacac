@@ -215,6 +215,8 @@ impl<'ctx> Codegen<'ctx> {
                         } | Expr::Call { .. }
                             | Expr::If { .. }
                             | Expr::Match { .. }
+                            | Expr::Field { .. }
+                            | Expr::Index { .. }
                     )
                 {
                     return Err(Diagnostic::at(
