@@ -1894,7 +1894,8 @@ static void collect_minor(CollectionReason reason, Object *protected,
 static int minor_work_is_bounded(void) {
     /* Large scan-expensive objects already bypass the nursery. Keep the minor
      * worklist, remembered set, dirty set, and weak-slot registry bounded as
-     * well; every minor walks all weak slots, including old targets. */
+     * well; every minor walks all weak slots, including old targets, so every
+     * call site must gate collect_minor on this check. */
     return young_count + remembered_count + dirty_count + weak_slot_count
            <= 4096;
 }
@@ -1981,7 +1982,7 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
         collect_major_complete(GC_REASON_STRESS, protected, protected_second);
         stressed = 1;
     } else if (!stressed && stress_minor && generational && phase == GC_IDLE
-               && young_objects) {
+               && young_objects && minor_work_is_bounded()) {
         collect_minor(GC_REASON_STRESS, protected, protected_second);
     }
     if (!stressed && phase == GC_IDLE) {
