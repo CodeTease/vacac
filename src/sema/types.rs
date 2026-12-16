@@ -1098,9 +1098,23 @@ impl Checker {
         ty: ValueType,
         visited: &mut std::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
+        if self.reference_targets_in_progress.contains(&ty) {
+            return Ok(true);
+        }
         if !visited.insert(ty) {
             return Ok(true);
         }
+        self.reference_targets_in_progress.insert(ty);
+        let result = self.reference_target_is_supported_inner(ty, visited);
+        self.reference_targets_in_progress.remove(&ty);
+        result
+    }
+
+    fn reference_target_is_supported_inner(
+        &mut self,
+        ty: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
         match ty {
             ValueType::Vector(_) => Ok(false),
             ValueType::Array(index) => {

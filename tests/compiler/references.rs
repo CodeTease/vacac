@@ -1887,3 +1887,18 @@ fn short_circuit_operands_merge_skipped_right_origins() {
         "cannot return a value containing a reference to a local binding",
     );
 }
+
+#[test]
+fn self_referential_reference_fields_do_not_recurse() {
+    let result = compile_and_run(
+        r#"
+        struct Node { next: &Node }
+        struct ArrayNode { next: [&ArrayNode; 2] }
+        struct TupleNode { next: (&TupleNode, i64) }
+        enum ListNode { Cons(&ListNode), Nil }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-self-referential-targets",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}

@@ -180,6 +180,7 @@ struct Codegen<'ctx> {
     function_shape_ids: HashMap<FunctionShape, usize>,
     reference_types: Vec<ValueType>,
     reference_type_ids: HashMap<ValueType, usize>,
+    reference_targets_in_progress: std::collections::HashSet<ValueType>,
     mutable_reference_types: Vec<ValueType>,
     mutable_reference_type_ids: HashMap<ValueType, usize>,
     weak_types: Vec<ValueType>,
