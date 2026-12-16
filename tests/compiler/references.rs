@@ -1842,3 +1842,19 @@ fn captured_assignments_preserve_outer_reference_origins() {
         "closures that capture references cannot escape their source scope",
     );
 }
+
+#[test]
+fn vector_places_through_parameters_reject_reference_stores() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        struct Boxed { values: Vec<Holder> }
+        fn store(target: Boxed, source: &i64) -> unit {
+            target.values[0] = Holder { reference: source };
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-vector-field-parameter-store",
+        "cannot assign a reference-bearing value through a vector parameter",
+    );
+}

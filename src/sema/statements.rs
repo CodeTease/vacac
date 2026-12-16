@@ -501,6 +501,7 @@ impl Checker {
                         value,
                         target_type,
                         through_pointer,
+                        vector_place,
                         destination_origin.as_ref(),
                         *span,
                     )?;
@@ -532,6 +533,7 @@ impl Checker {
                     value,
                     target_type,
                     through_pointer,
+                    vector_place,
                     destination_origin.as_ref(),
                     *span,
                 )?;
@@ -843,6 +845,7 @@ impl Checker {
         value: &Expr,
         target_type: ValueType,
         through_pointer: bool,
+        crosses_vector: bool,
         destination: Option<&ReferenceProvenance>,
         span: Span,
     ) -> Result<(), Diagnostic> {
@@ -871,7 +874,10 @@ impl Checker {
         let Some(provenance) = value_origin else {
             return Ok(());
         };
-        if !through_pointer && scope == 0 && matches!(root_type, ValueType::Vector(_)) {
+        if !through_pointer
+            && scope == 0
+            && (crosses_vector || matches!(root_type, ValueType::Vector(_)))
+        {
             return Err(at(
                 span,
                 "cannot assign a reference-bearing value through a vector parameter",
