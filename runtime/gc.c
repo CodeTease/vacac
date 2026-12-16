@@ -2103,8 +2103,8 @@ void *vaca_gc_weak_new(const void *pointer) {
         sweep_rescue(target);
     }
     /* Keep the target alive if creating the slot triggers a collection. */
-    WeakSlot *slot = (WeakSlot *)allocate(sizeof(*slot), NULL, target, NULL,
-                                          OBJECT_WEAK_SLOT)->data;
+    Object *object = allocate(sizeof(WeakSlot), NULL, target, NULL, 0);
+    WeakSlot *slot = (WeakSlot *)object->data;
     size_t offset = (size_t)((const unsigned char *)pointer
                              - (const unsigned char *)target->data);
     assert(offset < target->size);
@@ -2117,6 +2117,9 @@ void *vaca_gc_weak_new(const void *pointer) {
     }
     weak_slots = slot;
     ++weak_slot_count;
+    /* Only mark the object as a registered weak slot once its payload and
+     * list links are initialized. */
+    object->pins_and_flags |= OBJECT_WEAK_SLOT;
     return slot;
 }
 
