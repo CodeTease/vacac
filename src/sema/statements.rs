@@ -381,10 +381,14 @@ impl Checker {
                         if let Some(provenance) = value_origin {
                             self.validate_assignment_origin(&provenance, scope, *span)?;
                             let bound = self.bind_assignment_reference(provenance, *span)?;
-                            self.reference_origins
-                                .insert((scope, name.clone()), bound.clone());
-                            self.nll_record_reference_binding(scope, name, &bound);
-                        } else {
+                            if captured {
+                                self.extend_reference_origin(scope, name, &bound);
+                            } else {
+                                self.reference_origins
+                                    .insert((scope, name.clone()), bound.clone());
+                                self.nll_record_reference_binding(scope, name, &bound);
+                            }
+                        } else if !captured {
                             self.reference_origins
                                 .insert((scope, name.clone()), ReferenceProvenance::unknown());
                         }
@@ -401,8 +405,14 @@ impl Checker {
                     && let Some((scope, _)) = self.lookup_local_with_scope(name)
                 {
                     self.nll_record_local_def(scope, name);
-                    self.reference_origins
-                        .insert((scope, name.clone()), value_origin.unwrap_or_default());
+                    if captured {
+                        if let Some(provenance) = value_origin {
+                            self.extend_reference_origin(scope, name, &provenance);
+                        }
+                    } else {
+                        self.reference_origins
+                            .insert((scope, name.clone()), value_origin.unwrap_or_default());
+                    }
                 }
                 Ok(false)
             }

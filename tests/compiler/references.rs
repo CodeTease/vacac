@@ -1805,3 +1805,40 @@ fn local_functions_named_like_weak_builtins_do_not_forward_origins() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn captured_assignments_preserve_outer_reference_origins() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        fn leak() -> Holder {
+            let value = 42;
+            let holder = Holder { reference: &value };
+            let write: fn(&i64) -> i64 = fn(source: &i64) -> i64 {
+                holder = Holder { reference: source };
+                0
+            };
+            holder
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-captured-aggregate-assignment-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_compile_error(
+        r#"
+        fn leak() -> fn() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let callback: fn() -> i64 = fn() -> i64 { *reference };
+            fn() -> i64 {
+                callback = fn() -> i64 { 0 };
+                callback()
+            }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-captured-function-assignment-origin",
+        "closures that capture references cannot escape their source scope",
+    );
+}
