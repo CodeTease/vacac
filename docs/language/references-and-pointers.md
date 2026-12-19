@@ -48,6 +48,18 @@ Calls that return references conservatively propagate every argument correspondi
 
 Function values and lambdas may also return references. A function type `fn(&'a T) -> &'a T` names a return lifetime tied to a parameter; when the return lifetime is elided (`fn(&T) -> &T`), the type is accepted when at least one parameter carries a reference of the same kind. A `'static` reference result is not supported. Named functions with named-lifetime reference returns can be used as function values. A lambda may return a reference obtained from one of its own parameters; returning a reference to a captured binding, a local, or static storage is rejected. Function types erase lifetime names, so an indirect call conservatively treats every reference argument of the result's kind as a possible origin. This keeps those arguments loaned until the result's last use and can be more restrictive than a direct call to the same signature; give the relevant parameters one lifetime when returning an indirect call result from a lifetime-generic function.
 
+```vaca
+fn apply<'a>(function: fn(&'a i64) -> &'a i64, value: &'a i64) -> &'a i64 {
+    function(value)
+}
+
+fn main() -> i64 {
+    let answer = 42;
+    let identity = fn(value: &i64) -> &i64 { value };
+    *apply(identity, &answer) - 42
+}
+```
+
 ## Reference limitations
 
 Shared references (`&T`) may now be stored in structs, enums, tuples, fixed
