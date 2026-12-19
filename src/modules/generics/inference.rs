@@ -29,6 +29,9 @@ impl Specializer {
             (Type::Vector(pattern), Type::Vector(actual)) => {
                 self.unify(pattern, actual, substitutions, span)
             }
+            (Type::Weak(pattern), Type::Weak(actual)) => {
+                self.unify(pattern, actual, substitutions, span)
+            }
             (Type::Reference(pattern, _), Type::Reference(actual, _)) => {
                 // Lifetimes are checked on the original function signature by
                 // sema. Generic specialization only needs to infer the
@@ -74,6 +77,13 @@ impl Specializer {
                 "generic tuple argument arities do not match",
             )),
             (Type::Applied(pattern_name, pattern_args), Type::Named(actual_name)) => {
+                let pattern_args = pattern_args
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .collect::<Vec<_>>();
+                if pattern_name == actual_name && pattern_args.is_empty() {
+                    return Ok(());
+                }
                 let instance = self
                     .struct_instances
                     .get(actual_name)
@@ -105,7 +115,28 @@ impl Specializer {
                 Type::Applied(pattern_name, pattern_args),
                 Type::Applied(actual_name, actual_args),
             ) => {
-                if pattern_name != actual_name || pattern_args.len() != actual_args.len() {
+                let pattern_args = pattern_args
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .collect::<Vec<_>>();
+                let actual_args = actual_args
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .collect::<Vec<_>>();
+                let instance = |name: &str| {
+                    self.struct_instances
+                        .get(name)
+                        .or_else(|| self.enum_instances.get(name))
+                };
+                let (pattern_template, pattern_args) = match instance(pattern_name) {
+                    Some((template, arguments)) => (template.as_str(), arguments.iter().collect()),
+                    None => (pattern_name.as_str(), pattern_args),
+                };
+                let (actual_template, actual_args) = match instance(actual_name) {
+                    Some((template, arguments)) => (template.as_str(), arguments.iter().collect()),
+                    None => (actual_name.as_str(), actual_args),
+                };
+                if pattern_template != actual_template || pattern_args.len() != actual_args.len() {
                     return Err(Diagnostic::at(
                         span.into(),
                         format!(
@@ -572,6 +603,8 @@ pub(super) fn type_key(ty: &Type) -> String {
         Type::Str => "str".into(),
         Type::Unit => "unit".into(),
         Type::Named(name) | Type::Parameter(name) => name.clone(),
+        Type::Lifetime(name) => format!("'{name}"),
+        Type::Weak(element) => format!("Weak<{}>", type_key(element)),
         Type::SelfType => "Self".into(),
         Type::Applied(name, arguments) => format!(
             "{name}<{}>",

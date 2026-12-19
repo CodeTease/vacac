@@ -22,6 +22,7 @@ enum ValueType {
     Function(usize),
     Reference(usize),
     MutableReference(usize),
+    Weak(usize),
     RawPointer(usize),
 }
 
@@ -50,9 +51,27 @@ struct Signature {
     return_parameter_indices: Vec<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+type OriginSite = (Option<usize>, usize, usize);
+type BindingOrigins = HashMap<(usize, String), ReferenceProvenance>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum OriginComponent {
+    Field(String),
+    Element(usize),
+    Payload(String, usize),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ReferenceProvenance {
     sources: Vec<ReferenceSource>,
+    components: Option<HashMap<OriginComponent, Self>>,
+    // A definite allocation site for a vector handle. Copies preserve this
+    // identity; merging different or opaque handles discards it.
+    vector_site: Option<OriginSite>,
+    // True when the final loan on each source is the capability owned by this
+    // value rather than an ancestor loan. Binding a moved value replaces that
+    // capability with a fresh loan for its new owner.
+    owned_capability: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,27 +121,29 @@ enum ReferenceSource {
         derived: bool,
     },
     Unknown,
+    /// A reference into immutable global/static storage.
+    Static,
 }
 
 impl ReferenceSource {
     fn loans(&self) -> &[usize] {
         match self {
             Self::Parameter { loans, .. } | Self::Borrowed { loans, .. } => loans,
-            Self::Unknown => &[],
+            Self::Unknown | Self::Static => &[],
         }
     }
 
     fn loans_mut(&mut self) -> Option<&mut Vec<usize>> {
         match self {
             Self::Parameter { loans, .. } | Self::Borrowed { loans, .. } => Some(loans),
-            Self::Unknown => None,
+            Self::Unknown | Self::Static => None,
         }
     }
 
     fn place(&self) -> Option<&BorrowPlace> {
         match self {
             Self::Parameter { place, .. } | Self::Borrowed { place, .. } => Some(place),
-            Self::Unknown => None,
+            Self::Unknown | Self::Static => None,
         }
     }
 
@@ -142,6 +163,7 @@ impl ReferenceProvenance {
                 place: BorrowPlace::parameter(callable, index),
                 loans: vec![loan_id],
             }],
+            ..Self::default()
         }
     }
 
@@ -152,48 +174,227 @@ impl ReferenceProvenance {
                 loans: Vec::new(),
                 derived: false,
             }],
+            ..Self::default()
+        }
+    }
+
+    fn statically_borrowed() -> Self {
+        Self {
+            sources: vec![ReferenceSource::Static],
+            ..Self::default()
         }
     }
 
     fn unknown() -> Self {
         Self {
             sources: vec![ReferenceSource::Unknown],
+            ..Self::default()
         }
     }
 
+    fn product(components: HashMap<OriginComponent, Self>) -> Self {
+        let mut result = Self::default();
+        for child in components.values() {
+            result.include_sources(child.sources.iter().cloned());
+        }
+        result.components = Some(components);
+        result
+    }
+
+    fn project(&self, component: &OriginComponent) -> Self {
+        match &self.components {
+            Some(components) => {
+                let mut origin = components.get(component).cloned().unwrap_or_default();
+                // Projected handles can be replaced by a write through another
+                // place. Use the conservative alias check for those handles.
+                origin.vector_site = None;
+                origin
+            }
+            None => Self {
+                sources: self.sources.clone(),
+                owned_capability: self.owned_capability,
+                ..Self::default()
+            },
+        }
+    }
+
+    fn mark_owned_capability(&mut self) {
+        self.owned_capability = true;
+        if let Some(children) = &mut self.components {
+            for child in children.values_mut() {
+                child.mark_owned_capability();
+            }
+        }
+    }
+
+    fn clear_owned_capability(&mut self) {
+        self.owned_capability = false;
+        if let Some(children) = &mut self.components {
+            for child in children.values_mut() {
+                child.clear_owned_capability();
+            }
+        }
+    }
+
+    /// Remove each owned capability loan before a moved value is rebound. The
+    /// remaining earlier loans are ancestors that must stay live, such as the
+    /// parent of a reborrow stored inside the moved aggregate.
+    fn strip_owned_capabilities(&mut self) {
+        if self.owned_capability {
+            for source in &mut self.sources {
+                if let Some(loans) = source.loans_mut() {
+                    loans.pop();
+                }
+            }
+            self.owned_capability = false;
+        }
+        if let Some(children) = &mut self.components {
+            for child in children.values_mut() {
+                child.strip_owned_capabilities();
+            }
+        }
+    }
+
+    /// Remove the origin at `path` from a product-origin and return it. The
+    /// flat source list is rebuilt from the remaining components so a detached
+    /// mutable-reference capability no longer keeps its old loan alive through
+    /// this binding.
+    fn take_component_path(&mut self, path: &[OriginComponent]) -> Option<Self> {
+        let components = self.components.as_mut()?;
+        let (first, rest) = path.split_first()?;
+        let removed = if rest.is_empty() {
+            components.remove(first)
+        } else {
+            components.get_mut(first).and_then(|child| {
+                let removed = child.take_component_path(rest)?;
+                Some(removed)
+            })
+        }?;
+        let remaining: Vec<ReferenceSource> = components
+            .values()
+            .flat_map(|child| child.sources.iter().cloned())
+            .collect();
+        self.sources.clear();
+        self.include_sources(remaining);
+        Some(removed)
+    }
+
+    fn set_component_path(&mut self, path: &[OriginComponent], origin: Self) {
+        let Some((first, rest)) = path.split_first() else {
+            *self = origin;
+            return;
+        };
+        if self.components.is_none() {
+            self.include_sources(origin.sources);
+            return;
+        }
+        let components = self.components.as_mut().unwrap();
+        if rest.is_empty() {
+            components.insert(first.clone(), origin);
+        } else {
+            let child = components.entry(first.clone()).or_default();
+            child.set_component_path(rest, origin);
+        }
+        let remaining: Vec<ReferenceSource> = components
+            .values()
+            .flat_map(|child| child.sources.iter().cloned())
+            .collect();
+        self.sources.clear();
+        self.include_sources(remaining);
+    }
+
+    fn referenced_loans(&self) -> Vec<usize> {
+        let mut loans = Vec::new();
+        for source in &self.sources {
+            for &loan in source.loans() {
+                if !loans.contains(&loan) {
+                    loans.push(loan);
+                }
+            }
+        }
+        if let Some(components) = &self.components {
+            for child in components.values() {
+                for loan in child.referenced_loans() {
+                    if !loans.contains(&loan) {
+                        loans.push(loan);
+                    }
+                }
+            }
+        }
+        loans
+    }
+
     fn extend(&mut self, other: Self) {
-        for source in other.sources {
+        let merged_owned = if self.sources.is_empty() && self.components.is_none() {
+            other.owned_capability
+        } else {
+            self.owned_capability && other.owned_capability
+        };
+        if self.vector_site != other.vector_site {
+            self.vector_site = None;
+        }
+        match (&mut self.components, other.components) {
+            (Some(left), Some(right)) => {
+                for (key, child) in right {
+                    left.entry(key)
+                        .and_modify(|existing| existing.extend(child.clone()))
+                        .or_insert(child);
+                }
+            }
+            (None, Some(right)) if self.sources.is_empty() => self.components = Some(right),
+            (Some(_), None) if !other.sources.is_empty() => self.components = None,
+            _ => {}
+        }
+        self.include_sources(other.sources);
+        self.owned_capability = merged_owned;
+    }
+
+    fn include_sources(&mut self, sources: impl IntoIterator<Item = ReferenceSource>) {
+        for source in sources {
             if !self.sources.contains(&source) {
                 self.sources.push(source);
             }
         }
     }
 
-    fn map_places(&mut self, mut map: impl FnMut(&mut BorrowPlace)) {
-        for source in &mut self.sources {
-            match source {
-                ReferenceSource::Parameter { place, .. }
-                | ReferenceSource::Borrowed { place, .. } => map(place),
-                ReferenceSource::Unknown => {}
+    fn for_each_source(&mut self, visit: &mut impl FnMut(&mut ReferenceSource)) {
+        self.sources.iter_mut().for_each(&mut *visit);
+        if let Some(children) = &mut self.components {
+            for child in children.values_mut() {
+                child.for_each_source(visit);
             }
         }
+    }
+
+    fn map_places(&mut self, mut map: impl FnMut(&mut BorrowPlace)) {
+        self.for_each_source(&mut |source| match source {
+            ReferenceSource::Parameter { place, .. } | ReferenceSource::Borrowed { place, .. } => {
+                map(place)
+            }
+            ReferenceSource::Unknown | ReferenceSource::Static => {}
+        });
     }
 
     /// Forget loans that ended with a block scope. Keep every source place and
     /// the loans inherited from enclosing scopes, so origins that escape an
     /// `if`/`match` still block their actual ancestors.
     fn remove_loans(&mut self, exited: &[usize]) {
-        for source in &mut self.sources {
+        let mut lost_owned_capability = false;
+        self.for_each_source(&mut |source| {
             if let Some(loans) = source.loans_mut() {
+                if loans.last().is_some_and(|loan| exited.contains(loan)) {
+                    lost_owned_capability = true;
+                }
                 loans.retain(|loan| !exited.contains(loan));
             }
+        });
+        if lost_owned_capability {
+            self.clear_owned_capability();
         }
     }
 
     fn into_derived(mut self) -> Self {
-        for source in &mut self.sources {
-            source.as_derived();
-        }
+        self.for_each_source(&mut ReferenceSource::as_derived);
         self
     }
 
@@ -293,12 +494,20 @@ struct Checker {
     next_loan_id: usize,
     current_callable_id: usize,
     next_callable_id: usize,
-    reference_origins: HashMap<(usize, String), ReferenceProvenance>,
+    reference_origins: BindingOrigins,
+    reference_targets_in_progress: std::collections::HashSet<ValueType>,
+    reference_checks_in_progress: std::collections::HashSet<ValueType>,
+    reference_kinds: HashMap<ValueType, (bool, bool)>,
     expression_reference_origins: HashMap<(Option<usize>, usize, usize), ReferenceProvenance>,
+    checked_expression_types: HashMap<*const Expr, ValueType>,
     loop_scopes: Vec<std::collections::HashSet<String>>,
     loop_contexts: Vec<LoopContext>,
     current_return_type: ValueType,
     return_lifetime: Option<String>,
+    /// True while checking a lambda or another inferred return contract whose
+    /// reference origins are matched by callable and parameter index instead of
+    /// a named lifetime.
+    return_lifetime_elided: bool,
     return_parameter_indices: Vec<usize>,
     enum_ids: HashMap<String, usize>,
     enums: Vec<EnumDecl>,
@@ -316,6 +525,8 @@ struct Checker {
     reference_type_ids: HashMap<ValueType, usize>,
     mutable_reference_types: Vec<ValueType>,
     mutable_reference_type_ids: HashMap<ValueType, usize>,
+    weak_types: Vec<ValueType>,
+    weak_type_ids: HashMap<ValueType, usize>,
     raw_pointer_types: Vec<(ValueType, bool)>,
     raw_pointer_type_ids: HashMap<(ValueType, bool), usize>,
     allow_shared_borrow: bool,
@@ -331,11 +542,19 @@ struct Checker {
     global_declarations: HashMap<String, GlobalDecl>,
     global_types: HashMap<String, ValueType>,
     global_states: HashMap<String, u8>,
+    move_state: ownership::MoveState,
+    conditional_depth: usize,
+    conditional_assignments: Vec<ownership::ConditionalAssignments>,
+    detached_loans: std::collections::HashSet<usize>,
 }
 
 struct LoopContext {
     value_loop: bool,
     result_type: Option<ValueType>,
+    break_origins: Vec<BindingOrigins>,
+    continue_origins: Vec<BindingOrigins>,
+    enclosing_scopes: usize,
+    moves: ownership::LoopMoveContext,
 }
 
 pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
@@ -348,11 +567,16 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         current_callable_id: 0,
         next_callable_id: 0,
         reference_origins: HashMap::new(),
+        reference_targets_in_progress: std::collections::HashSet::new(),
+        reference_checks_in_progress: std::collections::HashSet::new(),
+        reference_kinds: HashMap::new(),
         expression_reference_origins: HashMap::new(),
+        checked_expression_types: HashMap::new(),
         loop_scopes: Vec::new(),
         loop_contexts: Vec::new(),
         current_return_type: ValueType::Unit,
         return_lifetime: None,
+        return_lifetime_elided: false,
         return_parameter_indices: Vec::new(),
         enum_ids: HashMap::new(),
         enums: Vec::new(),
@@ -370,6 +594,8 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         reference_type_ids: HashMap::new(),
         mutable_reference_types: Vec::new(),
         mutable_reference_type_ids: HashMap::new(),
+        weak_types: Vec::new(),
+        weak_type_ids: HashMap::new(),
         raw_pointer_types: Vec::new(),
         raw_pointer_type_ids: HashMap::new(),
         allow_shared_borrow: false,
@@ -385,6 +611,10 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         global_declarations: HashMap::new(),
         global_types: HashMap::new(),
         global_states: HashMap::new(),
+        move_state: ownership::MoveState::default(),
+        conditional_depth: 0,
+        conditional_assignments: Vec::new(),
+        detached_loans: std::collections::HashSet::new(),
     };
     checker.collect_signatures(program)?;
     for global in &program.globals {
@@ -409,6 +639,7 @@ mod declarations;
 mod expressions;
 mod matching;
 mod nll;
+mod ownership;
 mod places;
 mod statements;
 mod types;

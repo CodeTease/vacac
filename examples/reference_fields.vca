@@ -1,0 +1,23 @@
+struct Span {
+    text: str,
+    length: &i64,
+}
+
+fn measure(span: Span) -> i64 {
+    if *span.length == 11 { 0 } else { 1 }
+}
+
+fn main() -> i64 {
+    let length = 11;
+    let text = "hello world";
+    let span = Span {
+        text: text,
+        length: &length,
+    };
+    let spans: Vec<Span> = vec_new();
+    vec_push(spans, span);
+    if spans[0].text != "hello world" {
+        return 1;
+    }
+    measure(spans[0])
+}

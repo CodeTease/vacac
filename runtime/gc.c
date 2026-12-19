@@ -54,12 +54,16 @@ _Static_assert(offsetof(Object, data) % _Alignof(max_align_t) == 0,
 #define OBJECT_ELEMENT_SCAN ((size_t)1 << 3)
 #define OBJECT_DIRTY ((size_t)1 << 4)
 #define OBJECT_RESCAN ((size_t)1 << 5)
-#define OBJECT_PIN_UNIT ((size_t)1 << 6)
-#define OBJECT_PIN_SHIFT 6
+#define OBJECT_WEAK_SLOT ((size_t)1 << 6)
+/* Old objects on the live list carry the current sweep epoch. Flipping
+ * it when detaching that list identifies pending objects in constant time. */
+#define OBJECT_SWEEP_EPOCH ((size_t)1 << 7)
+#define OBJECT_PIN_UNIT ((size_t)1 << 8)
+#define OBJECT_PIN_SHIFT 8
 #define OBJECT_PIN_MAX (SIZE_MAX / OBJECT_PIN_UNIT)
 #define OBJECT_FLAG_MASK \
     (OBJECT_MARKED | OBJECT_OLD | OBJECT_GRAY | OBJECT_ELEMENT_SCAN \
-     | OBJECT_DIRTY | OBJECT_RESCAN)
+     | OBJECT_DIRTY | OBJECT_RESCAN | OBJECT_WEAK_SLOT | OBJECT_SWEEP_EPOCH)
 
 static size_t object_pin_count(const Object *object) {
     return object->pins_and_flags >> OBJECT_PIN_SHIFT;
@@ -71,6 +75,19 @@ typedef struct {
     uint64_t length, capacity;
     Scanner scan_element;
 } Vector;
+
+/* A weak handle points at a managed WeakSlot. The slot is traced strongly by
+ * the Weak<T> scanner, but its target pointer is never marked. When a target is
+ * reclaimed, every slot that referred to it is cleared. */
+typedef struct WeakSlot {
+    Object *target;
+    struct WeakSlot *next;
+    struct WeakSlot *previous;
+    size_t offset;
+} WeakSlot;
+
+static WeakSlot *weak_slots;
+static size_t weak_slot_count;
 
 /* Small managed objects are rounded up to a size class, carved from aligned
  * slabs, and recycled through per-class free lists. Larger objects continue to
@@ -100,6 +117,7 @@ static Frame *frames;
 static vaca_gc_root *native_roots;
 static Scanner scan_globals;
 static Object *young_objects, *old_objects, *sweep_old;
+static size_t sweep_epoch;
 static Object **base_index;
 static size_t base_capacity, base_count, base_tombstones;
 static Slab *slabs;
@@ -678,7 +696,41 @@ void vaca_gc_pop_root(void) {
     free(scope);
 }
 
+static void weak_slot_remove(WeakSlot *slot) {
+    if (slot->previous) {
+        slot->previous->next = slot->next;
+    } else {
+        weak_slots = slot->next;
+    }
+    if (slot->next) {
+        slot->next->previous = slot->previous;
+    }
+    slot->next = NULL;
+    slot->previous = NULL;
+}
+
+/* Clear slots whose targets are about to be reclaimed. A major clears every
+ * unmarked target before entering sweep; a minor clears only unmarked nursery
+ * targets, leaving old targets alone. Slots are visited once per collection
+ * rather than once per destroyed object. */
+static void weak_slots_clear_targets(int major) {
+    for (WeakSlot *slot = weak_slots; slot; slot = slot->next) {
+        Object *target = slot->target;
+        if (!target || (target->pins_and_flags & OBJECT_MARKED)) {
+            continue;
+        }
+        if (major || !(target->pins_and_flags & OBJECT_OLD)) {
+            slot->target = NULL;
+        }
+    }
+}
+
 static void destroy(Object *object) {
+    if (object->pins_and_flags & OBJECT_WEAK_SLOT) {
+        /* The slot itself is unreachable. */
+        weak_slot_remove((WeakSlot *)object->data);
+        --weak_slot_count;
+    }
     size_t footprint = object_footprint(object);
     live_bytes -= footprint;
     --object_count;
@@ -1394,14 +1446,19 @@ static void scan_protected(Object *protected, Object *protected_second,
     }
 }
 
+static void link_old_object(Object *object) {
+    object->pins_and_flags = (object->pins_and_flags & ~OBJECT_SWEEP_EPOCH)
+        | OBJECT_OLD | sweep_epoch;
+    object->next = old_objects;
+    old_objects = object;
+}
+
 static void promote_all_young(void) {
     Object *object = young_objects;
     while (object) {
         Object *next = object->next;
         size_t footprint = object_footprint(object);
-        object->pins_and_flags |= OBJECT_OLD;
-        object->next = old_objects;
-        old_objects = object;
+        link_old_object(object);
         old_bytes += footprint;
         ++old_count;
         ++promoted_objects;
@@ -1422,7 +1479,9 @@ static void drain_mark_stack(void) {
 /* Keep a protected object alive even if an incremental sweep already started.
  * This is a rare safety path for a native-held object that was not marked. */
 static void sweep_rescue(Object *object) {
-    if (!object || (object->pins_and_flags & OBJECT_MARKED)) {
+    if (!object || !(object->pins_and_flags & OBJECT_OLD)
+        || (object->pins_and_flags & OBJECT_MARKED)
+        || (object->pins_and_flags & OBJECT_SWEEP_EPOCH) == sweep_epoch) {
         return;
     }
     Object **link = &sweep_old;
@@ -1432,9 +1491,7 @@ static void sweep_rescue(Object *object) {
     if (*link) {
         *link = object->next;
         object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
-        object->pins_and_flags |= OBJECT_OLD;
-        object->next = old_objects;
-        old_objects = object;
+        link_old_object(object);
     }
 }
 
@@ -1519,7 +1576,9 @@ static void record_major_slice(uint64_t started, const char *kind, size_t work,
 
 static void transition_sweep(void) {
     assert(phase == GC_MARK);
+    weak_slots_clear_targets(1);
     sweep_old = old_objects;
+    sweep_epoch ^= OBJECT_SWEEP_EPOCH;
     old_objects = NULL;
     phase = GC_SWEEP;
 }
@@ -1639,9 +1698,7 @@ static void major_sweep_slice(size_t budget, int complete) {
         sweep_old = object->next;
         if (object->pins_and_flags & OBJECT_MARKED) {
             object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
-            object->pins_and_flags |= OBJECT_OLD;
-            object->next = old_objects;
-            old_objects = object;
+            link_old_object(object);
         } else {
             size_t footprint = object_footprint(object);
             old_bytes -= footprint;
@@ -1779,6 +1836,7 @@ static void collect_minor(CollectionReason reason, Object *protected,
         }
         verify_marking = 0;
     }
+    weak_slots_clear_targets(0);
     collecting = 0;
     minor_marking = 0;
     Object *object = young_objects;
@@ -1787,9 +1845,7 @@ static void collect_minor(CollectionReason reason, Object *protected,
         size_t footprint = object_footprint(object);
         if (object->pins_and_flags & OBJECT_MARKED) {
             object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
-            object->pins_and_flags |= OBJECT_OLD;
-            object->next = old_objects;
-            old_objects = object;
+            link_old_object(object);
             old_bytes += footprint;
             ++old_count;
             ++promoted_objects;
@@ -1837,8 +1893,11 @@ static void collect_minor(CollectionReason reason, Object *protected,
 
 static int minor_work_is_bounded(void) {
     /* Large scan-expensive objects already bypass the nursery. Keep the minor
-     * worklist, remembered set, and dirty set bounded as well. */
-    return young_count + remembered_count + dirty_count <= 4096;
+     * worklist, remembered set, dirty set, and weak-slot registry bounded as
+     * well; every minor walks all weak slots, including old targets, so every
+     * call site must gate collect_minor on this check. */
+    return young_count + remembered_count + dirty_count + weak_slot_count
+           <= 4096;
 }
 
 /* Explicit collection is safe from generated code and native code that runs
@@ -1923,7 +1982,7 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
         collect_major_complete(GC_REASON_STRESS, protected, protected_second);
         stressed = 1;
     } else if (!stressed && stress_minor && generational && phase == GC_IDLE
-               && young_objects) {
+               && young_objects && minor_work_is_bounded()) {
         collect_minor(GC_REASON_STRESS, protected, protected_second);
     }
     if (!stressed && phase == GC_IDLE) {
@@ -1940,7 +1999,7 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
                 }
             }
             if (exceeds_soft_limit(footprint)) {
-                if (young_objects) {
+                if (young_objects && minor_work_is_bounded()) {
                     collect_minor(GC_REASON_SOFT, protected, protected_second);
                 }
                 if (exceeds_soft_limit(footprint)) {
@@ -1995,14 +2054,14 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
         gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
     }
     *object = (Object){
-        .next = old ? old_objects : young_objects,
+        .next = young_objects,
         .scan = scan,
         .size = (size_t)size,
         .count = 1,
-        .pins_and_flags = (old ? OBJECT_OLD : 0) | flags,
+        .pins_and_flags = flags,
     };
     if (old) {
-        old_objects = object;
+        link_old_object(object);
         old_bytes += footprint;
         ++old_count;
     } else {
@@ -2026,6 +2085,60 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
 
 void *vaca_gc_alloc(uint64_t size, Scanner scan) {
     return allocate(size, scan, NULL, NULL, 0)->data;
+}
+
+/* Create a non-owning weak handle for the managed allocation containing
+ * `pointer`. Stack, literal, and native addresses have no weak referent. */
+void *vaca_gc_weak_new(const void *pointer) {
+    if (finished || collecting) {
+        return NULL;
+    }
+    Object *target = find_indexed(pointer);
+    if (!target) {
+        return NULL;
+    }
+    /* An unmarked target still on the sweep list can be reclaimed while the
+     * slot allocation below runs. Rescue it once here instead of searching the
+     * whole sweep list from every weak_get. */
+    if (phase == GC_SWEEP) {
+        sweep_rescue(target);
+    }
+    /* Keep the target alive if creating the slot triggers a collection. */
+    Object *object = allocate(sizeof(WeakSlot), NULL, target, NULL, 0);
+    WeakSlot *slot = (WeakSlot *)object->data;
+    size_t offset = (size_t)((const unsigned char *)pointer
+                             - (const unsigned char *)target->data);
+    assert(offset < target->size);
+    slot->target = target;
+    slot->offset = offset;
+    slot->next = weak_slots;
+    slot->previous = NULL;
+    if (weak_slots) {
+        weak_slots->previous = slot;
+    }
+    weak_slots = slot;
+    ++weak_slot_count;
+    /* Only mark the object as a registered weak slot once its payload and
+     * list links are initialized. */
+    object->pins_and_flags |= OBJECT_WEAK_SLOT;
+    return slot;
+}
+
+void *vaca_gc_weak_get(void *slot_address, void *fallback) {
+    WeakSlot *slot = slot_address;
+    if (slot && slot->target) {
+        Object *target = slot->target;
+        /* Slots are cleared before each sweep, so a surviving target is either
+         * marked in the pending sweep list or already back on the live list.
+         * weak_new rescues targets that become reachable during a sweep. */
+        return (unsigned char *)target->data + slot->offset;
+    }
+    return fallback;
+}
+
+int64_t vaca_gc_weak_is_alive(void *slot_address) {
+    WeakSlot *slot = slot_address;
+    return slot && slot->target ? 1 : 0;
 }
 
 /* Grow a byte buffer. `previous` is the managed allocation being replaced; the

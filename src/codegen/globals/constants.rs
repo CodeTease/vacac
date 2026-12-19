@@ -300,6 +300,39 @@ impl<'ctx> Codegen<'ctx> {
                     },
                 }
             }
+            Expr::Unary {
+                op: UnaryOp::Borrow,
+                value,
+                span,
+            } => {
+                let Expr::Variable(name, _) = value.as_ref() else {
+                    return Err(fail(
+                        *span,
+                        "global references must target a named global variable",
+                    ));
+                };
+                if self.lookup_local(name).is_some() {
+                    return Err(fail(
+                        *span,
+                        "global initializers cannot refer to local variables",
+                    ));
+                }
+                let global_name = self
+                    .resolve_global_name(name)
+                    .ok_or_else(|| fail(*span, &format!("undefined variable `{name}`")))?;
+                let declaration = self.global_declarations[&global_name].clone();
+                if declaration.mutable {
+                    return Err(fail(
+                        *span,
+                        "global references may target only immutable globals",
+                    ));
+                }
+                let target_type = self.global_types[&global_name];
+                ConstantValue {
+                    ty: self.reference_type(target_type),
+                    data: ConstantData::GlobalReference(global_name),
+                }
+            }
             Expr::Unary { op, value, span } => {
                 if matches!(op, UnaryOp::Negate)
                     && matches!(value.as_ref(), Expr::Integer(n, _) if *n == (i64::MAX as u64) + 1)
@@ -614,6 +647,7 @@ impl<'ctx> Codegen<'ctx> {
                 self.bool_type().const_int(u64::from(*value), false).into()
             }
             ConstantData::Str(value) => self.string_global_literal(value)?.into(),
+            ConstantData::GlobalReference(name) => self.globals[name].as_pointer_value().into(),
             ConstantData::Array(values) => {
                 let ValueType::Array(index) = value.ty else {
                     return Err("array constant type mismatch".into());
@@ -719,6 +753,7 @@ fn constant_values_equal(left: &ConstantValue, right: &ConstantValue) -> bool {
         (ConstantData::F64(a), ConstantData::F64(b)) => a == b,
         (ConstantData::Bool(a), ConstantData::Bool(b)) => a == b,
         (ConstantData::Str(a), ConstantData::Str(b)) => a == b,
+        (ConstantData::GlobalReference(a), ConstantData::GlobalReference(b)) => a == b,
         (ConstantData::Array(a), ConstantData::Array(b))
         | (ConstantData::Tuple(a), ConstantData::Tuple(b))
         | (ConstantData::Struct(a), ConstantData::Struct(b)) => {

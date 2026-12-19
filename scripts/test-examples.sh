@@ -45,6 +45,19 @@ mapfile -d '' examples < <(
         find "$EXAMPLES_DIR" -mindepth 2 -type f -name main.vca -print0
     } | sort -z
 )
+# Weak references require precise GC, so the weak-reference example is not part
+# of the legacy allocation matrix. It remains covered by the default run.
+if [[ "$VACAC_GC" == "off" ]]; then
+    filtered=()
+    for example in "${examples[@]}"; do
+        if [[ "${example#"$EXAMPLES_DIR"/}" == "weak_reference.vca" ]]; then
+            continue
+        fi
+        filtered+=("$example")
+    done
+    examples=("${filtered[@]}")
+fi
+
 if (( ${#examples[@]} == 0 )); then
     printf 'error: no .vca examples found in %s\n' "$EXAMPLES_DIR" >&2
     exit 2

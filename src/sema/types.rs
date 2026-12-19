@@ -1,3 +1,4 @@
+use super::declarations::{declared_reference_lifetime, reference_kind};
 use super::nll::ConflictKind;
 use super::*;
 
@@ -9,9 +10,6 @@ impl Checker {
         origins: Vec<ReferenceProvenance>,
         construct: &str,
     ) -> Result<(), Diagnostic> {
-        if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
-            return Ok(());
-        }
         let mut origins = origins.into_iter();
         let Some(mut origin) = origins.next() else {
             return Ok(());
@@ -19,10 +17,17 @@ impl Checker {
         for other in origins {
             origin.extend(other);
         }
+        if !self.type_has_references(ty)?
+            && (origin.sources.is_empty() || !self.type_contains_function(ty)?)
+        {
+            return Ok(());
+        }
         if origin.sources.iter().any(|source| {
             !matches!(
                 source,
-                ReferenceSource::Parameter { .. } | ReferenceSource::Borrowed { derived: true, .. }
+                ReferenceSource::Parameter { .. }
+                    | ReferenceSource::Borrowed { derived: true, .. }
+                    | ReferenceSource::Static
             )
         }) {
             return Err(at(
@@ -40,21 +45,35 @@ impl Checker {
         expr: &Expr,
     ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
         match expr {
-            Expr::Variable(name, _) => {
-                Ok(self.lookup_local_with_scope(name).and_then(|(scope, _)| {
-                    self.reference_origins.get(&(scope, name.clone())).cloned()
-                }))
+            Expr::Variable(name, span) => {
+                if let Some((scope, _)) = self.lookup_local_with_scope(name) {
+                    return Ok(self.reference_origins.get(&(scope, name.clone())).cloned());
+                }
+                if let Some(global) = self.find_global_name(name) {
+                    let ty = self.check_global(&global, *span)?;
+                    if self.type_has_references(ty)? {
+                        return Ok(Some(ReferenceProvenance::statically_borrowed()));
+                    }
+                }
+                Ok(None)
             }
             Expr::Unary {
                 op: UnaryOp::Borrow | UnaryOp::BorrowMut,
                 value,
                 ..
             } => {
+                if let Some(name) = Self::direct_local_place_root(value)
+                    && self.lookup_local(name).is_none()
+                    && self.find_global_name(name).is_some()
+                {
+                    return Ok(Some(ReferenceProvenance::statically_borrowed()));
+                }
                 if let Some((reference, projections)) = self.reborrow_parts(value, false)? {
                     let Some(mut origin) = self.reference_origin(reference)? else {
                         return Ok(None);
                     };
                     origin.map_places(|place| place.projections.extend(projections.clone()));
+                    origin.clear_owned_capability();
                     return Ok(Some(origin.into_derived()));
                 }
                 Ok(self
@@ -63,15 +82,130 @@ impl Checker {
                     .map(ReferenceProvenance::borrowed)
                     .or_else(|| Some(ReferenceProvenance::unknown())))
             }
-            Expr::Call { name, args, .. } => {
+            Expr::Field { span, .. } => Ok(self
+                .expression_reference_origins
+                .get(&(span.file, span.line, span.column))
+                .cloned()),
+            Expr::Array(elements, _) | Expr::Tuple(elements, _) => {
+                let mut components = HashMap::new();
+                for (index, element) in elements.iter().enumerate() {
+                    components.insert(
+                        OriginComponent::Element(index),
+                        self.component_origin(element)?,
+                    );
+                }
+                Ok(Some(ReferenceProvenance::product(components)))
+            }
+            Expr::Struct { fields, .. } => {
+                let mut components = HashMap::new();
+                for (name, value, _) in fields {
+                    components.insert(
+                        OriginComponent::Field(name.clone()),
+                        self.component_origin(value)?,
+                    );
+                }
+                Ok(Some(ReferenceProvenance::product(components)))
+            }
+            Expr::Variant {
+                variant_name,
+                payload,
+                ..
+            } => {
+                let mut components = HashMap::new();
+                for (index, value) in payload.iter().flatten().enumerate() {
+                    components.insert(
+                        OriginComponent::Payload(variant_name.clone(), index),
+                        self.component_origin(value)?,
+                    );
+                }
+                Ok(Some(ReferenceProvenance::product(components)))
+            }
+            Expr::Index { array, index, span } => {
+                if let Some(origin) =
+                    self.expression_reference_origins
+                        .get(&(span.file, span.line, span.column))
+                {
+                    return Ok(Some(origin.clone()));
+                }
+                Ok(self.reference_origin(array)?.map(|origin| {
+                    if let Expr::Integer(index, _) = index.as_ref()
+                        && let Ok(index) = usize::try_from(*index)
+                    {
+                        origin.project(&OriginComponent::Element(index))
+                    } else {
+                        ReferenceProvenance {
+                            sources: origin.sources,
+                            ..ReferenceProvenance::default()
+                        }
+                    }
+                }))
+            }
+            Expr::Call {
+                name, args, span, ..
+            } => {
+                if self.lookup_local(name).is_some() {
+                    return Ok(self
+                        .expression_reference_origins
+                        .get(&(span.file, span.line, span.column))
+                        .cloned());
+                }
+                if name == "vec_new" && args.is_empty() {
+                    return Ok(Some(ReferenceProvenance {
+                        vector_site: Some((span.file, span.line, span.column)),
+                        ..ReferenceProvenance::default()
+                    }));
+                }
+                if name == "weak_new" && args.len() == 1 {
+                    return self.reference_origin(&args[0]);
+                }
+                if name == "weak_get" && args.len() == 2 {
+                    let mut origin = self.component_origin(&args[0])?;
+                    origin.extend(self.component_origin(&args[1])?);
+                    return Ok(Some(origin));
+                }
                 let Some(name) = self.find_function_name(name) else {
                     return Ok(None);
                 };
-                let Some(signature) = self.signatures.get(&name) else {
+                let Some(signature) = self.signatures.get(&name).cloned() else {
                     return Ok(None);
                 };
                 if signature.return_lifetime.is_none() {
-                    return Ok(None);
+                    if !self.type_has_references(signature.return_type)? {
+                        return Ok(None);
+                    }
+                    let return_affine = self.type_needs_move_tracking(signature.return_type)?;
+                    let mut transferred = return_affine;
+                    let mut origin: Option<ReferenceProvenance> = None;
+                    for (index, argument) in args.iter().enumerate() {
+                        let argument_origin = self.component_origin(argument)?;
+                        if !argument_origin.sources.is_empty() {
+                            let parameter_moves = signature
+                                .params
+                                .get(index)
+                                .copied()
+                                .map(|parameter| self.type_needs_move_tracking(parameter))
+                                .transpose()?
+                                .unwrap_or(false);
+                            if !parameter_moves || !argument_origin.owned_capability {
+                                transferred = false;
+                            }
+                        }
+                        if let Some(origin) = &mut origin {
+                            origin.extend(argument_origin);
+                        } else {
+                            origin = Some(argument_origin);
+                        }
+                    }
+                    return Ok(origin
+                        .filter(|origin| !origin.sources.is_empty())
+                        .map(|origin| {
+                            ReferenceProvenance {
+                                sources: origin.sources,
+                                owned_capability: transferred,
+                                ..ReferenceProvenance::default()
+                            }
+                            .into_derived()
+                        }));
                 }
                 let return_parameter_indices = signature.return_parameter_indices.clone();
                 let mut origin: Option<ReferenceProvenance> = None;
@@ -96,11 +230,15 @@ impl Checker {
                         // returned reference cannot narrow it.
                         origin
                             .map_places(|place| place.projections.push(BorrowProjection::Unknown));
+                        origin.clear_owned_capability();
                         origin.into_derived()
                     })
                     .or_else(|| Some(ReferenceProvenance::unknown())))
             }
-            Expr::If { span, .. } | Expr::Match { span, .. } => Ok(self
+            Expr::If { span, .. }
+            | Expr::Match { span, .. }
+            | Expr::Lambda { span, .. }
+            | Expr::CallValue { span, .. } => Ok(self
                 .expression_reference_origins
                 .get(&(span.file, span.line, span.column))
                 .cloned()),
@@ -113,11 +251,186 @@ impl Checker {
         }
     }
 
+    pub(super) fn referenced_component_origin(
+        &self,
+        reference: &ReferenceProvenance,
+        projections: &[BorrowProjection],
+    ) -> Option<ReferenceProvenance> {
+        let mut result: Option<ReferenceProvenance> = None;
+        for source in &reference.sources {
+            let Some(place) = source.place() else {
+                continue;
+            };
+            let BorrowRoot::Local { scope_index, name } = &place.root else {
+                continue;
+            };
+            let Some(mut origin) = self
+                .reference_origins
+                .get(&(*scope_index, name.clone()))
+                .cloned()
+            else {
+                continue;
+            };
+            for projection in place.projections.iter().chain(projections) {
+                let component = match projection {
+                    BorrowProjection::Field(name) => Some(OriginComponent::Field(name.clone())),
+                    BorrowProjection::Index(Some(index)) => {
+                        usize::try_from(*index).ok().map(OriginComponent::Element)
+                    }
+                    _ => None,
+                };
+                let Some(component) = component else {
+                    origin.components = None;
+                    origin.vector_site = None;
+                    break;
+                };
+                origin = origin.project(&component);
+            }
+            if let Some(result) = &mut result {
+                result.extend(origin);
+            } else {
+                result = Some(origin);
+            }
+        }
+        result
+    }
+
+    pub(super) fn component_origin(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<ReferenceProvenance, Diagnostic> {
+        let has_references =
+            if let Some(&ty) = self.checked_expression_types.get(&(expr as *const Expr)) {
+                let target = match ty {
+                    ValueType::Weak(index) => self.weak_types[index],
+                    _ => ty,
+                };
+                let has_references = self.type_has_references(target)?;
+                if !has_references && !self.type_contains_function(target)? {
+                    return Ok(ReferenceProvenance::default());
+                }
+                has_references
+            } else {
+                false
+            };
+        Ok(self.reference_origin(expr)?.unwrap_or_else(|| {
+            if has_references {
+                ReferenceProvenance::unknown()
+            } else {
+                ReferenceProvenance::default()
+            }
+        }))
+    }
+
     pub(super) fn validate_return_provenance(
         &mut self,
         expr: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if matches!(self.current_return_type, ValueType::Function(_)) {
+            if self
+                .reference_origin(expr)?
+                .is_some_and(|origin| !origin.sources.is_empty())
+            {
+                return Err(at(
+                    span,
+                    "closures that capture references cannot escape their source scope",
+                ));
+            }
+            return Ok(());
+        }
+        if self.return_lifetime_elided {
+            let kind = reference_kind(self.current_return_type).unwrap_or(BorrowKind::Shared);
+            let kind_error = match kind {
+                BorrowKind::Shared => {
+                    "a lambda returning a shared reference requires a shared-reference parameter"
+                }
+                BorrowKind::Mutable => {
+                    "a lambda returning a mutable reference requires a mutable-reference parameter"
+                }
+            };
+            let Some(origin) = self.reference_origin(expr)? else {
+                return Err(at(
+                    span,
+                    "a lambda cannot return a reference that does not originate from one of its parameters",
+                ));
+            };
+            let mut parameter_indices = std::collections::HashSet::new();
+            for source in &origin.sources {
+                match source {
+                    ReferenceSource::Parameter { index, place, .. }
+                        if matches!(
+                            &place.root,
+                            BorrowRoot::Parameter { callable, .. }
+                                if *callable == self.current_callable_id
+                        ) =>
+                    {
+                        parameter_indices.insert(*index);
+                    }
+                    _ => {
+                        return Err(at(
+                            span,
+                            "a lambda cannot return a reference that does not originate from one of its parameters",
+                        ));
+                    }
+                }
+            }
+            if parameter_indices.is_empty()
+                || parameter_indices
+                    .iter()
+                    .any(|index| !self.return_parameter_indices.contains(index))
+            {
+                return Err(at(span, kind_error));
+            }
+            return Ok(());
+        }
+        if !matches!(
+            self.current_return_type,
+            ValueType::Reference(_) | ValueType::MutableReference(_)
+        ) {
+            let has_references = self.type_has_references(self.current_return_type)?;
+            let origin = self.reference_origin(expr)?;
+            if !has_references {
+                let Some(origin) = origin.as_ref() else {
+                    return Ok(());
+                };
+                if origin.sources.is_empty()
+                    || !self.type_contains_function(self.current_return_type)?
+                {
+                    return Ok(());
+                }
+            }
+            let Some(origin) = origin else {
+                return Err(at(
+                    span,
+                    "cannot return a value containing references whose origins cannot be established",
+                ));
+            };
+            for source in &origin.sources {
+                match source {
+                    ReferenceSource::Parameter { .. } => {}
+                    ReferenceSource::Borrowed {
+                        derived: true,
+                        place,
+                        ..
+                    } if matches!(place.root, BorrowRoot::Parameter { .. }) => {}
+                    ReferenceSource::Borrowed { .. } => {
+                        return Err(at(
+                            span,
+                            "cannot return a value containing a reference to a local binding",
+                        ));
+                    }
+                    ReferenceSource::Static => {}
+                    ReferenceSource::Unknown => {
+                        return Err(at(
+                            span,
+                            "cannot return a value containing an unknown reference origin",
+                        ));
+                    }
+                }
+            }
+            return Ok(());
+        }
         let expected = self.return_lifetime.clone().ok_or_else(|| {
             at(
                 span,
@@ -143,6 +456,16 @@ impl Checker {
                 }
                 ReferenceSource::Borrowed { .. } => {
                     saw_non_parameter = true;
+                }
+                ReferenceSource::Static => {
+                    if expected != "static" {
+                        return Err(at(
+                            span,
+                            format!(
+                                "returned reference has lifetime `'static`, expected `'{expected}`"
+                            ),
+                        ));
+                    }
                 }
                 ReferenceSource::Unknown => {
                     return Err(at(
@@ -206,6 +529,9 @@ impl Checker {
             Type::SelfType => {
                 return Err(at(span, "unresolved `Self` type reached semantic analysis"));
             }
+            Type::Lifetime(_) => {
+                return Err(at(span, "lifetime argument used as a type"));
+            }
             Type::Reference(element, _) => {
                 let element = self.resolve_type(element, span)?;
                 if element == ValueType::Unit {
@@ -248,6 +574,16 @@ impl Checker {
                 }
                 self.mutable_reference_type(element)
             }
+            Type::Weak(element) => {
+                let element = self.resolve_type(element, span)?;
+                if !matches!(element, ValueType::Vector(_) | ValueType::Str) {
+                    return Err(at(
+                        span,
+                        "`Weak<T>` currently supports only managed vectors and strings",
+                    ));
+                }
+                self.weak_type(element)
+            }
             Type::RawPointer(element, mutable) => {
                 let element = self.resolve_type(element, span)?;
                 if element == ValueType::Unit {
@@ -268,12 +604,6 @@ impl Checker {
                     if element_type == ValueType::Unit {
                         return Err(at(span, "tuple elements cannot have type `unit`"));
                     }
-                    if matches!(
-                        element_type,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) {
-                        return Err(at(span, "references cannot be stored in tuples"));
-                    }
                     types.push(element_type);
                 }
                 if types.is_empty() {
@@ -291,11 +621,43 @@ impl Checker {
                     param_types.push(param_type);
                 }
                 let return_type = self.resolve_type(result, span)?;
-                if matches!(
-                    return_type,
-                    ValueType::Reference(_) | ValueType::MutableReference(_)
-                ) {
-                    return Err(at(span, "function types cannot return references"));
+                if let Some(kind) = reference_kind(return_type) {
+                    let lifetime = declared_reference_lifetime(result);
+                    if matches!(lifetime.as_deref(), Some("static")) {
+                        return Err(at(
+                            span,
+                            "function types cannot return references with the `'static` lifetime",
+                        ));
+                    }
+                    let param_pairs: Vec<(&Type, ValueType)> =
+                        params.iter().zip(param_types.iter().copied()).collect();
+                    let indices = self.reference_return_parameter_indices(
+                        &param_pairs,
+                        lifetime.as_deref(),
+                        kind,
+                    )?;
+                    if indices.is_empty() {
+                        let kind_name = match kind {
+                            BorrowKind::Shared => "shared-reference",
+                            BorrowKind::Mutable => "mutable-reference",
+                        };
+                        return Err(at(
+                            span,
+                            match lifetime.as_deref() {
+                                Some(lifetime) if lifetime != "_" => format!(
+                                    "return lifetime `'{lifetime}` must appear on a {kind_name} parameter of a function type"
+                                ),
+                                _ => format!(
+                                    "a function type returning a {} reference requires a {kind_name} parameter",
+                                    if kind == BorrowKind::Shared {
+                                        "shared"
+                                    } else {
+                                        "mutable"
+                                    }
+                                ),
+                            },
+                        ));
+                    }
                 }
                 self.function_type(param_types, return_type)
             }
@@ -305,9 +667,28 @@ impl Checker {
             }
             Type::Vector(element) => {
                 let element = self.resolve_array_element(element, span)?;
+                if self.type_has_mutable_references(ValueType::from(element))? {
+                    return Err(at(
+                        span,
+                        "types containing mutable references cannot be stored in vectors",
+                    ));
+                }
                 self.vector_type(element)
             }
             Type::Named(name) => {
+                if let Some(index) = self.enum_ids.get(name) {
+                    ValueType::Enum(*index)
+                } else if let Some(index) = self.struct_ids.get(name) {
+                    ValueType::Struct(*index)
+                } else {
+                    return Err(at(span, format!("unknown type `{name}`")));
+                }
+            }
+            Type::Applied(name, arguments)
+                if arguments
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
                 if let Some(index) = self.enum_ids.get(name) {
                     ValueType::Enum(*index)
                 } else if let Some(index) = self.struct_ids.get(name) {
@@ -367,6 +748,9 @@ impl Checker {
                     "&mut {}",
                     self.type_name(self.mutable_reference_types[index])
                 )
+            }
+            ValueType::Weak(index) => {
+                format!("Weak<{}>", self.type_name(self.weak_types[index]))
             }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
@@ -430,6 +814,18 @@ impl Checker {
                     self.type_name(shape.return_type)
                 )
             }
+            ArrayElementType::Reference(index) => {
+                format!("&{}", self.type_name(self.reference_types[index]))
+            }
+            ArrayElementType::MutableReference(index) => {
+                format!(
+                    "&mut {}",
+                    self.type_name(self.mutable_reference_types[index])
+                )
+            }
+            ArrayElementType::Weak(index) => {
+                format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -489,6 +885,9 @@ impl Checker {
             Type::SelfType => {
                 return Err(at(span, "unresolved `Self` type reached semantic analysis"));
             }
+            Type::Lifetime(_) => {
+                return Err(at(span, "lifetime argument used as an array element type"));
+            }
             Type::Named(name) => {
                 if let Some(index) = self.enum_ids.get(name) {
                     ArrayElementType::Enum(*index)
@@ -507,6 +906,12 @@ impl Checker {
             }
             Type::Vector(nested_element) => {
                 let nested_element = self.resolve_array_element(nested_element, span)?;
+                if self.type_has_mutable_references(ValueType::from(nested_element))? {
+                    return Err(at(
+                        span,
+                        "types containing mutable references cannot be stored in vectors",
+                    ));
+                }
                 let ValueType::Vector(index) = self.vector_type(nested_element) else {
                     unreachable!()
                 };
@@ -520,21 +925,28 @@ impl Checker {
                 if types.contains(&ValueType::Unit) {
                     return Err(at(span, "tuple elements cannot have type `unit`"));
                 }
-                if types.iter().any(|ty| {
-                    matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
-                }) {
-                    return Err(at(span, "references cannot be stored in tuples"));
-                }
                 if types.is_empty() {
                     return Err(at(span, "tuple types must contain at least one element"));
                 }
                 ArrayElementType::Tuple(self.tuple_shape(types))
             }
             Type::Reference(_, _) => {
-                return Err(at(span, "references cannot be stored in arrays or vectors"));
+                let ValueType::Reference(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                ArrayElementType::Reference(index)
             }
             Type::MutableReference(_, _) => {
-                return Err(at(span, "references cannot be stored in arrays or vectors"));
+                return Err(at(
+                    span,
+                    "mutable references cannot be stored in aggregates yet",
+                ));
+            }
+            Type::Weak(_) => {
+                let ValueType::Weak(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                ArrayElementType::Weak(index)
             }
             Type::RawPointer(element, mutable) => {
                 let ValueType::RawPointer(index) =
@@ -551,6 +963,19 @@ impl Checker {
                 ArrayElementType::Function(index)
             }
             Type::Unit => return Err(at(span, "array elements cannot have type `unit`")),
+            Type::Applied(name, arguments)
+                if arguments
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
+                if let Some(index) = self.enum_ids.get(name) {
+                    ArrayElementType::Enum(*index)
+                } else if let Some(index) = self.struct_ids.get(name) {
+                    ArrayElementType::Struct(*index)
+                } else {
+                    return Err(at(span, format!("unknown type `{name}`")));
+                }
+            }
             Type::Applied(name, _) => {
                 return Err(at(
                     span,
@@ -566,14 +991,352 @@ impl Checker {
         })
     }
 
-    pub(super) fn reference_target_is_supported(
+    pub(super) fn type_reference_kinds(
+        &mut self,
+        ty: ValueType,
+    ) -> Result<(bool, bool), Diagnostic> {
+        if let Some(kinds) = self.reference_kinds.get(&ty) {
+            return Ok(*kinds);
+        }
+        if !self.reference_checks_in_progress.insert(ty) {
+            // Only a genuine cycle re-enters this query while its traversal is
+            // still active; the fields that close the cycle add no new kinds.
+            return Ok((false, false));
+        }
+        let result = self.type_reference_flags(ty, &mut std::collections::HashSet::new());
+        self.reference_checks_in_progress.remove(&ty);
+        if let Ok(kinds) = &result {
+            self.reference_kinds.insert(ty, *kinds);
+        }
+        result
+    }
+
+    pub(super) fn type_has_references(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
+        let kinds = self.type_reference_kinds(ty)?;
+        Ok(kinds.0 || kinds.1)
+    }
+
+    pub(super) fn type_has_mutable_references(
+        &mut self,
+        ty: ValueType,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.type_reference_kinds(ty)?.1)
+    }
+
+    pub(super) fn type_contains_function(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
+        self.type_function_flags(ty, &mut std::collections::HashSet::new())
+    }
+
+    pub(super) fn type_may_hold_vector(
+        &mut self,
+        ty: ValueType,
+        vector: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        if ty == vector {
+            return Ok(true);
+        }
+        if !visited.insert(ty) {
+            return Ok(false);
+        }
+        match ty {
+            ValueType::Array(index) => {
+                self.element_contains_vector_type(self.array_shapes[index].element, vector, visited)
+            }
+            ValueType::Vector(index) => self.element_contains_vector_type(
+                self.vector_shapes[index].element,
+                vector,
+                visited,
+            ),
+            ValueType::Tuple(index) => {
+                for element in self.tuple_shapes[index].clone() {
+                    if self.type_may_hold_vector(element, vector, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Struct(index) => {
+                for field in self.structs[index].fields.clone() {
+                    let field_type = self.resolve_type(&field.ty, field.span)?;
+                    if self.type_may_hold_vector(field_type, vector, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Enum(index) => {
+                for variant in self.enums[index].variants.clone() {
+                    for payload in variant.payload {
+                        let payload_type = self.resolve_type(&payload, variant.span)?;
+                        if self.type_may_hold_vector(payload_type, vector, visited)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Weak(index) => {
+                self.type_may_hold_vector(self.weak_types[index], vector, visited)
+            }
+            ValueType::I64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Bool
+            | ValueType::Str
+            | ValueType::Unit
+            | ValueType::Function(_)
+            | ValueType::Reference(_)
+            | ValueType::MutableReference(_)
+            | ValueType::RawPointer(_) => Ok(false),
+        }
+    }
+
+    fn element_contains_vector_type(
+        &mut self,
+        element: ArrayElementType,
+        vector: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        self.type_may_hold_vector(ValueType::from(element), vector, visited)
+    }
+
+    fn type_function_flags(
         &mut self,
         ty: ValueType,
         visited: &mut std::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         if !visited.insert(ty) {
+            return Ok(false);
+        }
+        match ty {
+            ValueType::Function(_) => Ok(true),
+            ValueType::Array(index) => {
+                self.element_contains_function(self.array_shapes[index].element, visited)
+            }
+            ValueType::Vector(index) => {
+                self.element_contains_function(self.vector_shapes[index].element, visited)
+            }
+            ValueType::Tuple(index) => {
+                for element in self.tuple_shapes[index].clone() {
+                    if self.type_function_flags(element, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Struct(index) => {
+                for field in self.structs[index].fields.clone() {
+                    let field_type = self.resolve_type(&field.ty, field.span)?;
+                    if self.type_function_flags(field_type, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Enum(index) => {
+                for variant in self.enums[index].variants.clone() {
+                    for payload in variant.payload {
+                        let payload_type = self.resolve_type(&payload, variant.span)?;
+                        if self.type_function_flags(payload_type, visited)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::I64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Bool
+            | ValueType::Str
+            | ValueType::Unit
+            | ValueType::Reference(_)
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
+            | ValueType::RawPointer(_) => Ok(false),
+        }
+    }
+
+    fn element_contains_function(
+        &mut self,
+        element: ArrayElementType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        match element {
+            ArrayElementType::Function(_) => Ok(true),
+            _ => self.type_function_flags(ValueType::from(element), visited),
+        }
+    }
+
+    fn type_reference_flags(
+        &mut self,
+        ty: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<(bool, bool), Diagnostic> {
+        if !visited.insert(ty) {
+            return Ok((false, false));
+        }
+        match ty {
+            ValueType::Reference(_) => Ok((true, false)),
+            ValueType::MutableReference(_) => Ok((false, true)),
+            ValueType::Array(index) => {
+                self.element_reference_flags(self.array_shapes[index].element, visited)
+            }
+            ValueType::Vector(index) => {
+                self.element_reference_flags(self.vector_shapes[index].element, visited)
+            }
+            ValueType::Tuple(index) => {
+                let elements = self.tuple_shapes[index].clone();
+                let mut flags = (false, false);
+                for element in elements {
+                    let element_flags = self.type_reference_flags(element, visited)?;
+                    flags = (flags.0 || element_flags.0, flags.1 || element_flags.1);
+                }
+                Ok(flags)
+            }
+            ValueType::Struct(index) => {
+                let fields = self.structs[index].fields.clone();
+                let mut flags = (false, false);
+                for field in fields {
+                    let field_flags = self.type_reference_flags_in_type(&field.ty, visited);
+                    flags = (flags.0 || field_flags.0, flags.1 || field_flags.1);
+                }
+                Ok(flags)
+            }
+            ValueType::Enum(index) => {
+                let variants = self.enums[index].variants.clone();
+                let mut flags = (false, false);
+                for variant in variants {
+                    for payload in variant.payload {
+                        let payload_flags = self.type_reference_flags_in_type(&payload, visited);
+                        flags = (flags.0 || payload_flags.0, flags.1 || payload_flags.1);
+                    }
+                }
+                Ok(flags)
+            }
+            ValueType::I64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Bool
+            | ValueType::Str
+            | ValueType::Unit
+            | ValueType::Function(_)
+            | ValueType::Weak(_)
+            | ValueType::RawPointer(_) => Ok((false, false)),
+        }
+    }
+
+    /// Reference kinds reachable through a declared field or payload type.
+    /// This deliberately traverses the syntax tree instead of calling
+    /// `resolve_type`, whose vector invariant asks for these same flags; the
+    /// direct traversal keeps that query from re-entering a type that is still
+    /// being checked.
+    fn type_reference_flags_in_type(
+        &mut self,
+        ty: &Type,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> (bool, bool) {
+        match ty {
+            Type::Reference(_, _) => (true, false),
+            Type::MutableReference(_, _) => (false, true),
+            Type::Tuple(elements) => {
+                let mut flags = (false, false);
+                for element in elements {
+                    let element_flags = self.type_reference_flags_in_type(element, visited);
+                    flags = (flags.0 || element_flags.0, flags.1 || element_flags.1);
+                }
+                flags
+            }
+            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
+                self.type_reference_flags_in_type(element, visited)
+            }
+            Type::Named(name) | Type::Applied(name, _) => {
+                let aggregate = self
+                    .struct_ids
+                    .get(name)
+                    .copied()
+                    .map(ValueType::Struct)
+                    .or_else(|| self.enum_ids.get(name).copied().map(ValueType::Enum));
+                let Some(aggregate) = aggregate else {
+                    return (false, false);
+                };
+                if !visited.insert(aggregate) {
+                    return (false, false);
+                }
+                match aggregate {
+                    ValueType::Struct(index) => {
+                        let fields = self.structs[index].fields.clone();
+                        let mut flags = (false, false);
+                        for field in fields {
+                            let field_flags = self.type_reference_flags_in_type(&field.ty, visited);
+                            flags = (flags.0 || field_flags.0, flags.1 || field_flags.1);
+                        }
+                        flags
+                    }
+                    ValueType::Enum(index) => {
+                        let variants = self.enums[index].variants.clone();
+                        let mut flags = (false, false);
+                        for variant in variants {
+                            for payload in variant.payload {
+                                let payload_flags =
+                                    self.type_reference_flags_in_type(&payload, visited);
+                                flags = (flags.0 || payload_flags.0, flags.1 || payload_flags.1);
+                            }
+                        }
+                        flags
+                    }
+                    _ => (false, false),
+                }
+            }
+            Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Str
+            | Type::Unit
+            | Type::Lifetime(_)
+            | Type::Function(_, _)
+            | Type::RawPointer(_, _)
+            | Type::Parameter(_)
+            | Type::SelfType => (false, false),
+        }
+    }
+
+    fn element_reference_flags(
+        &mut self,
+        element: ArrayElementType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<(bool, bool), Diagnostic> {
+        match element {
+            ArrayElementType::Reference(_) => Ok((true, false)),
+            ArrayElementType::MutableReference(_) => Ok((false, true)),
+            _ => self.type_reference_flags(ValueType::from(element), visited),
+        }
+    }
+
+    pub(super) fn reference_target_is_supported(
+        &mut self,
+        ty: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        if self.reference_targets_in_progress.contains(&ty) {
             return Ok(true);
         }
+        if !visited.insert(ty) {
+            return Ok(true);
+        }
+        self.reference_targets_in_progress.insert(ty);
+        let result = self.reference_target_is_supported_inner(ty, visited);
+        self.reference_targets_in_progress.remove(&ty);
+        result
+    }
+
+    fn reference_target_is_supported_inner(
+        &mut self,
+        ty: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
         match ty {
             ValueType::Vector(_) => Ok(false),
             ValueType::Array(index) => {
@@ -616,6 +1379,7 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -687,6 +1451,18 @@ impl Checker {
         ValueType::MutableReference(index)
     }
 
+    pub(super) fn weak_type(&mut self, element: ValueType) -> ValueType {
+        let index = if let Some(index) = self.weak_type_ids.get(&element) {
+            *index
+        } else {
+            let index = self.weak_types.len();
+            self.weak_types.push(element);
+            self.weak_type_ids.insert(element, index);
+            index
+        };
+        ValueType::Weak(index)
+    }
+
     pub(super) fn raw_pointer_type(&mut self, element: ValueType, mutable: bool) -> ValueType {
         let key = (element, mutable);
         let index = if let Some(index) = self.raw_pointer_type_ids.get(&key) {
@@ -735,10 +1511,14 @@ impl Checker {
             };
             self.nll.fork();
             let ty = self.check_expr(tail, false)?;
-            let origin = self
-                .reference_origin(tail)?
-                .unwrap_or_else(ReferenceProvenance::unknown);
-            if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
+            let has_references = self.type_has_references(ty)?;
+            let origin = match self.reference_origin(tail)? {
+                Some(origin) => origin,
+                None if has_references => ReferenceProvenance::unknown(),
+                None => ReferenceProvenance::default(),
+            };
+            if (has_references
+                || (!origin.sources.is_empty() && self.type_contains_function(ty)?))
                 && origin.sources.iter().any(|source| match source {
                     ReferenceSource::Borrowed { place, .. } => {
                         matches!(
@@ -746,7 +1526,9 @@ impl Checker {
                             BorrowRoot::Local { scope_index, .. } if scope_index == exited_scope
                         )
                     }
-                    ReferenceSource::Parameter { .. } | ReferenceSource::Unknown => false,
+                    ReferenceSource::Parameter { .. }
+                    | ReferenceSource::Unknown
+                    | ReferenceSource::Static => false,
                 })
             {
                 return Err(at(
@@ -813,8 +1595,8 @@ impl Checker {
     /// Records that `name` crosses one or more lambda boundaries. Reads and writes
     /// both count: a write-only capture still needs a slot in every intervening
     /// environment.
-    pub(super) fn record_capture_use(&mut self, name: &str, span: Span) -> Result<(), Diagnostic> {
-        let Some((scope_index, ty)) = self.lookup_local_with_scope(name) else {
+    pub(super) fn record_capture_use(&mut self, name: &str, _span: Span) -> Result<(), Diagnostic> {
+        let Some((scope_index, _ty)) = self.lookup_local_with_scope(name) else {
             return Ok(());
         };
         if !self
@@ -824,8 +1606,15 @@ impl Checker {
         {
             return Ok(());
         }
-        if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
-            return Err(at(span, "closures cannot capture references"));
+        let ty = self.scopes[scope_index][name];
+        if matches!(ty, ValueType::MutableReference(_)) {
+            return Err(at(_span, "closures cannot capture references"));
+        }
+        if self.type_has_mutable_references(ty)? {
+            return Err(at(
+                _span,
+                "closures cannot capture values containing mutable references",
+            ));
         }
         self.record_lambda_capture(name, scope_index);
         Ok(())
@@ -1077,7 +1866,7 @@ impl Checker {
                 op: UnaryOp::Dereference,
                 value,
                 span,
-            } => match self.check_expr(value, false)? {
+            } => match self.check_expr_no_place_move(value, false)? {
                 ValueType::MutableReference(_) => Ok(true),
                 ValueType::Reference(_) => Ok(false),
                 ValueType::RawPointer(index) => Ok(self.raw_pointer_types[index].1),
@@ -1145,7 +1934,8 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Reference(_)
-            | ValueType::MutableReference(_) => Ok(false),
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_) => Ok(false),
         }
     }
 
@@ -1175,6 +1965,9 @@ impl Checker {
                 Box::new(self.type_from_value(self.mutable_reference_types[index])),
                 None,
             ),
+            ValueType::Weak(index) => {
+                Type::Weak(Box::new(self.type_from_value(self.weak_types[index])))
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -1214,6 +2007,11 @@ impl Checker {
             ArrayElementType::Vector(index) => self.type_from_value(ValueType::Vector(index)),
             ArrayElementType::Tuple(index) => self.type_from_value(ValueType::Tuple(index)),
             ArrayElementType::Function(index) => self.type_from_value(ValueType::Function(index)),
+            ArrayElementType::Reference(index) => self.type_from_value(ValueType::Reference(index)),
+            ArrayElementType::MutableReference(index) => {
+                self.type_from_value(ValueType::MutableReference(index))
+            }
+            ArrayElementType::Weak(index) => self.type_from_value(ValueType::Weak(index)),
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -1230,11 +2028,14 @@ impl Checker {
             return Ok(true);
         }
         match ty {
+            ValueType::Reference(index) => {
+                self.global_type_is_static(self.reference_types[index], visited)
+            }
             ValueType::Unit
             | ValueType::Vector(_)
             | ValueType::Function(_)
-            | ValueType::Reference(_)
-            | ValueType::MutableReference(_) => Ok(false),
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_) => Ok(false),
             ValueType::RawPointer(_) => Ok(false),
             ValueType::Array(index) => {
                 self.global_element_is_static(self.array_shapes[index].element, visited)
@@ -1346,6 +2147,9 @@ impl From<ArrayElementType> for ValueType {
             ArrayElementType::Vector(index) => Self::Vector(index),
             ArrayElementType::Tuple(index) => Self::Tuple(index),
             ArrayElementType::Function(index) => Self::Function(index),
+            ArrayElementType::Reference(index) => Self::Reference(index),
+            ArrayElementType::MutableReference(index) => Self::MutableReference(index),
+            ArrayElementType::Weak(index) => Self::Weak(index),
             ArrayElementType::RawPointer(index) => Self::RawPointer(index),
         }
     }

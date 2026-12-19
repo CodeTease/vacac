@@ -842,6 +842,7 @@ fn instantiate_markers(ty: &Type, inferred: &Substitution) -> Option<Type> {
             Type::Array(Box::new(instantiate_markers(element, inferred)?), *length)
         }
         Type::Vector(element) => Type::Vector(Box::new(instantiate_markers(element, inferred)?)),
+        Type::Weak(element) => Type::Weak(Box::new(instantiate_markers(element, inferred)?)),
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(instantiate_markers(element, inferred)?),
             lifetime.clone(),
@@ -892,6 +893,7 @@ fn contains_unresolved_type(ty: &Type) -> bool {
         Type::Array(element, _) | Type::Vector(element) => contains_unresolved_type(element),
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
+        | Type::Weak(element)
         | Type::RawPointer(element, _) => contains_unresolved_type(element),
         Type::Tuple(elements) => elements.iter().any(contains_unresolved_type),
         Type::Function(params, result) => {
@@ -904,6 +906,7 @@ fn contains_unresolved_type(ty: &Type) -> bool {
         | Type::Bool
         | Type::Str
         | Type::Unit
-        | Type::Named(_) => false,
+        | Type::Named(_)
+        | Type::Lifetime(_) => false,
     }
 }

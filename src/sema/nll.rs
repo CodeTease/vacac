@@ -67,6 +67,7 @@ pub(super) enum ConflictKind {
         name: String,
     },
     OverlappingArguments,
+    OverlappingAggregate,
 }
 
 impl ConflictKind {
@@ -119,6 +120,9 @@ impl ConflictKind {
             Self::OverlappingArguments => {
                 "overlapping mutable references cannot be passed to the same call".to_owned()
             }
+            Self::OverlappingAggregate => {
+                "overlapping mutable references cannot be stored in the same aggregate".to_owned()
+            }
         }
     }
 }
@@ -157,6 +161,7 @@ pub(super) struct NllState {
     /// registered as an active loan.
     loans: Vec<Option<LoanInfo>>,
     loan_bindings: HashMap<usize, Vec<NllBindingId>>,
+    loan_uses: HashMap<usize, Vec<NllNodeId>>,
     conflicts: Vec<NllConflict>,
 }
 
@@ -169,6 +174,7 @@ impl NllState {
         self.loops.clear();
         self.loans.clear();
         self.loan_bindings.clear();
+        self.loan_uses.clear();
         self.conflicts.clear();
         let entry = self.new_node();
         self.current = Some(entry);
@@ -288,6 +294,23 @@ impl NllState {
         }
     }
 
+    pub(super) fn remove_carrier(&mut self, loan: usize, binding: NllBindingId) {
+        if let Some(carriers) = self.loan_bindings.get_mut(&loan) {
+            carriers.retain(|candidate| *candidate != binding);
+        }
+    }
+
+    /// Mark a final use of a loan after its owning capability has been moved
+    /// away. Its region reaches this point but does not continue afterward.
+    pub(super) fn record_loan_use(&mut self, loan: usize) {
+        if let Some(node) = self.current {
+            let uses = self.loan_uses.entry(loan).or_default();
+            if !uses.contains(&node) {
+                uses.push(node);
+            }
+        }
+    }
+
     pub(super) fn binding_id(&mut self, scope: usize, name: &str) -> NllBindingId {
         self.binding(scope, name)
     }
@@ -363,6 +386,18 @@ impl NllState {
         for binding in needed {
             live.insert(binding, self.live_nodes(binding));
         }
+        let mut explicit_live = HashMap::new();
+        let mut explicit_loans: Vec<usize> = self
+            .conflicts
+            .iter()
+            .flat_map(|conflict| conflict.candidates.iter().copied())
+            .filter(|loan| self.loan_uses.contains_key(loan))
+            .collect();
+        explicit_loans.sort_unstable();
+        explicit_loans.dedup();
+        for loan in explicit_loans {
+            explicit_live.insert(loan, self.live_loan_nodes(loan));
+        }
         for conflict in &self.conflicts {
             if conflict.candidates.is_empty() {
                 return Err(at(
@@ -371,7 +406,7 @@ impl NllState {
                 ));
             }
             for &loan in &conflict.candidates {
-                if self.loan_is_live(loan, conflict.node, &live) {
+                if self.loan_is_live(loan, conflict.node, &live, &explicit_live) {
                     let kind = self
                         .loans
                         .get(loan)
@@ -415,21 +450,69 @@ impl NllState {
         loan: usize,
         node: NllNodeId,
         live: &HashMap<NllBindingId, Vec<bool>>,
+        explicit_live: &HashMap<usize, Vec<bool>>,
     ) -> bool {
         let Some(Some(info)) = self.loans.get(loan) else {
             return true;
         };
         match info.origin {
-            LoanOrigin::Binding => match self.loan_bindings.get(&loan) {
-                Some(carriers) if !carriers.is_empty() => carriers
+            LoanOrigin::Binding => {
+                let carriers = self
+                    .loan_bindings
+                    .get(&loan)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let explicit = explicit_live.get(&loan);
+                if carriers.is_empty() && explicit.is_none() {
+                    // A binding loan whose carrier was never recorded must stay
+                    // conservative rather than silently stop blocking accesses.
+                    return true;
+                }
+                carriers
                     .iter()
-                    .any(|binding| live.get(binding).is_some_and(|nodes| nodes[node])),
-                // A binding loan whose carrier was never recorded must stay
-                // conservative rather than silently stop blocking accesses.
-                _ => true,
-            },
+                    .any(|binding| live.get(binding).is_some_and(|nodes| nodes[node]))
+                    || explicit.is_some_and(|nodes| nodes[node])
+            }
             LoanOrigin::Temporary | LoanOrigin::Parameter => true,
         }
+    }
+
+    /// Nodes from which an explicit final use of `loan` is reachable. Unlike a
+    /// binding region there is no redefinition to stop at: the capability is
+    /// consumed where the move happens and does not resume afterward.
+    fn live_loan_nodes(&self, loan: usize) -> Vec<bool> {
+        let mut live = vec![false; self.nodes.len()];
+        for &use_node in self.loan_uses.get(&loan).into_iter().flatten() {
+            // The final use consumes the capability. Nodes after that use in a
+            // loop must not inherit the old loan on the next iteration, so stop
+            // backward propagation at anything reachable forward from the use.
+            let mut downstream = vec![false; self.nodes.len()];
+            let mut forward = vec![use_node];
+            while let Some(node) = forward.pop() {
+                if downstream[node] {
+                    continue;
+                }
+                downstream[node] = true;
+                for successor in &self.nodes[node].succs {
+                    forward.push(*successor);
+                }
+            }
+            let mut worklist = vec![use_node];
+            while let Some(node) = worklist.pop() {
+                if live[node] {
+                    continue;
+                }
+                live[node] = true;
+                for predecessor in &self.nodes[node].preds {
+                    let predecessor = *predecessor;
+                    if downstream[predecessor] || live[predecessor] {
+                        continue;
+                    }
+                    worklist.push(predecessor);
+                }
+            }
+        }
+        live
     }
 }
 
@@ -607,8 +690,8 @@ mod tests {
         let mut live = HashMap::new();
         live.insert(owner, state.live_nodes(owner));
         live.insert(alias, state.live_nodes(alias));
-        assert!(!state.loan_is_live(7, n1, &live));
-        assert!(state.loan_is_live(7, n2, &live));
-        assert!(state.loan_is_live(7, n3, &live));
+        assert!(!state.loan_is_live(7, n1, &live, &HashMap::new()));
+        assert!(state.loan_is_live(7, n2, &live, &HashMap::new()));
+        assert!(state.loan_is_live(7, n3, &live, &HashMap::new()));
     }
 }

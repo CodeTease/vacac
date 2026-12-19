@@ -36,6 +36,11 @@ pub enum Type {
     Vector(Box<Type>),
     Reference(Box<Type>, Option<String>),
     MutableReference(Box<Type>, Option<String>),
+    /// A lifetime used as a type argument, e.g. the `'a` in `Span<'a>`.
+    /// Only valid inside `Applied` argument lists.
+    Lifetime(String),
+    /// A non-owning managed weak reference to a vector or string handle.
+    Weak(Box<Type>),
     RawPointer(Box<Type>, bool),
     Named(String),
     Applied(String, Vec<Type>),
@@ -70,6 +75,9 @@ pub enum ArrayElementType {
     Function(usize),
     Array(usize),
     Vector(usize),
+    Reference(usize),
+    MutableReference(usize),
+    Weak(usize),
     RawPointer(usize),
 }
 
@@ -197,6 +205,8 @@ pub struct ImplDecl {
 pub struct StructDecl {
     pub name: String,
     pub generic_params: Vec<GenericParam>,
+    /// Named lifetimes declared on the type, e.g. `struct Span<'a>`.
+    pub lifetime_params: Vec<String>,
     pub fields: Vec<StructField>,
     pub span: Span,
     pub is_public: bool,
@@ -214,6 +224,8 @@ pub struct StructField {
 pub struct EnumDecl {
     pub name: String,
     pub generic_params: Vec<GenericParam>,
+    /// Named lifetimes declared on the type, e.g. `enum Maybe<'a>`.
+    pub lifetime_params: Vec<String>,
     pub variants: Vec<EnumVariant>,
     pub span: Span,
     pub is_public: bool,

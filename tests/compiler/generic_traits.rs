@@ -2,6 +2,26 @@ use super::common::*;
 use std::fs;
 
 #[test]
+fn lifetime_only_aggregates_match_their_erased_names() {
+    let result = compile_and_run(
+        r#"
+struct View<'a> { reference: &'a i64 }
+trait Tag { fn tag(value: Self) -> i64; }
+impl Tag for View<'static> {
+    fn tag(value: View<'static>) -> i64 { *value.reference }
+}
+const BASE: i64 = 42;
+fn main() -> i64 {
+    let view: View<'static> = View { reference: &BASE };
+    <View<'static> as Tag>::tag(view) - 42
+}
+"#,
+        "generic-traits-lifetime-only-aggregate",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn generic_traits_dispatch_on_trait_arguments() {
     let result = compile_and_run(
         r#"

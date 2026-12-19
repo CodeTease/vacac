@@ -1,0 +1,17 @@
+// Function values and lambdas may return references tied to their parameters.
+fn identity<'a>(value: &'a i64) -> &'a i64 {
+    value
+}
+
+fn main() -> i64 {
+    let answer = 42;
+    let lambda: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value };
+    let named: fn(&i64) -> &i64 = identity;
+    if *lambda(&answer) != 42 {
+        return 1;
+    }
+    if *named(&answer) != 42 {
+        return 2;
+    }
+    0
+}

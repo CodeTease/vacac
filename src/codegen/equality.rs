@@ -192,6 +192,7 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Enum(enum_id) => self.emit_enum_equality(enum_id, left, right, span),
             ValueType::Reference(_) => Err("references cannot be compared".into()),
             ValueType::MutableReference(_) => Err("references cannot be compared".into()),
+            ValueType::Weak(_) => Err("weak references cannot be compared".into()),
             ValueType::RawPointer(_) => Ok(self
                 .builder
                 .build_int_compare(

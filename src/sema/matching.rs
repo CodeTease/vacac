@@ -39,6 +39,7 @@ impl Checker {
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
         let value_type = self.check_expr(value, false)?;
+        let value_origin = self.reference_origin(value)?;
         if !Self::is_matchable(value_type) {
             return Err(at(
                 span,
@@ -54,6 +55,13 @@ impl Checker {
         let mut budget = MATRIX_BUDGET;
         let fork = self.nll.current();
         let join = self.nll.new_node();
+        let snapshot = self.reference_origins.clone();
+        let conditional = self.begin_conditional();
+        let move_snapshot = self.move_snapshot();
+        self.conditional_depth += 1;
+        let mut arm_origins = Vec::new();
+        let mut arm_moves = Vec::new();
+        let mut arm_loans = Vec::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut bindings = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -80,8 +88,20 @@ impl Checker {
                 self.nll.link(fork, arm_entry);
             }
             self.nll.set_current(Some(arm_entry));
-            let (actual, origin) = self.check_match_arm_body(arm, bindings)?;
+            self.reference_origins = snapshot.clone();
+            self.begin_conditional_branch(&conditional);
+            self.restore_move_snapshot(&move_snapshot);
+            let (actual, origin, moves_after_arm) =
+                self.check_match_arm_body(arm, bindings, value_origin.clone())?;
+            let arm_reachable = self.nll.current().is_some();
+            let loans_after_arm = self.end_conditional_branch(arm_reachable);
+            let origins_after_arm = self.reference_origins.clone();
             self.nll.link_current(join);
+            if arm_reachable {
+                arm_origins.push(origins_after_arm);
+                arm_moves.push(moves_after_arm);
+                arm_loans.push(loans_after_arm);
+            }
             result_origins.push(origin);
             if let Some(expected) = result_type {
                 self.expect_type(actual, expected, arm.span, "match arm result")?;
@@ -91,6 +111,10 @@ impl Checker {
             rows.push(vec![row]);
         }
         self.nll.set_current(Some(join));
+        self.merge_reference_origins(arm_origins);
+        self.finish_conditional(conditional, arm_loans);
+        self.merge_move_states(arm_moves);
+        self.conditional_depth -= 1;
         let exhaustive = !self
             .is_useful(
                 &rows,
@@ -128,7 +152,8 @@ impl Checker {
         &mut self,
         arm: &MatchArm,
         bindings: Vec<(String, ValueType)>,
-    ) -> Result<(ValueType, ReferenceProvenance), Diagnostic> {
+        value_origin: Option<ReferenceProvenance>,
+    ) -> Result<(ValueType, ReferenceProvenance, ownership::MoveState), Diagnostic> {
         let arm_scope = self.scopes.len();
         for (name, _) in &bindings {
             self.nll.record_def(arm_scope, name);
@@ -136,9 +161,36 @@ impl Checker {
         self.scopes
             .push(bindings.into_iter().collect::<HashMap<_, _>>());
         let arm_scope = self.scopes.len() - 1;
+        let bound_types = self.scopes[arm_scope].clone();
+        for (name, ty) in bound_types {
+            self.initialize_move_binding(arm_scope, &name, ty)?;
+        }
         self.immutable_scopes.push(std::collections::HashSet::new());
         self.loop_scopes.push(std::collections::HashSet::new());
         self.push_loan_scope();
+        if let Some(origin) = value_origin {
+            let mut origins = HashMap::new();
+            Self::pattern_origins(&arm.pattern, &origin, &mut origins);
+            for (name, origin) in origins {
+                let ty = self.scopes[arm_scope][&name];
+                if self.type_has_references(ty)?
+                    || (!origin.sources.is_empty() && self.type_contains_function(ty)?)
+                    || matches!(ty, ValueType::Vector(_))
+                {
+                    let bound = if origin.owned_capability {
+                        // The match consumed the scrutinee, so its capability
+                        // moves to the pattern binding instead of becoming a
+                        // second child loan of the dying source.
+                        origin
+                    } else {
+                        self.bind_reference(origin, BorrowKind::Shared, arm.span)?
+                    };
+                    self.reference_origins
+                        .insert((arm_scope, name.clone()), bound.clone());
+                    self.nll_record_reference_binding(arm_scope, &name, &bound);
+                }
+            }
+        }
         let result = self.check_block_result(&arm.body, arm.span);
         let result = result.and_then(|(ty, origin)| {
             if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
@@ -147,7 +199,9 @@ impl Checker {
                         place.root,
                         BorrowRoot::Local { scope_index, .. } if scope_index >= arm_scope
                     ),
-                    ReferenceSource::Parameter { .. } | ReferenceSource::Unknown => false,
+                    ReferenceSource::Parameter { .. }
+                    | ReferenceSource::Unknown
+                    | ReferenceSource::Static => false,
                 })
             {
                 return Err(at(
@@ -157,11 +211,59 @@ impl Checker {
             }
             Ok((ty, origin))
         });
+        let moves_after_arm = self.move_snapshot();
         self.scopes.pop();
         self.immutable_scopes.pop();
         self.loop_scopes.pop();
         self.pop_loan_scope();
-        result
+        self.reference_origins
+            .retain(|(scope, _), _| *scope < arm_scope);
+        self.clear_move_scope(arm_scope);
+        result.map(|(ty, origin)| (ty, origin, moves_after_arm))
+    }
+
+    pub(super) fn pattern_origins(
+        pattern: &MatchPattern,
+        origin: &ReferenceProvenance,
+        bindings: &mut HashMap<String, ReferenceProvenance>,
+    ) {
+        match pattern {
+            MatchPattern::Binding(name) => {
+                bindings.insert(name.clone(), origin.clone());
+            }
+            MatchPattern::Tuple(patterns) | MatchPattern::Array(patterns) => {
+                for (index, pattern) in patterns.iter().enumerate() {
+                    Self::pattern_origins(
+                        pattern,
+                        &origin.project(&OriginComponent::Element(index)),
+                        bindings,
+                    );
+                }
+            }
+            MatchPattern::Struct { fields, .. } => {
+                for (name, pattern, _) in fields {
+                    Self::pattern_origins(
+                        pattern,
+                        &origin.project(&OriginComponent::Field(name.clone())),
+                        bindings,
+                    );
+                }
+            }
+            MatchPattern::Variant {
+                variant_name,
+                bindings: payload,
+                ..
+            } => {
+                for (index, pattern) in payload.iter().flatten().enumerate() {
+                    Self::pattern_origins(
+                        pattern,
+                        &origin.project(&OriginComponent::Payload(variant_name.clone(), index)),
+                        bindings,
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Validate a pattern against the type at its position and resolve it into a

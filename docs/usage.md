@@ -108,29 +108,26 @@ buffer is current.
 
 ### Current scanner limits
 
-Managed aggregates and closure environments already have typed scanners. A
-struct, tuple, fixed array, active enum payload, vector element, or closure
-capture is scanned according to its declared type, so a managed string, vector,
-closure, aggregate, or raw pointer stored there remains reachable.
+Managed aggregates and closure environments have typed scanners. A struct,
+tuple, fixed array, active enum payload, vector element, or closure capture is
+scanned according to its declared type, so a managed string, vector, closure,
+aggregate, or raw pointer stored there remains reachable.
 
-Safe references (`&T` and `&mut T`) do not appear in those scanners because
-Vaca does not currently allow a reference to be captured, stored in an
-aggregate or global, or returned through a function value. References are
-non-lexical loans over stack or global places and are not themselves managed
-objects. Adding reference-bearing managed aggregates requires the corresponding
-safe-reference storage rules; until then such a program
-is rejected by the type checker rather than leaving an untraced pointer behind.
-**Requires safe references in managed aggregates.**
+Shared and mutable references stored in aggregates are scanned with
+`vaca_gc_mark_address`. That marks the containing managed allocation for a base
+or interior pointer, and ignores stack addresses, literals, and static global
+storage. A reference-bearing aggregate can therefore keep a managed target
+alive without a separate root. Mutable-reference aggregates remain affine and
+are rejected as vector elements, closure captures, and globals.
 
-Weak references do not exist yet. A weak reference needs separate weak-marking
-and clearing semantics so that it does not keep its target alive but becomes
-invalid when the target is reclaimed; it is not approximated by a raw pointer.
-**Requires a weak-reference language feature.**
+Weak references (`Weak<T>` for `Vec<T>` and `str`) are non-owning managed
+handles. The collector traces the weak slot but not its target. When a target is
+reclaimed, every weak slot that referred to it is cleared, so `weak_get` returns
+its fallback and `weak_is_alive` becomes false. Weak references require precise
+GC.
 
-References inside closures and globals are likewise prohibited today, so there
-is no closure or global scanner path for them. Expanding those scanners should
-land together with the reference-storage feature rather than accepting a
-reference the collector cannot trace.
+References in globals are limited to immutable static storage and are traced by
+the same reference scanner; static addresses are ignored by the collector.
 
 ### Threading and root frames
 

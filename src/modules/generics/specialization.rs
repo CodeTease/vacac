@@ -308,15 +308,38 @@ impl Specializer {
                     .into_iter()
                     .map(|argument| self.normalize_type(argument, substitutions, span))
                     .collect::<Result<Vec<_>, _>>()?;
-                if self.generic_structs.contains_key(&name) {
-                    self.instantiate_struct(&name, arguments, span)?
+                let type_arguments = arguments
+                    .iter()
+                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let lifetime_arguments = arguments
+                    .iter()
+                    .filter(|argument| matches!(argument, Type::Lifetime(_)))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let concrete = if self.generic_structs.contains_key(&name) {
+                    self.instantiate_struct(&name, type_arguments, span)?
                 } else if self.generic_enums.contains_key(&name) {
-                    self.instantiate_enum(&name, arguments, span)?
+                    self.instantiate_enum(&name, type_arguments, span)?
+                } else if type_arguments.is_empty() {
+                    // Lifetime arguments on a non-generic aggregate are erased
+                    // from the runtime representation but retained on the use
+                    // site so semantic analysis can substitute them into the
+                    // declaration's fields.
+                    Type::Named(name)
                 } else {
                     return Err(Diagnostic::at(
                         span.into(),
                         format!("`{name}` is not a generic type"),
                     ));
+                };
+                if lifetime_arguments.is_empty() {
+                    concrete
+                } else if let Type::Named(concrete_name) = concrete {
+                    Type::Applied(concrete_name, lifetime_arguments)
+                } else {
+                    concrete
                 }
             }
             Type::Named(name) if self.generic_structs.contains_key(&name) => {
@@ -349,6 +372,11 @@ impl Specializer {
                 Box::new(self.normalize_type(*result, substitutions, span)?),
             ),
             Type::Vector(element) => Type::Vector(Box::new(self.normalize_type(
+                *element,
+                substitutions,
+                span,
+            )?)),
+            Type::Weak(element) => Type::Weak(Box::new(self.normalize_type(
                 *element,
                 substitutions,
                 span,
@@ -407,6 +435,9 @@ impl Specializer {
             Type::Vector(element) => Type::Vector(Box::new(
                 self.substitute_known_type(element, substitutions)?,
             )),
+            Type::Weak(element) => Type::Weak(Box::new(
+                self.substitute_known_type(element, substitutions)?,
+            )),
             Type::Reference(element, lifetime) => Type::Reference(
                 Box::new(self.substitute_known_type(element, substitutions)?),
                 lifetime.clone(),
@@ -419,7 +450,13 @@ impl Specializer {
                 Box::new(self.substitute_known_type(element, substitutions)?),
                 *mutable,
             ),
-            Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Str | Type::Unit => ty.clone(),
+            Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Str
+            | Type::Unit
+            | Type::Lifetime(_) => ty.clone(),
             Type::SelfType => return None,
         })
     }
