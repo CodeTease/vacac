@@ -123,7 +123,20 @@ impl Specializer {
                     .iter()
                     .filter(|argument| !matches!(argument, Type::Lifetime(_)))
                     .collect::<Vec<_>>();
-                if pattern_name != actual_name || pattern_args.len() != actual_args.len() {
+                let instance = |name: &str| {
+                    self.struct_instances
+                        .get(name)
+                        .or_else(|| self.enum_instances.get(name))
+                };
+                let (pattern_template, pattern_args) = match instance(pattern_name) {
+                    Some((template, arguments)) => (template.as_str(), arguments.iter().collect()),
+                    None => (pattern_name.as_str(), pattern_args),
+                };
+                let (actual_template, actual_args) = match instance(actual_name) {
+                    Some((template, arguments)) => (template.as_str(), arguments.iter().collect()),
+                    None => (actual_name.as_str(), actual_args),
+                };
+                if pattern_template != actual_template || pattern_args.len() != actual_args.len() {
                     return Err(Diagnostic::at(
                         span.into(),
                         format!(

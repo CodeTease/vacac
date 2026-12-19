@@ -602,6 +602,19 @@ impl Checker {
                     return Err(at(span, format!("unknown type `{name}`")));
                 }
             }
+            Type::Applied(name, arguments)
+                if arguments
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
+                if let Some(index) = self.enum_ids.get(name) {
+                    ValueType::Enum(*index)
+                } else if let Some(index) = self.struct_ids.get(name) {
+                    ValueType::Struct(*index)
+                } else {
+                    return Err(at(span, format!("unknown type `{name}`")));
+                }
+            }
             Type::Applied(name, _) => {
                 return Err(at(
                     span,
@@ -862,6 +875,19 @@ impl Checker {
                 ArrayElementType::Function(index)
             }
             Type::Unit => return Err(at(span, "array elements cannot have type `unit`")),
+            Type::Applied(name, arguments)
+                if arguments
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
+                if let Some(index) = self.enum_ids.get(name) {
+                    ArrayElementType::Enum(*index)
+                } else if let Some(index) = self.struct_ids.get(name) {
+                    ArrayElementType::Struct(*index)
+                } else {
+                    return Err(at(span, format!("unknown type `{name}`")));
+                }
+            }
             Type::Applied(name, _) => {
                 return Err(at(
                     span,

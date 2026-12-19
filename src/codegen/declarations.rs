@@ -510,6 +510,22 @@ impl<'ctx> Codegen<'ctx> {
                     ));
                 }
             }
+            Type::Applied(name, arguments)
+                if arguments
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
+                if let Some(index) = self.enum_ids.get(name) {
+                    ValueType::Enum(*index)
+                } else if let Some(index) = self.struct_ids.get(name) {
+                    ValueType::Struct(*index)
+                } else {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!("unknown type `{name}`"),
+                    ));
+                }
+            }
             Type::Applied(name, _) => {
                 return Err(Diagnostic::at(
                     span.into(),
@@ -972,6 +988,22 @@ impl<'ctx> Codegen<'ctx> {
                             format!("unknown type `{name}`"),
                         ));
                     }
+                    Type::Applied(name, arguments)
+                        if arguments
+                            .iter()
+                            .all(|argument| matches!(argument, Type::Lifetime(_)))
+                            && (self.struct_ids.contains_key(name)
+                                || self.enum_ids.contains_key(name)) => {}
+                    Type::Applied(name, arguments)
+                        if arguments
+                            .iter()
+                            .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+                    {
+                        return Err(Diagnostic::at(
+                            field.span.into(),
+                            format!("unknown type `{name}`"),
+                        ));
+                    }
                     Type::Unit => {
                         return Err(Diagnostic::at(
                             field.span.into(),
@@ -1038,18 +1070,26 @@ impl<'ctx> Codegen<'ctx> {
         ty: &Type,
         lifetime: &str,
         kind: ReferenceKind,
-        visited: &mut std::collections::HashSet<ValueType>,
+        substitutions: &std::collections::HashMap<String, String>,
+        visited: &mut std::collections::HashSet<(ValueType, Vec<(String, String)>)>,
     ) -> bool {
+        let matches = |found: &str| {
+            substitutions
+                .get(found)
+                .map(String::as_str)
+                .unwrap_or(found)
+                == lifetime
+        };
         match ty {
-            Type::Reference(_, Some(found)) => kind == ReferenceKind::Shared && found == lifetime,
+            Type::Reference(_, Some(found)) => kind == ReferenceKind::Shared && matches(found),
             Type::MutableReference(_, Some(found)) => {
-                kind == ReferenceKind::Mutable && found == lifetime
+                kind == ReferenceKind::Mutable && matches(found)
             }
-            Type::Tuple(elements) => elements
-                .iter()
-                .any(|element| self.type_has_reference_lifetime(element, lifetime, kind, visited)),
+            Type::Tuple(elements) => elements.iter().any(|element| {
+                self.type_has_reference_lifetime(element, lifetime, kind, substitutions, visited)
+            }),
             Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
-                self.type_has_reference_lifetime(element, lifetime, kind, visited)
+                self.type_has_reference_lifetime(element, lifetime, kind, substitutions, visited)
             }
             Type::Named(name) | Type::Applied(name, _) => {
                 let aggregate = self
@@ -1061,16 +1101,55 @@ impl<'ctx> Codegen<'ctx> {
                 let Some(aggregate) = aggregate else {
                     return false;
                 };
-                if !visited.insert(aggregate) {
+                let lifetime_params = match aggregate {
+                    ValueType::Struct(index) => self.structs[index].lifetime_params.clone(),
+                    ValueType::Enum(index) => self.enums[index].lifetime_params.clone(),
+                    _ => Vec::new(),
+                };
+                let use_site: Vec<String> = match ty {
+                    Type::Applied(_, arguments) => arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(found) => Some(
+                                substitutions
+                                    .get(found)
+                                    .cloned()
+                                    .unwrap_or_else(|| found.clone()),
+                            ),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let field_substitutions: std::collections::HashMap<String, String> =
+                    lifetime_params.into_iter().zip(use_site).collect();
+                let mut visited_key: Vec<(String, String)> = field_substitutions
+                    .iter()
+                    .map(|(declared, used)| (declared.clone(), used.clone()))
+                    .collect();
+                visited_key.sort();
+                if !visited.insert((aggregate, visited_key)) {
                     return false;
                 }
                 match aggregate {
                     ValueType::Struct(index) => self.structs[index].fields.iter().any(|field| {
-                        self.type_has_reference_lifetime(&field.ty, lifetime, kind, visited)
+                        self.type_has_reference_lifetime(
+                            &field.ty,
+                            lifetime,
+                            kind,
+                            &field_substitutions,
+                            visited,
+                        )
                     }),
                     ValueType::Enum(index) => self.enums[index].variants.iter().any(|variant| {
                         variant.payload.iter().any(|payload| {
-                            self.type_has_reference_lifetime(payload, lifetime, kind, visited)
+                            self.type_has_reference_lifetime(
+                                payload,
+                                lifetime,
+                                kind,
+                                &field_substitutions,
+                                visited,
+                            )
                         })
                     }),
                     _ => false,
@@ -1158,6 +1237,7 @@ impl<'ctx> Codegen<'ctx> {
                             &param.ty,
                             &lifetime,
                             return_kind,
+                            &std::collections::HashMap::new(),
                             &mut visited,
                         )
                     })

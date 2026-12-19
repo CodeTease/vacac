@@ -118,6 +118,33 @@ fn aggregate_lifetimes_can_forward_and_extract_mutable_references() {
 }
 
 #[test]
+fn aggregate_lifetimes_are_substituted_from_use_site_arguments() {
+    let result = compile_and_run(
+        r#"
+        struct Holder<'b> { slot: &'b mut i64 }
+        struct Span<'b> { value: &'b i64 }
+        fn extract<'a>(holder: Holder<'a>) -> &'a mut i64 { holder.slot }
+        fn first<'a>(span: Span<'a>) -> &'a i64 { span.value }
+        fn inc(value: &mut i64) -> unit { *value = *value + 1; }
+
+        fn main() -> i64 {
+            let x = 1;
+            const reference = &mut x;
+            let holder = Holder { slot: reference };
+            const output = extract(holder);
+            inc(output);
+            const answer = 41;
+            let span = Span { value: &answer };
+            if x != 2 { return 1; }
+            *first(span) + x - 43
+        }
+        "#,
+        "affine-field-use-site-lifetime-substitution",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn mutable_reference_aggregates_reject_double_moves_and_borrowed_moves() {
     for (source, name, diagnostic) in [
         (

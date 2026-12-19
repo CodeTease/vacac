@@ -491,6 +491,22 @@ impl<'ctx> Codegen<'ctx> {
                 };
                 Ok(ArrayElementType::Weak(index))
             }
+            Type::Applied(name, arguments)
+                if arguments
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
+                if let Some(index) = self.enum_ids.get(name) {
+                    Ok(ArrayElementType::Enum(*index))
+                } else if let Some(index) = self.struct_ids.get(name) {
+                    Ok(ArrayElementType::Struct(*index))
+                } else {
+                    Err(Diagnostic::at(
+                        span.into(),
+                        format!("unknown type `{name}`"),
+                    ))
+                }
+            }
             Type::RawPointer(_, _) => {
                 let ValueType::RawPointer(index) = self.resolve_type(element, span)? else {
                     unreachable!()

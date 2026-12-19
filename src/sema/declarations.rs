@@ -768,7 +768,7 @@ impl Checker {
             return Ok(vec![(lifetime, kind)]);
         }
         let mut visited = std::collections::HashSet::new();
-        let mut result = self.collect_type_reference_lifetimes(ty, &mut visited);
+        let mut result = self.collect_type_reference_lifetimes(ty, &HashMap::new(), &mut visited);
         result.sort_by(|left, right| {
             left.0.cmp(&right.0).then_with(|| {
                 matches!(left.1, BorrowKind::Mutable).cmp(&matches!(right.1, BorrowKind::Mutable))
@@ -781,23 +781,38 @@ impl Checker {
     fn collect_type_reference_lifetimes(
         &mut self,
         ty: &Type,
-        visited: &mut std::collections::HashSet<ValueType>,
+        substitutions: &HashMap<String, String>,
+        visited: &mut std::collections::HashSet<(ValueType, Vec<(String, String)>)>,
     ) -> Vec<(String, BorrowKind)> {
+        let resolve = |lifetime: &str| {
+            substitutions
+                .get(lifetime)
+                .cloned()
+                .unwrap_or_else(|| lifetime.to_owned())
+        };
         let mut result = Vec::new();
         match ty {
             Type::Reference(_, Some(lifetime)) => {
-                result.push((lifetime.clone(), BorrowKind::Shared));
+                result.push((resolve(lifetime), BorrowKind::Shared));
             }
             Type::MutableReference(_, Some(lifetime)) => {
-                result.push((lifetime.clone(), BorrowKind::Mutable));
+                result.push((resolve(lifetime), BorrowKind::Mutable));
             }
             Type::Tuple(elements) => {
                 for element in elements {
-                    result.extend(self.collect_type_reference_lifetimes(element, visited));
+                    result.extend(self.collect_type_reference_lifetimes(
+                        element,
+                        substitutions,
+                        visited,
+                    ));
                 }
             }
             Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
-                result.extend(self.collect_type_reference_lifetimes(element, visited));
+                result.extend(self.collect_type_reference_lifetimes(
+                    element,
+                    substitutions,
+                    visited,
+                ));
             }
             Type::Named(name) | Type::Applied(name, _) => {
                 let aggregate = self
@@ -809,24 +824,51 @@ impl Checker {
                 let Some(aggregate) = aggregate else {
                     return result;
                 };
-                if !visited.insert(aggregate) {
+                let lifetime_params = match aggregate {
+                    ValueType::Struct(index) => self.structs[index].lifetime_params.clone(),
+                    ValueType::Enum(index) => self.enums[index].lifetime_params.clone(),
+                    _ => Vec::new(),
+                };
+                let use_site: Vec<String> = match ty {
+                    Type::Applied(_, arguments) => arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(lifetime) => Some(resolve(lifetime)),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let field_substitutions: HashMap<String, String> =
+                    lifetime_params.into_iter().zip(use_site).collect();
+                let mut visited_key: Vec<(String, String)> = field_substitutions
+                    .iter()
+                    .map(|(declared, used)| (declared.clone(), used.clone()))
+                    .collect();
+                visited_key.sort();
+                if !visited.insert((aggregate, visited_key)) {
                     return result;
                 }
                 match aggregate {
                     ValueType::Struct(index) => {
                         let fields = self.structs[index].fields.clone();
                         for field in fields {
-                            result
-                                .extend(self.collect_type_reference_lifetimes(&field.ty, visited));
+                            result.extend(self.collect_type_reference_lifetimes(
+                                &field.ty,
+                                &field_substitutions,
+                                visited,
+                            ));
                         }
                     }
                     ValueType::Enum(index) => {
                         let variants = self.enums[index].variants.clone();
                         for variant in variants {
                             for payload in variant.payload {
-                                result.extend(
-                                    self.collect_type_reference_lifetimes(&payload, visited),
-                                );
+                                result.extend(self.collect_type_reference_lifetimes(
+                                    &payload,
+                                    &field_substitutions,
+                                    visited,
+                                ));
                             }
                         }
                     }

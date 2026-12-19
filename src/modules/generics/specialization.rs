@@ -313,19 +313,33 @@ impl Specializer {
                     .filter(|argument| !matches!(argument, Type::Lifetime(_)))
                     .cloned()
                     .collect::<Vec<_>>();
-                if self.generic_structs.contains_key(&name) {
+                let lifetime_arguments = arguments
+                    .iter()
+                    .filter(|argument| matches!(argument, Type::Lifetime(_)))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let concrete = if self.generic_structs.contains_key(&name) {
                     self.instantiate_struct(&name, type_arguments, span)?
                 } else if self.generic_enums.contains_key(&name) {
                     self.instantiate_enum(&name, type_arguments, span)?
                 } else if type_arguments.is_empty() {
-                    // Lifetime arguments on a non-generic aggregate are
-                    // erasure-only for the initial storage implementation.
+                    // Lifetime arguments on a non-generic aggregate are erased
+                    // from the runtime representation but retained on the use
+                    // site so semantic analysis can substitute them into the
+                    // declaration's fields.
                     Type::Named(name)
                 } else {
                     return Err(Diagnostic::at(
                         span.into(),
                         format!("`{name}` is not a generic type"),
                     ));
+                };
+                if lifetime_arguments.is_empty() {
+                    concrete
+                } else if let Type::Named(concrete_name) = concrete {
+                    Type::Applied(concrete_name, lifetime_arguments)
+                } else {
+                    concrete
                 }
             }
             Type::Named(name) if self.generic_structs.contains_key(&name) => {
