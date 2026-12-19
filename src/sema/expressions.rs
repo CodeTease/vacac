@@ -1542,10 +1542,8 @@ impl Checker {
         self.pop_loan_scope();
         checked_arguments?;
         if let Some(origin) = self.function_value_return_origin(function_id, args)? {
-            self.expression_reference_origins.insert(
-                (span.file, span.line, span.column),
-                origin,
-            );
+            self.expression_reference_origins
+                .insert((span.file, span.line, span.column), origin);
         }
         Ok(shape.return_type)
     }
