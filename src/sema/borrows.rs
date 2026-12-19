@@ -499,21 +499,25 @@ impl Checker {
         conservative: bool,
     ) -> Result<(), Diagnostic> {
         debug_assert_eq!(args.len(), origins.len());
+        let flags = types
+            .iter()
+            .map(|ty| self.type_reference_kinds(*ty))
+            .collect::<Result<Vec<_>, _>>()?;
         for later in 0..args.len() {
-            let Some(later_type) = types.get(later).copied() else {
+            if types.get(later).is_none() {
                 continue;
-            };
-            let later_mutable = self.type_has_mutable_references(later_type)?;
-            let later_reference = self.type_has_references(later_type)?;
+            }
+            let later_mutable = flags[later].1;
+            let later_reference = flags[later].0 || flags[later].1;
             if !later_reference {
                 continue;
             }
             for earlier in 0..later {
-                let Some(earlier_type) = types.get(earlier).copied() else {
+                if types.get(earlier).is_none() {
                     continue;
-                };
-                let earlier_mutable = self.type_has_mutable_references(earlier_type)?;
-                let earlier_reference = self.type_has_references(earlier_type)?;
+                }
+                let earlier_mutable = flags[earlier].1;
+                let earlier_reference = flags[earlier].0 || flags[earlier].1;
                 if !earlier_reference || (!earlier_mutable && !later_mutable) {
                     continue;
                 }
@@ -560,16 +564,21 @@ impl Checker {
         &mut self,
         components: &[(&Expr, ValueType, Option<ReferenceProvenance>)],
     ) -> Result<(), Diagnostic> {
+        let flags = components
+            .iter()
+            .map(|(_, ty, _)| self.type_reference_kinds(*ty))
+            .collect::<Result<Vec<_>, _>>()?;
         for later in 0..components.len() {
-            let (later_expr, later_type, later_origin) = &components[later];
-            let later_mutable = self.type_has_mutable_references(*later_type)?;
-            let later_reference = self.type_has_references(*later_type)?;
+            let (later_expr, _, later_origin) = &components[later];
+            let later_mutable = flags[later].1;
+            let later_reference = flags[later].0 || flags[later].1;
             if !later_reference {
                 continue;
             }
-            for (_, earlier_type, earlier_origin) in components.iter().take(later) {
-                let earlier_mutable = self.type_has_mutable_references(*earlier_type)?;
-                let earlier_reference = self.type_has_references(*earlier_type)?;
+            for earlier in 0..later {
+                let (_, _, earlier_origin) = &components[earlier];
+                let earlier_mutable = flags[earlier].1;
+                let earlier_reference = flags[earlier].0 || flags[earlier].1;
                 if !earlier_reference || (!earlier_mutable && !later_mutable) {
                     continue;
                 }
