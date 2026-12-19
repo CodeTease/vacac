@@ -322,6 +322,15 @@ def main():
         "undeclared lifetime `'b`",
     ))
     record(check_result(
+        "reference returns through function values and lambdas",
+        run([compiler, CORPUS / "function_value_reference_return.vca", "--run"]),
+    ))
+    record(diagnostic_case(
+        compiler, "function value return keeps its argument loaned",
+        "function_value_reference_conflict.vca",
+        "cannot modify `answer` while it is borrowed",
+    ))
+    record(check_result(
         "distinct constant array places permit a mutable loan",
         run([compiler, CORPUS / "mutable_array_disjoint.vca", "--run"]),
     ))

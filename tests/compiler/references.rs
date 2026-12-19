@@ -1172,26 +1172,153 @@ fn references_reject_unsafe_or_unsupported_uses() {
 }
 
 #[test]
-fn references_cannot_be_returned_through_function_values_or_externs() {
-    assert_compile_error(
-        "fn main() -> i64 { let identity: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value }; 0 }",
-        "references-function-type-return",
-        "function types cannot return references",
+fn reference_returning_function_values_and_lambdas_are_supported() {
+    let result = compile_and_run(
+        r#"
+        struct Point { x: i64, y: i64 }
+        struct Holder { reference: &i64 }
+
+        fn identity<'a>(value: &'a i64) -> &'a i64 { value }
+        fn make<'a>(value: &'a i64) -> Holder { Holder { reference: value } }
+        fn apply<'a>(function: fn(&'a i64) -> &'a i64, value: &'a i64) -> &'a i64 {
+            function(value)
+        }
+        fn make_identity() -> fn(&i64) -> &i64 {
+            fn(value: &i64) -> &i64 { value }
+        }
+
+        fn main() -> i64 {
+            let first = 40;
+            let second = 2;
+            let point = Point { x: 40, y: 2 };
+            let lambda: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value };
+            let named: fn(&i64) -> &i64 = identity;
+            let returned = make_identity();
+            let make_holder: fn(&i64) -> Holder = make;
+            let field = fn(value: &Point) -> &i64 { &(*value).x };
+
+            const lambda_ref = lambda(&first);
+            const named_ref = named(&second);
+            const applied = apply(lambda, &first);
+            const holder = make_holder(&second);
+
+            if *lambda_ref != 40 { return 1; }
+            if *named_ref != 2 { return 2; }
+            if *applied != 40 { return 3; }
+            if *returned(&second) != 2 { return 4; }
+            if *field(&point) != 40 { return 5; }
+            if *holder.reference != 2 { return 6; }
+            0
+        }
+        "#,
+        "references-function-values-shared-return",
     );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn identity<'a>(value: &'a mut i64) -> &'a mut i64 { value }
+
+        fn main() -> i64 {
+            let first = 0;
+            let second = 0;
+            if true {
+                const original: &mut i64 = &mut first;
+                let lambda: fn(&mut i64) -> &mut i64 =
+                    fn(target: &mut i64) -> &mut i64 { target };
+                const returned = lambda(original);
+                *returned = 40;
+                0
+            } else {
+                0
+            };
+            if true {
+                const original: &mut i64 = &mut second;
+                let function: fn(&mut i64) -> &mut i64 = identity;
+                const returned = function(original);
+                *returned = 2;
+                0
+            } else {
+                0
+            };
+            first + second - 42
+        }
+        "#,
+        "references-function-values-mutable-return",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn reference_returning_function_values_propagate_loans() {
+    assert_compile_error(
+        "fn main() -> i64 { let answer = 42; let identity: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value }; const reference = identity(&answer); answer = 43; *reference }",
+        "references-function-values-lambda-loan",
+        "cannot modify `answer` while it is borrowed",
+    );
+    assert_compile_error(
+        "fn identity<'a>(value: &'a i64) -> &'a i64 { value } fn main() -> i64 { let answer = 42; let function: fn(&i64) -> &i64 = identity; const reference = function(&answer); answer = 43; *reference }",
+        "references-function-values-named-loan",
+        "cannot modify `answer` while it is borrowed",
+    );
+    assert_compile_error(
+        "fn main() -> i64 { let first = 1; let second = 2; let select: fn(&i64, &i64) -> &i64 = fn(left: &i64, right: &i64) -> &i64 { left }; const reference = select(&first, &second); second = 3; *reference }",
+        "references-function-values-conservative-origins",
+        "cannot modify `second` while it is borrowed",
+    );
+}
+
+#[test]
+fn invalid_reference_returning_function_values_are_rejected() {
+    for (source, name, diagnostic) in [
+        (
+            "fn main() -> i64 { let f: fn(i64) -> &i64 = fn(value: i64) -> &i64 { 0 }; 0 }",
+            "references-function-type-missing-source",
+            "a function type returning a shared reference requires a shared-reference parameter",
+        ),
+        (
+            "fn main() -> i64 { let f: fn(&mut i64) -> &i64 = fn(value: &mut i64) -> &i64 { value }; 0 }",
+            "references-function-type-wrong-kind",
+            "a function type returning a shared reference requires a shared-reference parameter",
+        ),
+        (
+            "fn apply<'a, 'b>(f: fn(&'a i64) -> &'b i64) -> i64 { 0 } fn main() -> i64 { 0 }",
+            "references-function-type-wrong-lifetime",
+            "return lifetime `'b` must appear on a shared-reference parameter of a function type",
+        ),
+        (
+            "fn apply(f: fn() -> &'static i64) -> i64 { 0 } fn main() -> i64 { 0 }",
+            "references-function-type-static-return",
+            "function types cannot return references with the `'static` lifetime",
+        ),
+        (
+            "fn main() -> i64 { let leak = fn(ignored: i64) -> &i64 { 0 }; 0 }",
+            "references-lambda-missing-source",
+            "a lambda returning a shared reference requires a shared-reference parameter",
+        ),
+        (
+            "fn main() -> i64 { let leak = fn(value: &i64) -> &mut i64 { value }; 0 }",
+            "references-lambda-wrong-kind",
+            "a lambda returning a mutable reference requires a mutable-reference parameter",
+        ),
+        (
+            "fn main() -> i64 { let value = 1; const reference = &value; let leak = fn(ignored: &i64) -> &i64 { reference }; 0 }",
+            "references-lambda-captured-origin",
+            "a lambda cannot return a reference that does not originate from one of its parameters",
+        ),
+        (
+            "fn main() -> i64 { let leak = fn(ignored: &i64) -> &i64 { let local = 1; &local }; 0 }",
+            "references-lambda-local-origin",
+            "a lambda cannot return a reference that does not originate from one of its parameters",
+        ),
+    ] {
+        assert_compile_error(source, name, diagnostic);
+    }
+
     assert_compile_error(
         "extern \"C\" fn borrow(value: i64) -> &i64; fn main() -> i64 { 0 }",
         "references-ffi-return",
         "C extern return types support only `i64`, `f32`, `f64`, `str`, raw pointer types, and `unit`",
-    );
-    assert_compile_error(
-        "fn identity<'a>(value: &'a i64) -> &'a i64 { value } fn main() -> i64 { let function = identity; 0 }",
-        "references-function-value-inferred-shared-return",
-        "functions returning references cannot be used as function values",
-    );
-    assert_compile_error(
-        "fn identity<'a>(value: &'a mut i64) -> &'a mut i64 { value } fn main() -> i64 { let function = identity; 0 }",
-        "references-function-value-inferred-mutable-return",
-        "functions returning references cannot be used as function values",
     );
 }
 
