@@ -1550,7 +1550,84 @@ impl Checker {
         })();
         self.pop_loan_scope();
         checked_arguments?;
+        if let Some(origin) = self.function_value_return_origin(function_id, args)? {
+            self.expression_reference_origins.insert(
+                (span.file, span.line, span.column),
+                origin,
+            );
+        }
         Ok(shape.return_type)
+    }
+
+    /// Conservative origin of a reference returned by a function value.
+    ///
+    /// Function types erase lifetime names, so an indirect call treats every
+    /// argument whose parameter type carries a reference of the result's kind
+    /// as a possible origin. Aggregate returns mirror the direct-call rule used
+    /// when a signature has no declared return lifetime.
+    fn function_value_return_origin(
+        &mut self,
+        function_id: usize,
+        args: &[Expr],
+    ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
+        let shape = self.function_shapes[function_id].clone();
+        if let Some(kind) = reference_kind(shape.return_type) {
+            let mut origin: Option<ReferenceProvenance> = None;
+            for (argument, parameter) in args.iter().zip(&shape.params) {
+                let (shared, mutable) = self.type_reference_kinds(*parameter)?;
+                let eligible = match kind {
+                    BorrowKind::Shared => shared,
+                    BorrowKind::Mutable => mutable,
+                };
+                if !eligible {
+                    continue;
+                }
+                let argument_origin = self.component_origin(argument)?;
+                if let Some(origin) = &mut origin {
+                    origin.extend(argument_origin);
+                } else {
+                    origin = Some(argument_origin);
+                }
+            }
+            let Some(mut origin) = origin else {
+                return Ok(Some(ReferenceProvenance::unknown()));
+            };
+            // A callee can return a subplace of an argument, but the caller
+            // cannot recover that projection.
+            origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
+            origin.clear_owned_capability();
+            return Ok(Some(origin.into_derived()));
+        }
+        if !self.type_has_references(shape.return_type)? {
+            return Ok(None);
+        }
+        let return_affine = self.type_needs_move_tracking(shape.return_type)?;
+        let mut transferred = return_affine;
+        let mut origin: Option<ReferenceProvenance> = None;
+        for (argument, parameter) in args.iter().zip(&shape.params) {
+            let argument_origin = self.component_origin(argument)?;
+            if !argument_origin.sources.is_empty() {
+                let parameter_moves = self.type_needs_move_tracking(*parameter)?;
+                if !parameter_moves || !argument_origin.owned_capability {
+                    transferred = false;
+                }
+            }
+            if let Some(origin) = &mut origin {
+                origin.extend(argument_origin);
+            } else {
+                origin = Some(argument_origin);
+            }
+        }
+        Ok(origin
+            .filter(|origin| !origin.sources.is_empty())
+            .map(|origin| {
+                ReferenceProvenance {
+                    sources: origin.sources,
+                    owned_capability: transferred,
+                    ..ReferenceProvenance::default()
+                }
+                .into_derived()
+            }))
     }
 
     /// Record an invocation-time use for every reference argument after all
@@ -1739,6 +1816,7 @@ impl Checker {
                 op: UnaryOp::Borrow | UnaryOp::BorrowMut,
                 ..
             } | Expr::Call { .. }
+                | Expr::CallValue { .. }
                 | Expr::If { .. }
                 | Expr::Match { .. }
         ) {

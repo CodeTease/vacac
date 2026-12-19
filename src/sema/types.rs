@@ -144,7 +144,10 @@ impl Checker {
                 name, args, span, ..
             } => {
                 if self.lookup_local(name).is_some() {
-                    return Ok(None);
+                    return Ok(self
+                        .expression_reference_origins
+                        .get(&(span.file, span.line, span.column))
+                        .cloned());
                 }
                 if name == "vec_new" && args.is_empty() {
                     return Ok(Some(ReferenceProvenance {
@@ -232,12 +235,13 @@ impl Checker {
                     })
                     .or_else(|| Some(ReferenceProvenance::unknown())))
             }
-            Expr::If { span, .. } | Expr::Match { span, .. } | Expr::Lambda { span, .. } => {
-                Ok(self
-                    .expression_reference_origins
-                    .get(&(span.file, span.line, span.column))
-                    .cloned())
-            }
+            Expr::If { span, .. }
+            | Expr::Match { span, .. }
+            | Expr::Lambda { span, .. }
+            | Expr::CallValue { span, .. } => Ok(self
+                .expression_reference_origins
+                .get(&(span.file, span.line, span.column))
+                .cloned()),
             Expr::Unary {
                 op: UnaryOp::Dereference,
                 value,

@@ -213,6 +213,7 @@ impl<'ctx> Codegen<'ctx> {
                             op: UnaryOp::BorrowMut,
                             ..
                         } | Expr::Call { .. }
+                            | Expr::CallValue { .. }
                             | Expr::If { .. }
                             | Expr::Match { .. }
                             | Expr::Field { .. }

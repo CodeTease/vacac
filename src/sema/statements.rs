@@ -214,6 +214,7 @@ impl Checker {
                             op: UnaryOp::BorrowMut,
                             ..
                         } | Expr::Call { .. }
+                            | Expr::CallValue { .. }
                             | Expr::If { .. }
                             | Expr::Match { .. }
                             | Expr::Field { .. }
