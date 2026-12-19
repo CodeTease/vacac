@@ -245,6 +245,16 @@ fn mutable_reference_aggregates_reject_bad_storage_and_aliasing() {
             "types containing mutable references cannot be stored in vectors",
         ),
         (
+            "struct X { children: Vec<X>, slot: &mut i64 } fn main() -> i64 { 0 }",
+            "affine-recursive-vector-storage",
+            "types containing mutable references cannot be stored in vectors",
+        ),
+        (
+            "struct X { children: [Vec<X>; 1], slot: &mut i64 } fn main() -> i64 { 0 }",
+            "affine-recursive-array-vector-storage",
+            "types containing mutable references cannot be stored in vectors",
+        ),
+        (
             "struct Holder { slot: &mut i64 } fn main() -> i64 { let x = 1; let holder = Holder { slot: &mut x }; let closure = fn() -> i64 { holder.slot; 0 }; 0 }",
             "affine-closure-capture",
             "closures cannot capture values containing mutable references",

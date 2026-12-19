@@ -824,6 +824,12 @@ impl Checker {
             }
             Type::Vector(nested_element) => {
                 let nested_element = self.resolve_array_element(nested_element, span)?;
+                if self.type_has_mutable_references(ValueType::from(nested_element))? {
+                    return Err(at(
+                        span,
+                        "types containing mutable references cannot be stored in vectors",
+                    ));
+                }
                 let ValueType::Vector(index) = self.vector_type(nested_element) else {
                     unreachable!()
                 };
@@ -903,12 +909,23 @@ impl Checker {
         })
     }
 
-    fn type_reference_kinds(&mut self, ty: ValueType) -> Result<(bool, bool), Diagnostic> {
+    pub(super) fn type_reference_kinds(
+        &mut self,
+        ty: ValueType,
+    ) -> Result<(bool, bool), Diagnostic> {
+        if let Some(kinds) = self.reference_kinds.get(&ty) {
+            return Ok(*kinds);
+        }
         if !self.reference_checks_in_progress.insert(ty) {
+            // Only a genuine cycle re-enters this query while its traversal is
+            // still active; the fields that close the cycle add no new kinds.
             return Ok((false, false));
         }
         let result = self.type_reference_flags(ty, &mut std::collections::HashSet::new());
         self.reference_checks_in_progress.remove(&ty);
+        if let Ok(kinds) = &result {
+            self.reference_kinds.insert(ty, *kinds);
+        }
         result
     }
 
@@ -1100,8 +1117,7 @@ impl Checker {
                 let fields = self.structs[index].fields.clone();
                 let mut flags = (false, false);
                 for field in fields {
-                    let field_type = self.resolve_type(&field.ty, field.span)?;
-                    let field_flags = self.type_reference_flags(field_type, visited)?;
+                    let field_flags = self.type_reference_flags_in_type(&field.ty, visited);
                     flags = (flags.0 || field_flags.0, flags.1 || field_flags.1);
                 }
                 Ok(flags)
@@ -1111,8 +1127,7 @@ impl Checker {
                 let mut flags = (false, false);
                 for variant in variants {
                     for payload in variant.payload {
-                        let payload_type = self.resolve_type(&payload, variant.span)?;
-                        let payload_flags = self.type_reference_flags(payload_type, visited)?;
+                        let payload_flags = self.type_reference_flags_in_type(&payload, visited);
                         flags = (flags.0 || payload_flags.0, flags.1 || payload_flags.1);
                     }
                 }
@@ -1127,6 +1142,82 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok((false, false)),
+        }
+    }
+
+    /// Reference kinds reachable through a declared field or payload type.
+    /// This deliberately traverses the syntax tree instead of calling
+    /// `resolve_type`, whose vector invariant asks for these same flags; the
+    /// direct traversal keeps that query from re-entering a type that is still
+    /// being checked.
+    fn type_reference_flags_in_type(
+        &mut self,
+        ty: &Type,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> (bool, bool) {
+        match ty {
+            Type::Reference(_, _) => (true, false),
+            Type::MutableReference(_, _) => (false, true),
+            Type::Tuple(elements) => {
+                let mut flags = (false, false);
+                for element in elements {
+                    let element_flags = self.type_reference_flags_in_type(element, visited);
+                    flags = (flags.0 || element_flags.0, flags.1 || element_flags.1);
+                }
+                flags
+            }
+            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
+                self.type_reference_flags_in_type(element, visited)
+            }
+            Type::Named(name) | Type::Applied(name, _) => {
+                let aggregate = self
+                    .struct_ids
+                    .get(name)
+                    .copied()
+                    .map(ValueType::Struct)
+                    .or_else(|| self.enum_ids.get(name).copied().map(ValueType::Enum));
+                let Some(aggregate) = aggregate else {
+                    return (false, false);
+                };
+                if !visited.insert(aggregate) {
+                    return (false, false);
+                }
+                match aggregate {
+                    ValueType::Struct(index) => {
+                        let fields = self.structs[index].fields.clone();
+                        let mut flags = (false, false);
+                        for field in fields {
+                            let field_flags = self.type_reference_flags_in_type(&field.ty, visited);
+                            flags = (flags.0 || field_flags.0, flags.1 || field_flags.1);
+                        }
+                        flags
+                    }
+                    ValueType::Enum(index) => {
+                        let variants = self.enums[index].variants.clone();
+                        let mut flags = (false, false);
+                        for variant in variants {
+                            for payload in variant.payload {
+                                let payload_flags =
+                                    self.type_reference_flags_in_type(&payload, visited);
+                                flags = (flags.0 || payload_flags.0, flags.1 || payload_flags.1);
+                            }
+                        }
+                        flags
+                    }
+                    _ => (false, false),
+                }
+            }
+            Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Str
+            | Type::Unit
+            | Type::Lifetime(_)
+            | Type::Function(_, _)
+            | Type::RawPointer(_, _)
+            | Type::Parameter(_)
+            | Type::SelfType => (false, false),
         }
     }
 
