@@ -1581,6 +1581,9 @@ impl Checker {
             let Some(mut origin) = origin else {
                 return Ok(Some(ReferenceProvenance::unknown()));
             };
+            if origin.sources.is_empty() {
+                return Ok(Some(ReferenceProvenance::unknown()));
+            }
             // A callee can return a subplace of an argument, but the caller
             // cannot recover that projection.
             origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
