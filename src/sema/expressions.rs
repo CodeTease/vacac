@@ -1,4 +1,5 @@
 use super::borrows::ReferencePlaceAccess;
+use super::declarations::{declared_reference_lifetime, reference_kind};
 use super::nll::ConflictKind;
 use super::*;
 
@@ -1047,13 +1048,52 @@ impl Checker {
                     }
                     param_types.push(ty);
                 }
+                let return_lifetime = declared_reference_lifetime(return_type);
                 let return_type = self.resolve_type(return_type, *span)?;
-                if matches!(
-                    return_type,
-                    ValueType::Reference(_) | ValueType::MutableReference(_)
-                ) {
-                    return Err(at(*span, "functions and lambdas cannot return references"));
+                if matches!(return_lifetime.as_deref(), Some("static")) {
+                    return Err(at(
+                        *span,
+                        "lambdas cannot return references with the `'static` lifetime",
+                    ));
                 }
+                let return_kind = reference_kind(return_type);
+                let return_parameter_indices = if let Some(kind) = return_kind {
+                    let param_pairs: Vec<(&Type, ValueType)> = params
+                        .iter()
+                        .map(|param| &param.ty)
+                        .zip(param_types.iter().copied())
+                        .collect();
+                    let indices = self.reference_return_parameter_indices(
+                        &param_pairs,
+                        return_lifetime.as_deref(),
+                        kind,
+                    )?;
+                    if indices.is_empty() {
+                        let kind_name = match kind {
+                            BorrowKind::Shared => "shared-reference",
+                            BorrowKind::Mutable => "mutable-reference",
+                        };
+                        return Err(at(
+                            *span,
+                            match return_lifetime.as_deref() {
+                                Some(lifetime) if lifetime != "_" => format!(
+                                    "return lifetime `'{lifetime}` must appear on a {kind_name} parameter of the lambda"
+                                ),
+                                _ => format!(
+                                    "a lambda returning a {} reference requires a {kind_name} parameter",
+                                    if kind == BorrowKind::Shared {
+                                        "shared"
+                                    } else {
+                                        "mutable"
+                                    }
+                                ),
+                            },
+                        ));
+                    }
+                    indices
+                } else {
+                    Vec::new()
+                };
                 let boundary = self.scopes.len();
                 let borrow_snapshot = self.loans.clone();
                 self.lambda_scope_boundaries.push(boundary);
@@ -1098,13 +1138,22 @@ impl Checker {
                 }
                 let previous_return_type = self.current_return_type;
                 let previous_loops = std::mem::take(&mut self.loop_contexts);
+                let previous_return_lifetime = self.return_lifetime.take();
+                let previous_return_lifetime_elided = self.return_lifetime_elided;
+                let previous_return_parameter_indices =
+                    std::mem::take(&mut self.return_parameter_indices);
                 self.current_return_type = return_type;
+                self.return_lifetime_elided = return_kind.is_some();
+                self.return_parameter_indices = return_parameter_indices;
                 let saved_point = self.nll.current();
                 let _ = self.nll.new_entry();
                 let checked = self.check_block(body, return_type, true);
                 self.nll.set_current(saved_point);
                 self.current_callable_id = previous_callable_id;
                 self.current_return_type = previous_return_type;
+                self.return_lifetime = previous_return_lifetime;
+                self.return_lifetime_elided = previous_return_lifetime_elided;
+                self.return_parameter_indices = previous_return_parameter_indices;
                 self.loop_contexts = previous_loops;
                 self.scopes.pop();
                 self.immutable_scopes.pop();

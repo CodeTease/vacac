@@ -335,6 +335,51 @@ impl Checker {
             }
             return Ok(());
         }
+        if self.return_lifetime_elided {
+            let kind = reference_kind(self.current_return_type).unwrap_or(BorrowKind::Shared);
+            let kind_error = match kind {
+                BorrowKind::Shared => {
+                    "a lambda returning a shared reference requires a shared-reference parameter"
+                }
+                BorrowKind::Mutable => {
+                    "a lambda returning a mutable reference requires a mutable-reference parameter"
+                }
+            };
+            let Some(origin) = self.reference_origin(expr)? else {
+                return Err(at(
+                    span,
+                    "a lambda cannot return a reference that does not originate from one of its parameters",
+                ));
+            };
+            let mut parameter_indices = std::collections::HashSet::new();
+            for source in &origin.sources {
+                match source {
+                    ReferenceSource::Parameter { index, place, .. }
+                        if matches!(
+                            &place.root,
+                            BorrowRoot::Parameter { callable, .. }
+                                if *callable == self.current_callable_id
+                        ) =>
+                    {
+                        parameter_indices.insert(*index);
+                    }
+                    _ => {
+                        return Err(at(
+                            span,
+                            "a lambda cannot return a reference that does not originate from one of its parameters",
+                        ));
+                    }
+                }
+            }
+            if parameter_indices.is_empty()
+                || parameter_indices
+                    .iter()
+                    .any(|index| !self.return_parameter_indices.contains(index))
+            {
+                return Err(at(span, kind_error));
+            }
+            return Ok(());
+        }
         if !matches!(
             self.current_return_type,
             ValueType::Reference(_) | ValueType::MutableReference(_)

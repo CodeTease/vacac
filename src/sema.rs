@@ -504,6 +504,10 @@ struct Checker {
     loop_contexts: Vec<LoopContext>,
     current_return_type: ValueType,
     return_lifetime: Option<String>,
+    /// True while checking a lambda or another inferred return contract whose
+    /// reference origins are matched by callable and parameter index instead of
+    /// a named lifetime.
+    return_lifetime_elided: bool,
     return_parameter_indices: Vec<usize>,
     enum_ids: HashMap<String, usize>,
     enums: Vec<EnumDecl>,
@@ -572,6 +576,7 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         loop_contexts: Vec::new(),
         current_return_type: ValueType::Unit,
         return_lifetime: None,
+        return_lifetime_elided: false,
         return_parameter_indices: Vec::new(),
         enum_ids: HashMap::new(),
         enums: Vec::new(),

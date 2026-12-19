@@ -978,6 +978,7 @@ impl Checker {
         }
         let return_type = self.resolve_type(&function.return_type, function.span)?;
         self.return_lifetime = declared_signature.and_then(|signature| signature.return_lifetime);
+        self.return_lifetime_elided = false;
         self.current_return_type = return_type;
         let returns = self.check_block(&function.body, return_type, true)?;
         self.nll.finish()?;
