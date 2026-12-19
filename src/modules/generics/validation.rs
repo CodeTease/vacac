@@ -165,15 +165,6 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                         span,
                     )?;
                 }
-                if matches!(
-                    result.as_ref(),
-                    Type::Reference(_, _) | Type::MutableReference(_, _)
-                ) {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        "function types cannot return references",
-                    ));
-                }
                 check_type(
                     result,
                     parameters,

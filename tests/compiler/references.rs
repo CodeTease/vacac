@@ -1183,6 +1183,9 @@ fn reference_returning_function_values_and_lambdas_are_supported() {
         fn apply<'a>(function: fn(&'a i64) -> &'a i64, value: &'a i64) -> &'a i64 {
             function(value)
         }
+        fn apply_generic<'a, T>(function: fn(&'a T) -> &'a T, value: &'a T) -> &'a T {
+            function(value)
+        }
         fn make_identity() -> fn(&i64) -> &i64 {
             fn(value: &i64) -> &i64 { value }
         }
@@ -1200,14 +1203,16 @@ fn reference_returning_function_values_and_lambdas_are_supported() {
             const lambda_ref = lambda(&first);
             const named_ref = named(&second);
             const applied = apply(lambda, &first);
+            const generic_applied = apply_generic(named, &first);
             const holder = make_holder(&second);
 
             if *lambda_ref != 40 { return 1; }
             if *named_ref != 2 { return 2; }
             if *applied != 40 { return 3; }
-            if *returned(&second) != 2 { return 4; }
-            if *field(&point) != 40 { return 5; }
-            if *holder.reference != 2 { return 6; }
+            if *generic_applied != 40 { return 4; }
+            if *returned(&second) != 2 { return 5; }
+            if *field(&point) != 40 { return 6; }
+            if *holder.reference != 2 { return 7; }
             0
         }
         "#,
