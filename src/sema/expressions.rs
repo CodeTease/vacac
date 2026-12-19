@@ -643,13 +643,20 @@ impl Checker {
                     self.nll.link_current(rhs);
                     self.nll.set_current(Some(rhs));
                     let skipped_bindings = self.reference_origins.clone();
+                    let conditional = self.begin_conditional();
                     let skipped_moves = self.move_snapshot();
-                    Some((join, skipped_bindings, skipped_moves))
+                    Some((join, skipped_bindings, conditional, skipped_moves))
                 } else {
                     None
                 };
                 let conditional = short_circuit_join.is_some();
                 if conditional {
+                    if let Some((_, _, context, _)) = &short_circuit_join {
+                        // The skipped path is an empty branch: an assignment in
+                        // the right operand can never be definite.
+                        self.begin_conditional_branch(context);
+                        self.begin_conditional_branch(context);
+                    }
                     self.conditional_depth += 1;
                 }
                 let right_result = self.check_expr(right, false);
@@ -657,8 +664,9 @@ impl Checker {
                     self.conditional_depth -= 1;
                 }
                 let right_type = right_result?;
-                if let Some((join, skipped_bindings, skipped_moves)) = short_circuit_join {
+                if let Some((join, skipped_bindings, context, skipped_moves)) = short_circuit_join {
                     let right_reachable = self.nll.current().is_some();
+                    let right_loans = self.end_conditional_branch(right_reachable);
                     let right_bindings = self.reference_origins.clone();
                     let right_moves = self.move_snapshot();
                     self.nll.link_current(join);
@@ -668,6 +676,11 @@ impl Checker {
                         branch_bindings.push(right_bindings);
                     }
                     self.merge_reference_origins(branch_bindings);
+                    let mut branch_loans = Vec::new();
+                    if right_reachable {
+                        branch_loans.push(right_loans);
+                    }
+                    self.finish_conditional(context, branch_loans);
                     let mut branch_moves = vec![skipped_moves];
                     if right_reachable {
                         branch_moves.push(right_moves);
@@ -1162,21 +1175,26 @@ impl Checker {
                     self.nll.link(fork, else_entry);
                 }
                 let snapshot = self.reference_origins.clone();
+                let conditional = self.begin_conditional();
                 let move_snapshot = self.move_snapshot();
                 self.conditional_depth += 1;
                 self.nll.set_current(Some(then_entry));
                 self.reference_origins = snapshot.clone();
+                self.begin_conditional_branch(&conditional);
                 self.restore_move_snapshot(&move_snapshot);
                 let (then_type, then_origin) = self.check_block_result(then_block, *span)?;
                 let then_reachable = self.nll.current().is_some();
+                let then_loans = self.end_conditional_branch(then_reachable);
                 let then_bindings = self.reference_origins.clone();
                 let then_moves = self.move_snapshot();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(else_entry));
                 self.reference_origins = snapshot.clone();
+                self.begin_conditional_branch(&conditional);
                 self.restore_move_snapshot(&move_snapshot);
                 let (else_type, else_origin) = self.check_block_result(else_block, *span)?;
                 let else_reachable = self.nll.current().is_some();
+                let else_loans = self.end_conditional_branch(else_reachable);
                 let else_bindings = self.reference_origins.clone();
                 let else_moves = self.move_snapshot();
                 self.nll.link_current(join);
@@ -1189,6 +1207,14 @@ impl Checker {
                     branch_bindings.push(else_bindings);
                 }
                 self.merge_reference_origins(branch_bindings);
+                let mut branch_loans = Vec::new();
+                if then_reachable {
+                    branch_loans.push(then_loans);
+                }
+                if else_reachable {
+                    branch_loans.push(else_loans);
+                }
+                self.finish_conditional(conditional, branch_loans);
                 let mut branch_moves = Vec::new();
                 if then_reachable {
                     branch_moves.push(then_moves);

@@ -894,6 +894,7 @@ impl Checker {
         self.loop_contexts.clear();
         self.nll.reset();
         self.reset_move_state();
+        self.conditional_assignments.clear();
         self.detached_loans.clear();
         self.scopes.push(HashMap::new());
         self.immutable_scopes.push(std::collections::HashSet::new());

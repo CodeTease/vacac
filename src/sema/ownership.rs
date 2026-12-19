@@ -75,6 +75,24 @@ pub(super) struct LoopMoveContext {
     pub(super) continues: Vec<MoveState>,
 }
 
+/// A destination that an assignment definitely overwrote on every continuing
+/// path through a conditional.
+type ConditionalAssignment = (MoveKey, MovePath);
+
+/// Assignment targets recorded while checking one conditional. `branches`
+/// holds the targets overwritten by each continuing branch; their intersection
+/// is what every path overwrites.
+pub(super) struct ConditionalAssignments {
+    baseline: BindingOrigins,
+    branches: Vec<HashSet<ConditionalAssignment>>,
+}
+
+/// State that sibling branches restore so a branch-local borrow is invisible
+/// to code that cannot reach it.
+pub(super) struct ConditionalContext {
+    loans: Vec<Vec<ActiveLoan>>,
+}
+
 fn is_prefix(prefix: &[MoveSegment], path: &[MoveSegment]) -> bool {
     prefix.len() <= path.len() && prefix.iter().zip(path).all(|(left, right)| left == right)
 }
@@ -144,6 +162,124 @@ impl Checker {
             }
         }
         self.move_state = merged;
+    }
+
+    /// Start a conditional construct. The baseline origins let the join end
+    /// loans that every continuing branch overwrote without consulting a
+    /// branch's already-replaced origin.
+    pub(super) fn begin_conditional(&mut self) -> ConditionalContext {
+        self.conditional_assignments.push(ConditionalAssignments {
+            baseline: self.reference_origins.clone(),
+            branches: Vec::new(),
+        });
+        ConditionalContext {
+            loans: self.loans.clone(),
+        }
+    }
+
+    /// Enter one branch of the innermost conditional. A sibling path must not
+    /// see the borrows this branch creates, so its active-loan list is reset
+    /// to the enclosing snapshot.
+    pub(super) fn begin_conditional_branch(&mut self, context: &ConditionalContext) {
+        self.loans = context.loans.clone();
+        if let Some(frame) = self.conditional_assignments.last_mut() {
+            frame.branches.push(HashSet::new());
+        }
+    }
+
+    /// Finish a branch and return the active loans it leaves behind. An
+    /// unreachable branch contributes neither assignments nor loans.
+    pub(super) fn end_conditional_branch(&mut self, reachable: bool) -> Vec<Vec<ActiveLoan>> {
+        if !reachable && let Some(frame) = self.conditional_assignments.last_mut() {
+            frame.branches.pop();
+        }
+        self.loans.clone()
+    }
+
+    /// Merge a conditional. Assignments overwritten on every continuing path
+    /// end their old loans at the join, and branch-local loans become visible
+    /// to code after the join without blocking sibling branches.
+    pub(super) fn finish_conditional(
+        &mut self,
+        context: ConditionalContext,
+        branches: Vec<Vec<Vec<ActiveLoan>>>,
+    ) {
+        let frame = self.conditional_assignments.pop();
+        if let Some(frame) = frame {
+            let mut definite: Option<HashSet<ConditionalAssignment>> = None;
+            for branch in frame.branches {
+                definite = Some(match definite {
+                    Some(existing) => existing.intersection(&branch).cloned().collect(),
+                    None => branch,
+                });
+            }
+            let definite = definite.unwrap_or_default();
+            if let Some(current) = self
+                .conditional_assignments
+                .last_mut()
+                .and_then(|parent| parent.branches.last_mut())
+            {
+                // A nested conditional only contributes to the enclosing
+                // branch. The enclosing join decides whether every path
+                // overwrote the target.
+                current.extend(definite);
+            } else {
+                for (key, path) in &definite {
+                    self.end_overwritten_origin(&frame.baseline, key, path);
+                }
+            }
+        }
+        let mut merged = context.loans;
+        for branch in branches {
+            for (index, loans) in branch.into_iter().enumerate() {
+                if merged.len() <= index {
+                    merged.push(Vec::new());
+                }
+                for loan in loans {
+                    if !merged[index].iter().any(|existing| existing.id == loan.id) {
+                        merged[index].push(loan);
+                    }
+                }
+            }
+        }
+        self.loans = merged;
+    }
+
+    /// End the loans stored below an assignment target that every path
+    /// overwrote. The old origin comes from the pre-branch snapshot because the
+    /// merged origin already holds the branch values.
+    fn end_overwritten_origin(
+        &mut self,
+        baseline: &BindingOrigins,
+        key: &MoveKey,
+        path: &MovePath,
+    ) {
+        let Some(origin) = baseline.get(key) else {
+            return;
+        };
+        let mut origin = origin.clone();
+        let loans = if path.is_empty() {
+            origin.referenced_loans()
+        } else {
+            let components: Vec<OriginComponent> = path
+                .iter()
+                .map(|segment| match segment {
+                    MoveSegment::Field(name) => OriginComponent::Field(name.clone()),
+                    MoveSegment::Index(index) => OriginComponent::Element(*index),
+                })
+                .collect();
+            origin
+                .take_component_path(&components)
+                .map(|removed| removed.referenced_loans())
+                .unwrap_or_default()
+        };
+        let binding = self.nll.binding_id(key.0, &key.1);
+        for loan in loans {
+            if self.detached_loans.insert(loan) {
+                self.nll.record_loan_use(loan);
+            }
+            self.nll.remove_carrier(loan, binding);
+        }
     }
 
     pub(super) fn clear_move_scope(&mut self, scope: usize) {
@@ -511,8 +647,8 @@ impl Checker {
                 for loan in origin.referenced_loans() {
                     if self.detached_loans.insert(loan) {
                         self.nll.record_loan_use(loan);
-                        self.nll.remove_carrier(loan, binding);
                     }
+                    self.nll.remove_carrier(loan, binding);
                 }
             }
             return;
@@ -532,10 +668,14 @@ impl Checker {
         };
         let after = origin.referenced_loans();
         for loan in removed.referenced_loans() {
-            if after.contains(&loan) || !self.detached_loans.insert(loan) {
+            if after.contains(&loan) {
                 continue;
             }
-            self.nll.record_loan_use(loan);
+            if self.detached_loans.insert(loan) {
+                self.nll.record_loan_use(loan);
+            }
+            // A sibling branch may restore the enclosing carrier snapshot, so
+            // removal must happen on every detach, not only the first one.
             self.nll.remove_carrier(loan, binding);
         }
     }
@@ -573,8 +713,18 @@ impl Checker {
 
     /// Destroy the old capability stored at an assignment target. The new
     /// value's origin is recorded separately after the assignment completes.
+    /// A conditional assignment is recorded instead and only ends its old loan
+    /// once every continuing branch overwrites the same target.
     pub(super) fn detach_assigned_place(&mut self, expr: &Expr) {
         if self.conditional_depth > 0 {
+            if self.loop_contexts.is_empty()
+                && let OwnedPlace::Local { scope, name, path } = self.locate_place(expr)
+                && self.tracked_move_root(scope, &name).unwrap_or(false)
+                && let Some(frame) = self.conditional_assignments.last_mut()
+                && let Some(branch) = frame.branches.last_mut()
+            {
+                branch.insert(((scope, name), path));
+            }
             return;
         }
         if let OwnedPlace::Local { scope, name, path } = self.locate_place(expr)

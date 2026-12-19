@@ -56,10 +56,12 @@ impl Checker {
         let fork = self.nll.current();
         let join = self.nll.new_node();
         let snapshot = self.reference_origins.clone();
+        let conditional = self.begin_conditional();
         let move_snapshot = self.move_snapshot();
         self.conditional_depth += 1;
         let mut arm_origins = Vec::new();
         let mut arm_moves = Vec::new();
+        let mut arm_loans = Vec::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut bindings = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -87,15 +89,18 @@ impl Checker {
             }
             self.nll.set_current(Some(arm_entry));
             self.reference_origins = snapshot.clone();
+            self.begin_conditional_branch(&conditional);
             self.restore_move_snapshot(&move_snapshot);
             let (actual, origin, moves_after_arm) =
                 self.check_match_arm_body(arm, bindings, value_origin.clone())?;
             let arm_reachable = self.nll.current().is_some();
+            let loans_after_arm = self.end_conditional_branch(arm_reachable);
             let origins_after_arm = self.reference_origins.clone();
             self.nll.link_current(join);
             if arm_reachable {
                 arm_origins.push(origins_after_arm);
                 arm_moves.push(moves_after_arm);
+                arm_loans.push(loans_after_arm);
             }
             result_origins.push(origin);
             if let Some(expected) = result_type {
@@ -105,10 +110,11 @@ impl Checker {
             }
             rows.push(vec![row]);
         }
+        self.nll.set_current(Some(join));
         self.merge_reference_origins(arm_origins);
+        self.finish_conditional(conditional, arm_loans);
         self.merge_move_states(arm_moves);
         self.conditional_depth -= 1;
-        self.nll.set_current(Some(join));
         let exhaustive = !self
             .is_useful(
                 &rows,

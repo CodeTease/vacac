@@ -610,18 +610,22 @@ impl Checker {
                     self.nll.link(fork, else_entry);
                 }
                 let snapshot = self.reference_origins.clone();
+                let conditional = self.begin_conditional();
                 let move_snapshot = self.move_snapshot();
                 self.conditional_depth += 1;
                 self.nll.set_current(Some(then_entry));
                 self.reference_origins = snapshot.clone();
+                self.begin_conditional_branch(&conditional);
                 self.restore_move_snapshot(&move_snapshot);
                 let then_returns = self.check_block(then_block, return_type, false)?;
                 let then_reachable = self.nll.current().is_some();
+                let then_loans = self.end_conditional_branch(then_reachable);
                 let then_origins = self.reference_origins.clone();
                 let then_moves = self.move_snapshot();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(else_entry));
                 self.reference_origins = snapshot.clone();
+                self.begin_conditional_branch(&conditional);
                 self.restore_move_snapshot(&move_snapshot);
                 let else_returns = if let Some(block) = else_block {
                     self.check_block(block, return_type, false)?
@@ -629,6 +633,7 @@ impl Checker {
                     false
                 };
                 let else_reachable = self.nll.current().is_some();
+                let else_loans = self.end_conditional_branch(else_reachable);
                 let else_origins = self.reference_origins.clone();
                 let else_moves = self.move_snapshot();
                 self.nll.link_current(join);
@@ -642,6 +647,14 @@ impl Checker {
                     branch_origins.push(else_origins);
                 }
                 self.merge_reference_origins(branch_origins);
+                let mut branch_loans = Vec::new();
+                if then_reachable {
+                    branch_loans.push(then_loans);
+                }
+                if else_reachable {
+                    branch_loans.push(else_loans);
+                }
+                self.finish_conditional(conditional, branch_loans);
                 let mut branch_moves = Vec::new();
                 if then_reachable {
                     branch_moves.push(then_moves);

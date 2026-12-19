@@ -178,6 +178,65 @@ fn mutable_reference_aggregates_reject_double_moves_and_borrowed_moves() {
 }
 
 #[test]
+fn conditional_assignments_release_overwritten_mutable_references() {
+    let result = compile_and_run(
+        r#"
+        struct Holder { slot: &mut i64 }
+
+        fn main() -> i64 {
+            let x = 1;
+            let y = 2;
+            let holder = Holder { slot: &mut x };
+            if true {
+                holder.slot = &mut y;
+            } else {
+                holder.slot = &mut y;
+            }
+            x = 3;
+            *holder.slot
+        }
+        "#,
+        "affine-field-conditional-detach",
+    );
+    assert_eq!(result.status.code(), Some(2));
+
+    let result = compile_and_run(
+        r#"
+        struct Holder { slot: &mut i64 }
+
+        fn main() -> i64 {
+            let x = 1;
+            let y = 2;
+            let holder = Holder { slot: &mut x };
+            match true {
+                true => { holder.slot = &mut y; 0 },
+                false => { holder.slot = &mut y; 0 },
+            };
+            x = 3;
+            *holder.slot
+        }
+        "#,
+        "affine-field-match-detach",
+    );
+    assert_eq!(result.status.code(), Some(2));
+
+    for (source, name, diagnostic) in [
+        (
+            "struct Holder { slot: &mut i64 } fn main() -> i64 { let x = 1; let y = 2; let holder = Holder { slot: &mut x }; if true { holder.slot = &mut y; } x = 3; *holder.slot }",
+            "affine-field-single-branch-keeps-loan",
+            "cannot modify `x` while it is borrowed",
+        ),
+        (
+            "struct Holder { slot: &mut i64 } fn main() -> i64 { let x = 1; let y = 2; let holder = Holder { slot: &mut x }; true || if true { holder.slot = &mut y; true } else { holder.slot = &mut y; true }; x = 3; *holder.slot }",
+            "affine-field-short-circuit-keeps-loan",
+            "cannot modify `x` while it is borrowed",
+        ),
+    ] {
+        assert_compile_error(source, name, diagnostic);
+    }
+}
+
+#[test]
 fn mutable_reference_aggregates_reject_bad_storage_and_aliasing() {
     for (source, name, diagnostic) in [
         (

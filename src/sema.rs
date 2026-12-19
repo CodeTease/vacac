@@ -539,6 +539,7 @@ struct Checker {
     global_states: HashMap<String, u8>,
     move_state: ownership::MoveState,
     conditional_depth: usize,
+    conditional_assignments: Vec<ownership::ConditionalAssignments>,
     detached_loans: std::collections::HashSet<usize>,
 }
 
@@ -605,6 +606,7 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         global_states: HashMap::new(),
         move_state: ownership::MoveState::default(),
         conditional_depth: 0,
+        conditional_assignments: Vec::new(),
         detached_loans: std::collections::HashSet::new(),
     };
     checker.collect_signatures(program)?;
