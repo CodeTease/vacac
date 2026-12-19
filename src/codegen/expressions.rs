@@ -233,15 +233,6 @@ impl<'ctx> Codegen<'ctx> {
                         ));
                     }
                     let (params, result) = self.signatures[&function_name].clone();
-                    if matches!(
-                        result,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) {
-                        return Err(Diagnostic::at(
-                            span.into(),
-                            "functions returning references cannot be used as function values",
-                        ));
-                    }
                     let ty = self.function_type(params, result);
                     let adapter = self.function_adapter(&function_name)?;
                     return self.make_closure(

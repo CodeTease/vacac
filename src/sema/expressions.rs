@@ -183,15 +183,6 @@ impl Checker {
                     {
                         return Err(at(*span, format!("function `{name}` is private")));
                     }
-                    if matches!(
-                        signature.return_type,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) {
-                        return Err(at(
-                            *span,
-                            "functions returning references cannot be used as function values",
-                        ));
-                    }
                     Ok(self.function_type(signature.params, signature.return_type))
                 } else {
                     Err(at(*span, format!("undefined variable `{name}`")))
