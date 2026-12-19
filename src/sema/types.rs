@@ -1,3 +1,4 @@
+use super::declarations::{declared_reference_lifetime, reference_kind};
 use super::nll::ConflictKind;
 use super::*;
 
@@ -571,11 +572,43 @@ impl Checker {
                     param_types.push(param_type);
                 }
                 let return_type = self.resolve_type(result, span)?;
-                if matches!(
-                    return_type,
-                    ValueType::Reference(_) | ValueType::MutableReference(_)
-                ) {
-                    return Err(at(span, "function types cannot return references"));
+                if let Some(kind) = reference_kind(return_type) {
+                    let lifetime = declared_reference_lifetime(result);
+                    if matches!(lifetime.as_deref(), Some("static")) {
+                        return Err(at(
+                            span,
+                            "function types cannot return references with the `'static` lifetime",
+                        ));
+                    }
+                    let param_pairs: Vec<(&Type, ValueType)> =
+                        params.iter().zip(param_types.iter().copied()).collect();
+                    let indices = self.reference_return_parameter_indices(
+                        &param_pairs,
+                        lifetime.as_deref(),
+                        kind,
+                    )?;
+                    if indices.is_empty() {
+                        let kind_name = match kind {
+                            BorrowKind::Shared => "shared-reference",
+                            BorrowKind::Mutable => "mutable-reference",
+                        };
+                        return Err(at(
+                            span,
+                            match lifetime.as_deref() {
+                                Some(lifetime) if lifetime != "_" => format!(
+                                    "return lifetime `'{lifetime}` must appear on a {kind_name} parameter of a function type"
+                                ),
+                                _ => format!(
+                                    "a function type returning a {} reference requires a {kind_name} parameter",
+                                    if kind == BorrowKind::Shared {
+                                        "shared"
+                                    } else {
+                                        "mutable"
+                                    }
+                                ),
+                            },
+                        ));
+                    }
                 }
                 self.function_type(param_types, return_type)
             }

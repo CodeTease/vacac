@@ -757,7 +757,44 @@ impl Checker {
         }
     }
 
-    fn parameter_reference_lifetimes(
+    /// Parameter indices whose declared reference kind and (when named)
+    /// lifetime can authorize a reference return.
+    ///
+    /// A named return lifetime must appear on a parameter with the same borrow
+    /// kind, mirroring direct function signatures. An elided return lifetime
+    /// falls back to kind matching, which is also the rule used for function
+    /// value calls.
+    pub(super) fn reference_return_parameter_indices(
+        &mut self,
+        params: &[(&Type, ValueType)],
+        lifetime: Option<&str>,
+        kind: BorrowKind,
+    ) -> Result<Vec<usize>, Diagnostic> {
+        let mut indices = Vec::new();
+        for (index, (param, resolved)) in params.iter().enumerate() {
+            if let Some(lifetime) = lifetime.filter(|name| *name != "_") {
+                let declared = self.parameter_reference_lifetimes(param, *resolved)?;
+                if declared
+                    .iter()
+                    .any(|(name, declared_kind)| name == lifetime && *declared_kind == kind)
+                {
+                    indices.push(index);
+                }
+            } else {
+                let (shared, mutable) = self.type_reference_kinds(*resolved)?;
+                let matches = match kind {
+                    BorrowKind::Shared => shared,
+                    BorrowKind::Mutable => mutable,
+                };
+                if matches {
+                    indices.push(index);
+                }
+            }
+        }
+        Ok(indices)
+    }
+
+    pub(super) fn parameter_reference_lifetimes(
         &mut self,
         ty: &Type,
         resolved: ValueType,
@@ -959,7 +996,7 @@ impl Checker {
     // Returns true if every path through this block returns from the function.
 }
 
-fn declared_reference_lifetime(ty: &Type) -> Option<String> {
+pub(super) fn declared_reference_lifetime(ty: &Type) -> Option<String> {
     match ty {
         Type::Reference(_, lifetime) | Type::MutableReference(_, lifetime) => lifetime.clone(),
         _ => None,

@@ -332,12 +332,6 @@ fn validate_type_shape(
                 }
                 validate_type_shape(param, parameters, self_allowed, shapes, span)?;
             }
-            if matches!(
-                result.as_ref(),
-                Type::Reference(_, _) | Type::MutableReference(_, _)
-            ) {
-                return Err(at(span, "function types cannot return references"));
-            }
             validate_type_shape(result, parameters, self_allowed, shapes, span)
         }
         Type::I64
@@ -393,10 +387,7 @@ fn validate_signature_type(
             for param in params {
                 validate_signature_type(param, true, false, span)?;
             }
-            if is_reference(result) {
-                return Err(at(span, "function types cannot return references"));
-            }
-            validate_signature_type(result, false, true, span)
+            validate_signature_type(result, true, true, span)
         }
         Type::RawPointer(element, _) => validate_signature_type(element, false, false, span),
         Type::Applied(_, arguments) => {

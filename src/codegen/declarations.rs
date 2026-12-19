@@ -479,15 +479,6 @@ impl<'ctx> Codegen<'ctx> {
                     param_types.push(param_type);
                 }
                 let return_type = self.resolve_type(result, span)?;
-                if matches!(
-                    return_type,
-                    ValueType::Reference(_) | ValueType::MutableReference(_)
-                ) {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        "function types cannot return references".to_string(),
-                    ));
-                }
                 self.function_type(param_types, return_type)
             }
             Type::Array(element, length) => {
