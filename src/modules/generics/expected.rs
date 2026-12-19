@@ -1,3 +1,4 @@
+use super::inference::type_key;
 use super::*;
 
 impl Specializer {
@@ -224,7 +225,9 @@ impl Specializer {
                         self.normalize_type(param.ty.clone(), substitutions, param.span)?;
                     let expected =
                         self.normalize_type(expected_param.clone(), substitutions, span)?;
-                    if actual != expected {
+                    // Lifetime names are erased by semantic analysis; only the
+                    // structural type decides whether the lambda fits.
+                    if type_key(&actual) != type_key(&expected) {
                         return self.process_expr(expr, substitutions, variables);
                     }
                 }
@@ -232,7 +235,7 @@ impl Specializer {
                     self.normalize_type(return_type.clone(), substitutions, *lambda_span)?;
                 let expected_return =
                     self.normalize_type((**expected_return).clone(), substitutions, span)?;
-                if actual_return != expected_return {
+                if type_key(&actual_return) != type_key(&expected_return) {
                     return self.process_expr(expr, substitutions, variables);
                 }
                 for (param, expected_param) in params.iter_mut().zip(expected_params) {
