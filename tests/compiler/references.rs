@@ -1196,23 +1196,26 @@ fn reference_returning_function_values_and_lambdas_are_supported() {
             let point = Point { x: 40, y: 2 };
             let lambda: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value };
             let named: fn(&i64) -> &i64 = identity;
+            let inferred = identity;
             let returned = make_identity();
             let make_holder: fn(&i64) -> Holder = make;
             let field = fn(value: &Point) -> &i64 { &(*value).x };
 
             const lambda_ref = lambda(&first);
             const named_ref = named(&second);
+            const inferred_ref = inferred(&second);
             const applied = apply(lambda, &first);
             const generic_applied = apply_generic(named, &first);
             const holder = make_holder(&second);
 
             if *lambda_ref != 40 { return 1; }
             if *named_ref != 2 { return 2; }
-            if *applied != 40 { return 3; }
-            if *generic_applied != 40 { return 4; }
-            if *returned(&second) != 2 { return 5; }
-            if *field(&point) != 40 { return 6; }
-            if *holder.reference != 2 { return 7; }
+            if *inferred_ref != 2 { return 3; }
+            if *applied != 40 { return 4; }
+            if *generic_applied != 40 { return 5; }
+            if *returned(&second) != 2 { return 6; }
+            if *field(&point) != 40 { return 7; }
+            if *holder.reference != 2 { return 8; }
             0
         }
         "#,
