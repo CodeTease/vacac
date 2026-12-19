@@ -230,13 +230,21 @@ impl Checker {
             }
         }
         let mut merged = context.loans;
+        // Every continuing branch carries the baseline loans, so seed one ID
+        // set per scope once instead of rescanning the merged vector for each
+        // branch loan.
+        let mut seen: Vec<HashSet<usize>> = merged
+            .iter()
+            .map(|loans| loans.iter().map(|loan| loan.id).collect())
+            .collect();
         for branch in branches {
             for (index, loans) in branch.into_iter().enumerate() {
                 if merged.len() <= index {
                     merged.push(Vec::new());
+                    seen.push(HashSet::new());
                 }
                 for loan in loans {
-                    if !merged[index].iter().any(|existing| existing.id == loan.id) {
+                    if seen[index].insert(loan.id) {
                         merged[index].push(loan);
                     }
                 }
