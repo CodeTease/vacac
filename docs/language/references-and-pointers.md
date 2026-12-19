@@ -46,6 +46,8 @@ Calls that return references conservatively propagate every argument correspondi
 
 `if` and `match` results can be returned when every branch has only parameter origins with the function's declared lifetime; a branch that can refer to a local cannot escape. A branch-local reference binding may yield a reborrow of an outliving place, which is promoted to the enclosing scope. Function lifetime parameters are scoped to their declaration, and every reference type in a lifetime-generic signature must name one of those parameters.
 
+Function values and lambdas may also return references. A function type `fn(&'a T) -> &'a T` names a return lifetime tied to a parameter; when the return lifetime is elided (`fn(&T) -> &T`), the type is accepted when at least one parameter carries a reference of the same kind. A `'static` reference result is not supported. Named functions with named-lifetime reference returns can be used as function values. A lambda may return a reference obtained from one of its own parameters; returning a reference to a captured binding, a local, or static storage is rejected. Function types erase lifetime names, so an indirect call conservatively treats every reference argument of the result's kind as a possible origin. This keeps those arguments loaned until the result's last use and can be more restrictive than a direct call to the same signature; give the relevant parameters one lifetime when returning an indirect call result from a lifetime-generic function.
+
 ## Reference limitations
 
 Shared references (`&T`) may now be stored in structs, enums, tuples, fixed
@@ -75,16 +77,16 @@ References to vector elements and references to values containing vectors also
 remain unsupported. These restrictions also apply to aggregate types reached
 through generic instantiation.
 
-References are still not returned through function values or lambdas, and
-named-lifetime traits and trait functions are not supported. Closure capture
-slots are not borrowable: a closure cannot take a shared reference, mutable
-reference, or raw address of a binding it captured. Provenance propagation is
-limited to direct named-function calls, local reference aliases, reborrows,
-aggregate construction/destructuring, and `if`/`match` joins; function-value
-calls and other expression forms do not propagate reference origins. Liveness
-granularity is per statement and per branch arm: every use inside one statement
-keeps a loan live for that whole statement, so a write inside a value-producing
-expression is checked against uses later in the same statement.
+References are still not allowed in extern declarations or direct trait-function
+returns. Named-lifetime traits and trait functions are not supported. Closure
+capture slots are not borrowable: a closure cannot take a shared reference,
+mutable reference, or raw address of a binding it captured. Provenance
+propagation covers direct named-function calls, function-value calls, local
+reference aliases, reborrows, aggregate construction/destructuring, and
+`if`/`match` joins; other expression forms do not propagate reference origins.
+Liveness granularity is per statement and per branch arm: every use inside one
+statement keeps a loan live for that whole statement, so a write inside a
+value-producing expression is checked against uses later in the same statement.
 
 Reference-bearing managed storage is traced by the precise collector; see
 [Current scanner limits](../usage.md#current-scanner-limits). Weak references

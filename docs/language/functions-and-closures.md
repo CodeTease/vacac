@@ -20,6 +20,8 @@ fn main() -> i64 {
 
 Function values may be passed to and returned from functions, stored in local bindings, used as struct or tuple fields, and stored directly in fixed arrays and vectors.
 
+Function types and lambdas may also return references, such as `fn(&T) -> &T` or `fn(&mut T) -> &mut T`. The returned reference must originate from one of the function's or lambda's reference parameters; a lambda cannot return a reference to a captured binding or a local. Function-type lifetime names are erased at indirect call sites, so a function-value call conservatively treats every reference argument of the result's kind as a possible origin and keeps those arguments loaned until the result's last use.
+
 ## Closures and captures
 
 Lambdas may capture local bindings. Each captured value is copied when the lambda is evaluated into a heap-backed environment. With `--gc=off` that environment is retained until process exit; precise GC reclaims it once the closure and all of its copies are unreachable. The copy is shallow: an aliased `Vec` handle still refers to the same contents, while each closure evaluation owns its own environment slots.
