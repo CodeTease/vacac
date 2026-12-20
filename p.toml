@@ -1,0 +1,206 @@
+# Pavidi task runner configuration for vacac.
+#
+# Every task mirrors a command from AGENTS.md and .github/workflows/ci.yml, so
+# `p <task>` runs locally exactly what CI runs. Run `p --list` for the task
+# index, `p <task> --dry-run` to preview, and `p --env` to inspect [env].
+#
+# Requirements are the same as for building the compiler: Rust 1.100.0 with
+# rustfmt/clippy, LLVM 23, `cc`, and Python 3. `p gc-sanitizers` additionally
+# needs Valgrind, and `p codspeed` needs the `codspeed` CLI.
+
+[project]
+name = "vacac"
+# Keep in sync with the `[package] version` in Cargo.toml.
+version = "0.13.0"
+description = "A small static compiler for the Vaca language"
+# The helper scripts under scripts/ are bash scripts; forcing bash keeps the
+# inline tasks below consistent with them on every Unix shell.
+shell = "bash"
+
+# Match Cargo's CI behavior and keep panic backtraces visible in test output.
+[env]
+CARGO_TERM_COLOR = "always"
+RUST_BACKTRACE = "1"
+
+[runner]
+
+# --- Fast checks (no release build required) --------------------------------
+
+[runner.default]
+description = "Format check, clippy, and the test suite"
+deps = ["fmt-check", "clippy", "test"]
+cmds = ["echo 'vacac: formatting, lints, and tests passed.'"]
+
+fmt = "cargo fmt --all"
+
+[runner.fmt-check]
+description = "CI formatting gate"
+cmds = ["cargo fmt --all -- --check"]
+
+[runner.clippy]
+description = "CI lint gate (deny warnings)"
+cmds = ["cargo clippy --all-targets --locked -- -D warnings"]
+
+[runner.test]
+description = "Integration and unit tests with the default precise GC"
+timeout = 1800
+cmds = ["cargo test --locked"]
+
+[runner.test-precise]
+description = "Tests under VACA_GC_STRESS=1 with precise GC forced"
+timeout = 2400
+cmds = ["VACAC_TEST_GC=precise VACA_GC_STRESS=1 cargo test --locked"]
+
+[runner.test-legacy]
+description = "Tests with the legacy leak-until-exit allocator"
+timeout = 1800
+cmds = ["VACAC_TEST_GC=off cargo test --locked"]
+
+# --- Release build and the example / corpus scripts -------------------------
+
+[runner.build]
+description = "Release compiler at target/release/vacac"
+timeout = 1800
+cmds = ["cargo build --release --locked"]
+# Cached by content: the binary, the embedded runtime, and the embedded stdlib
+# are all covered. Any other input (toolchain, Cargo.lock, env) is hashed too.
+sources = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "build.rs",
+    "src/**/*.rs",
+    "stdlib/**/*.vca",
+    "runtime/*.c",
+    "runtime/*.h",
+]
+outputs = ["target/release/vacac"]
+
+[runner.examples]
+description = "scripts/test-examples.sh: check and run every example (precise GC)"
+timeout = 1800
+deps = ["build"]
+cmds = ["scripts/test-examples.sh"]
+
+[runner.examples-precise]
+description = "Example matrix under VACA_GC_STRESS=1"
+timeout = 2400
+deps = ["build"]
+cmds = ["VACAC_GC=precise VACA_GC_STRESS=1 scripts/test-examples.sh"]
+
+[runner.examples-legacy]
+description = "Example matrix with the legacy allocator (skips weak_reference.vca)"
+timeout = 1800
+deps = ["build"]
+cmds = ["VACAC_GC=off scripts/test-examples.sh"]
+
+[runner.fuzz]
+description = "tests/fuzz/run.py: adversarial corpus at default settings"
+timeout = 1800
+deps = ["build"]
+cmds = ["python3 tests/fuzz/run.py target/release/vacac"]
+
+[runner.fuzz-o3]
+description = "Adversarial corpus at -O3"
+timeout = 1800
+deps = ["build"]
+cmds = ["python3 tests/fuzz/run.py target/release/vacac -O3"]
+
+[runner.fuzz-precise]
+description = "Adversarial corpus with precise GC under stress"
+timeout = 2400
+deps = ["build"]
+cmds = ["VACA_GC_STRESS=1 VACAC_TEST_GC=precise python3 tests/fuzz/run.py target/release/vacac"]
+
+[runner.fuzz-legacy]
+description = "Adversarial corpus with the legacy allocator"
+timeout = 1800
+deps = ["build"]
+cmds = ["VACAC_TEST_GC=off python3 tests/fuzz/run.py target/release/vacac"]
+
+[runner.gc-sanitizers]
+description = "scripts/test-gc-sanitizers.sh: Valgrind and ASan/UBSan at -O0/-O3 (slow)"
+timeout = 7200
+deps = ["build"]
+# Skipped rather than failed when Valgrind is unavailable; the script needs it.
+run_if = "command -v valgrind >/dev/null 2>&1"
+cmds = ["scripts/test-gc-sanitizers.sh"]
+
+# --- Benchmarks -------------------------------------------------------------
+
+[runner.bench]
+description = "Quick precise-GC benchmark smoke matrix at -O0 and -O3"
+timeout = 3600
+deps = ["build"]
+cmds = ["python3 bench/run.py target/release/vacac target/bench/quick --quick --opt O0 --opt O3"]
+
+[runner.bench-generational]
+description = "Quick generational-collector smoke benchmark (churn, mixed)"
+timeout = 1800
+deps = ["build"]
+cmds = ["python3 bench/run.py target/release/vacac target/bench/generational --quick --collector generational --case churn --case mixed"]
+
+[runner.bench-incremental]
+description = "Quick incremental-collector smoke benchmark (graph, mixed)"
+timeout = 1800
+deps = ["build"]
+cmds = ["python3 bench/run.py target/release/vacac target/bench/incremental --quick --collector incremental --case graph --case mixed"]
+
+[runner.bench-full]
+description = "Full precise-GC benchmark matrix (slow; writes target/bench/full)"
+timeout = 7200
+deps = ["build"]
+cmds = ["python3 bench/run.py target/release/vacac target/bench/full"]
+
+[runner.codspeed-prepare]
+description = "Build CodSpeed inputs from codspeed.yml into target/codspeed/"
+timeout = 3600
+cmds = ["bench/codspeed/prepare.sh"]
+
+[runner.codspeed]
+description = "Run the CodSpeed walltime suite (needs the codspeed CLI)"
+timeout = 3600
+deps = ["codspeed-prepare"]
+run_if = "command -v codspeed >/dev/null 2>&1"
+cmds = ["codspeed run -m walltime"]
+
+# --- Aggregates matching the two CI jobs ------------------------------------
+
+[runner.ci]
+description = "The full CI `build` job, in order"
+timeout = 7200
+# Sequential on purpose: the cargo lock serializes these anyway, and running
+# them in parallel only adds lock contention.
+deps = ["fmt-check", "clippy", "test", "build", "examples", "fuzz", "fuzz-o3"]
+cmds = ["echo 'vacac: CI matrix passed.'"]
+
+[runner.ci-precise]
+description = "The CI `precise-gc` job: precise/legacy matrix plus benchmark smoke"
+timeout = 10800
+deps = [
+    "test-precise",
+    "bench",
+    "bench-generational",
+    "bench-incremental",
+    "examples-precise",
+    "fuzz-precise",
+    "test-legacy",
+    "examples-legacy",
+    "fuzz-legacy",
+]
+cmds = ["echo 'vacac: precise-GC CI matrix passed.'"]
+
+[runner.ci-full]
+description = "Both CI jobs plus the Valgrind/ASan matrix"
+timeout = 14400
+deps = ["ci", "ci-precise", "gc-sanitizers"]
+cmds = ["echo 'vacac: complete CI matrix passed.'"]
+
+# --- Cleanup (portable commands, no coreutils required) ---------------------
+
+[runner.clean]
+description = "Remove build artifacts"
+cmds = ["p:rm -rf target/ a.out"]
+
+[runner.clean-bench]
+description = "Remove benchmark and CodSpeed outputs"
+cmds = ["p:rm -rf target/bench target/codspeed"]

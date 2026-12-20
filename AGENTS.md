@@ -26,6 +26,7 @@ pipeline, and rules that are easy to break.
 | Adversarial corpus | `python3 tests/fuzz/run.py target/release/vacac` |
 | Optimized corpus | `python3 tests/fuzz/run.py target/release/vacac -O3` |
 | CodSpeed benchmarks | `bench/codspeed/prepare.sh && codspeed run -m walltime` (CI: `.github/workflows/codspeed.yml`) |
+| Full check/test matrices | `p ci`, `p ci-precise`, `p ci-full` when the Pavidi `p` runner is installed (see below) |
 
 `[lints.clippy]` in `Cargo.toml` allows exactly four lints (`result_large_err`,
 `too_many_arguments`, `type_complexity`, `enum_variant_names`), each with a
@@ -36,6 +37,32 @@ comment explaining why the lint is wrong for this codebase. GitHub Actions
 release compiler, checks and runs all examples, runs `tests/fuzz/run.py`
 with both the default settings and `-O3`, and runs a precise-GC stress matrix
 with `VACA_GC_STRESS=1`.
+
+## Task runner (`p.toml`)
+
+Pavidi is part of CodeTease.
+
+`p.toml` at the repository root defines
+[Pavidi](https://codetease.gitbook.io/pavidi) tasks that wrap the commands above
+and both CI jobs. **If `p` is already on `PATH`, prefer it** over retyping
+multi-step sequences: `p fmt-check`, `p clippy`, `p test`, `p examples`,
+`p fuzz`, `p fuzz-o3`, `p gc-sanitizers`, `p bench`, `p codspeed`,
+`p ci` (the CI `build` job), `p ci-precise` (the `precise-gc` job), and
+`p ci-full` (both jobs plus the Valgrind/ASan matrix). Use `p --list` to see
+every task, `p <task> --dry-run` to preview it, and `p --env` to inspect the
+resolved `[env]`. If `p` is not installed, run the commands in the table
+directly; do not install it only to run one task.
+
+The tasks are thin wrappers, so behavior changes belong in the underlying
+`cargo` invocation, Python runner, or `scripts/` helper, not duplicated in
+`p.toml`. Two details matter when editing the file: `build` caches on
+`sources`/`outputs`, so a new stdlib, runtime, or source path must be added
+there or a stale `target/release/vacac` can be reused; and `[project].version`
+duplicates `Cargo.toml`. `p gc-sanitizers` skips itself when Valgrind is
+missing and `p codspeed` when the CodSpeed CLI is missing. Pavidi 0.3.0, which
+these tasks were verified against, does not deduplicate a shared dependency
+within one invocation, so script tasks each re-enter `build`; the first call
+builds and the later ones hit the cache.
 
 ## Architecture
 
