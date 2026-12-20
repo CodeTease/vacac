@@ -1361,6 +1361,110 @@ fn invalid_reference_returning_function_values_are_rejected() {
 }
 
 #[test]
+fn function_values_track_parameter_captures_through_calls_and_returns() {
+    let result = compile_and_run(
+        r#"
+        fn make(value: &i64) -> fn() -> i64 {
+            fn() -> i64 { *value }
+        }
+        fn forward(callback: fn() -> i64) -> fn() -> i64 { callback }
+        fn ignore(value: &i64) -> fn() -> i64 { fn() -> i64 { 0 } }
+
+        fn main() -> i64 {
+            let first = 40;
+            let direct = make(&first);
+            if direct() != 40 { return 1; }
+
+            let second = 2;
+            let forwarded = forward(make(&second));
+            if forwarded() != 2 { return 2; }
+
+            let make_local = fn(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } };
+            let third = 41;
+            let local = make_local(&third);
+            if local() != 41 { return 3; }
+
+            let snapshot = 40;
+            let ignored = ignore(&snapshot);
+            snapshot = 42;
+            if ignored() != 0 { return 4; }
+            0
+        }
+        "#,
+        "references-function-value-capture-effects",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 40;
+            let ignored = ignore(&value);
+            value = 42;
+            if ignored() != 0 { return 1; }
+            0
+        }
+        fn ignore(value: &i64) -> fn() -> i64 { fn() -> i64 { 0 } }
+        "#,
+        "references-function-value-forward-effect",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    for (source, name, diagnostic) in [
+        (
+            "fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } } fn main() -> i64 { let value = 42; let callback = make(&value); value = 43; callback() }",
+            "references-function-value-capture-loan",
+            "cannot modify `value` while it is borrowed",
+        ),
+        (
+            "fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } } fn main() -> i64 { let callback = if true { let value = 42; make(&value) } else { let value = 42; make(&value) }; callback() }",
+            "references-function-value-capture-block-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } } fn forward(callback: fn() -> i64) -> fn() -> i64 { callback } fn main() -> i64 { let callback = if true { let value = 42; forward(make(&value)) } else { let value = 42; forward(make(&value)) }; callback() }",
+            "references-function-value-capture-forwarded-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn main() -> i64 { let make = fn(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } }; let callback = if true { let value = 42; make(&value) } else { let value = 42; make(&value) }; callback() }",
+            "references-lambda-capture-block-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            r#"
+            struct Holder { callback: fn() -> i64 }
+            fn wrap(value: &i64) -> Holder { Holder { callback: fn() -> i64 { *value } } }
+            fn main() -> i64 {
+                let holders: Vec<Holder> = vec_new();
+                let index = 0;
+                while index < 2 {
+                    let value = index * 10;
+                    vec_push(holders, wrap(&value));
+                    index = index + 1;
+                }
+                holders[0].callback()
+            }
+            "#,
+            "references-function-value-capture-vector-escape",
+            "cannot assign a reference to a binding that does not outlive the destination",
+        ),
+        (
+            "fn main() -> i64 { let value = 42; let callback = make(&value); value = 43; callback() } fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } }",
+            "references-function-value-forward-capture",
+            "cannot modify `value` while it is borrowed",
+        ),
+        (
+            "struct Holder { callback: fn() -> i64 } fn store(target: &mut Holder, source: Holder) -> unit { *target = source; } fn main() -> i64 { 0 }",
+            "references-function-value-store-through-reference",
+            "cannot assign a reference to a binding that does not outlive the destination",
+        ),
+    ] {
+        assert_compile_error(source, name, diagnostic);
+    }
+}
+
+#[test]
 fn shared_references_can_be_stored_in_aggregates_and_vectors() {
     let result = compile_and_run(
         r#"

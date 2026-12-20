@@ -50,8 +50,9 @@ additionally exercised with `--emit-llvm`.
   the last use of the references derived from it, so a discarded reference
   holds no loan while a use later in a loop keeps it live across the back edge.
   The fixtures check shared and mutable reborrows, named mutable returns,
-  reference returns through function values and lambdas, and representative
-  rejected origins/aliases. A child reborrow blocks overlapping access through
+  reference returns through function values and lambdas, returned closures that
+  capture reference parameters, rejected block-local capture escapes, and
+  representative rejected origins/aliases. A child reborrow blocks overlapping access through
   its parent until the child's last use, while disjoint field and
   constant-index projections remain usable. Place tracking permits simultaneous
   work on known disjoint array indexes, but an unknown index is treated as

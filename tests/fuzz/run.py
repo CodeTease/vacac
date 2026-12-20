@@ -331,6 +331,15 @@ def main():
         "cannot modify `answer` while it is borrowed",
     ))
     record(check_result(
+        "returned closures keep captured parameter references loaned",
+        run([compiler, CORPUS / "function_value_capture_return.vca", "--run"]),
+    ))
+    record(diagnostic_case(
+        compiler, "closure capture cannot escape through vector storage",
+        "function_value_capture_escape.vca",
+        "cannot assign a reference to a binding that does not outlive the destination",
+    ))
+    record(check_result(
         "distinct constant array places permit a mutable loan",
         run([compiler, CORPUS / "mutable_array_disjoint.vca", "--run"]),
     ))

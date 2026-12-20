@@ -1,0 +1,24 @@
+// A returned closure keeps the reference parameter it captured loaned.
+fn make(value: &i64) -> fn() -> i64 {
+    fn() -> i64 { *value }
+}
+
+fn ignore(value: &i64) -> fn() -> i64 {
+    fn() -> i64 { 0 }
+}
+
+fn main() -> i64 {
+    let value = 42;
+    let callback = make(&value);
+    if callback() != 42 {
+        return 1;
+    }
+
+    let mutable = 40;
+    let ignored = ignore(&mutable);
+    mutable = 42;
+    if ignored() != 0 {
+        return 2;
+    }
+    0
+}
