@@ -476,7 +476,18 @@ static void build_base_index(void) {
     }
     base_ready = 1;
     ++base_index_builds;
-    base_rehash(64);
+    /* base_rehash() does not grow the table while placing objects, so size it
+     * for the whole live set up front. Keep at least a 2x load margin, matching
+     * the growth policy in base_insert(). */
+    size_t needed = object_count <= SIZE_MAX / 2 ? object_count * 2 : object_count;
+    size_t capacity = 64;
+    while (capacity < needed) {
+        if (capacity > SIZE_MAX / 2) {
+            gc_fatal("build_base_index", "GC metadata table is too large");
+        }
+        capacity *= 2;
+    }
+    base_rehash(capacity);
 }
 
 static Object *base_find(const void *pointer) {
