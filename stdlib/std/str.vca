@@ -5,7 +5,14 @@ pub fn str_len(value: str) -> i64 {
 /// Raw UTF-8 byte access. The index must be in `0..str_len(value)`; callers
 /// outside the standard library should normally use `slice` and `find`.
 pub fn byte_at(value: str, index: i64) -> i64 {
-    __std_str_byte(value, index)
+    __std_str_byte(value, index, str_len(value))
+}
+
+/// Length-aware byte access for loops that already hold `str_len(value)`.
+/// `length` must be exactly that value; callers outside the standard library
+/// should normally use `byte_at` or `slice`.
+pub fn byte_at_len(value: str, index: i64, length: i64) -> i64 {
+    __std_str_byte(value, index, length)
 }
 
 pub fn compare(left: str, right: str) -> i64 {
@@ -66,7 +73,7 @@ fn is_boundary(value: str, index: i64, length: i64) -> bool {
     if index == length {
         return true;
     }
-    let byte = __std_str_byte(value, index);
+    let byte = __std_str_byte(value, index, length);
     (byte & 192) != 128
 }
 
@@ -77,7 +84,7 @@ pub fn parse_i64(value: str) -> Option<i64> {
     }
     let index = 0;
     let negative = false;
-    let first = __std_str_byte(value, 0);
+    let first = __std_str_byte(value, 0, length);
     if first == 43 {
         index = 1;
     } else {
@@ -91,7 +98,7 @@ pub fn parse_i64(value: str) -> Option<i64> {
     }
     let result = 0;
     while index < length {
-        let byte = __std_str_byte(value, index);
+        let byte = __std_str_byte(value, index, length);
         if byte < 48 || byte > 57 {
             return None;
         }
@@ -176,7 +183,7 @@ pub fn trim(value: str) -> str {
 pub fn trim_start(value: str) -> str {
     let length = str_len(value);
     let index = 0;
-    while index < length && is_space(__std_str_byte(value, index)) {
+    while index < length && is_space(__std_str_byte(value, index, length)) {
         index = index + 1;
     }
     match slice(value, index, length) {
@@ -188,7 +195,7 @@ pub fn trim_start(value: str) -> str {
 pub fn trim_end(value: str) -> str {
     let length = str_len(value);
     let index = length;
-    while index > 0 && is_space(__std_str_byte(value, index - 1)) {
+    while index > 0 && is_space(__std_str_byte(value, index - 1, length)) {
         index = index - 1;
     }
     match slice(value, 0, index) {
@@ -254,11 +261,11 @@ pub fn split_whitespace(value: str) -> Vec<str> {
     let length = str_len(value);
     let index = 0;
     while index < length {
-        while index < length && is_space(__std_str_byte(value, index)) {
+        while index < length && is_space(__std_str_byte(value, index, length)) {
             index = index + 1;
         }
         let start = index;
-        while index < length && !is_space(__std_str_byte(value, index)) {
+        while index < length && !is_space(__std_str_byte(value, index, length)) {
             index = index + 1;
         }
         if start < index {
@@ -387,7 +394,7 @@ pub fn char_count(value: str) -> i64 {
     let count = 0;
     let index = 0;
     while index < length {
-        if (__std_str_byte(value, index) & 192) != 128 {
+        if (__std_str_byte(value, index, length) & 192) != 128 {
             count = count + 1;
         }
         index = index + 1;
@@ -409,7 +416,7 @@ fn is_space(byte: i64) -> bool {
 
 fn next_character_end(value: str, index: i64, length: i64) -> i64 {
     let cursor = index + 1;
-    while cursor < length && (__std_str_byte(value, cursor) & 192) == 128 {
+    while cursor < length && (__std_str_byte(value, cursor, length) & 192) == 128 {
         cursor = cursor + 1;
     }
     cursor
@@ -419,7 +426,7 @@ pub fn is_valid_utf8(value: str) -> bool {
     let length = str_len(value);
     let index = 0;
     while index < length {
-        let first = __std_str_byte(value, index);
+        let first = __std_str_byte(value, index, length);
         if first < 128 {
             index = index + 1;
         } else {
@@ -481,6 +488,6 @@ fn in_range(value: str, index: i64, length: i64, lower: i64, upper: i64) -> bool
     if index < 0 || index >= length {
         return false;
     }
-    let byte = __std_str_byte(value, index);
+    let byte = __std_str_byte(value, index, length);
     byte >= lower && byte <= upper
 }

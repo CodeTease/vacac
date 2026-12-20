@@ -52,7 +52,7 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
     fixed(
         "__std_str_byte",
         "std::str",
-        &[IntrinsicType::Str, IntrinsicType::I64],
+        &[IntrinsicType::Str, IntrinsicType::I64, IntrinsicType::I64],
         IntrinsicType::I64,
     ),
     fixed(

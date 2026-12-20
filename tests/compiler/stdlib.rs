@@ -814,6 +814,43 @@ fn std_io_read_to_string_reserves_space_for_the_terminator() {
 }
 
 #[test]
+fn std_str_byte_intrinsic_takes_the_caller_supplied_length() {
+    let source = r#"
+        use std::str::{byte_at, byte_at_len, str_len};
+
+        fn main() -> i64 {
+            const value = "hé";
+            const length = str_len(value);
+            if byte_at_len(value, 1, length) != byte_at(value, 1) { return 1; }
+            if byte_at_len(value, 2, length) != 169 { return 2; }
+            0
+        }
+    "#;
+    let run = compile_and_run(source, "stdlib-str-byte-length-run");
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+
+    let (directory, result) = run_compiler_with_args(
+        source,
+        "stdlib-str-byte-length",
+        &["-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(result.status.success(), "{result:?}");
+    let ir = std::fs::read_to_string(directory.join("module.ll")).unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    let body_start = ir
+        .lines()
+        .position(|line| line.starts_with("define ") && line.contains("@vaca_std_str_byte("))
+        .expect("missing vaca_std_str_byte");
+    let body = ir
+        .lines()
+        .skip(body_start)
+        .take_while(|line| *line != "}")
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!body.contains("@strlen"), "{body}");
+}
+
+#[test]
 fn std_fs_reads_writes_and_reports_text_errors() {
     let directory = std::env::temp_dir().join(format!(
         "vacac-stdlib-fs-{}-{}",
