@@ -35,6 +35,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `weak_new`, `weak_is_alive`, and `weak_get` let code observe a target without
   retaining it; weak slots are cleared when the target is reclaimed.
 
+### Changed
+
+- The repository ships a Pavidi `p.toml` task runner. Its tasks wrap the
+  commands documented in `AGENTS.md` and run in CI, so `p fmt-check`,
+  `p clippy`, `p test`, `p examples`, `p fuzz`, `p fuzz-o3`, and
+  `p gc-sanitizers` reproduce the same checks locally, and `p ci`,
+  `p ci-precise`, and `p ci-full` run both CI jobs without retyping multi-step
+  sequences. `p` is optional; the underlying `cargo` and script commands still
+  work on their own.
+- Capture-effect summaries are now computed and consulted only for functions
+  whose return type can contain a function value, so most functions no longer
+  pay for a second type-checking pass. This makes the `check/large` benchmark
+  roughly 12% faster, and a signature whose type cannot be queried keeps the
+  conservative fallback.
+
 ### Fixed
 
 - Function-value capture origins are no longer lost when a function-bearing
