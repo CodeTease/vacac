@@ -11,7 +11,7 @@
 [project]
 name = "vacac"
 # Keep in sync with the `[package] version` in Cargo.toml.
-version = "0.13.0"
+version = "0.14.0"
 description = "A small static compiler for the Vaca language"
 # The helper scripts under scripts/ are bash scripts; forcing bash keeps the
 # inline tasks below consistent with them on every Unix shell.
