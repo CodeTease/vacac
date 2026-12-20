@@ -405,10 +405,10 @@ static Object *allocate_small(size_t class_index) {
     if (!slab) {
         gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
     }
-    note_heap_range(slab, bytes);
     slab->next = slabs;
     slab->class_index = class_index;
     slabs = slab;
+    note_heap_range(slab, bytes);
     unsigned char *blocks = (unsigned char *)(slab + 1);
     for (size_t i = 0; i < count; ++i) {
         Object *item = (Object *)(blocks + i * block);
