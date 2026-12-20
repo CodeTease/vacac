@@ -1413,6 +1413,22 @@ fn function_values_track_parameter_captures_through_calls_and_returns() {
 
     let result = compile_and_run(
         r#"
+        fn make(value: &i64) -> fn() -> i64 {
+            let outer = fn() -> fn() -> i64 { fn() -> i64 { *value } };
+            outer()
+        }
+        fn main() -> i64 {
+            let value = 42;
+            let callback = make(&value);
+            callback() - 42
+        }
+        "#,
+        "references-nested-local-function-value-capture",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
         fn main() -> i64 {
             let value = 40;
             let ignored = ignore(&value);
@@ -1474,6 +1490,11 @@ fn function_values_track_parameter_captures_through_calls_and_returns() {
             "fn outer(value: &i64) -> fn() -> fn() -> i64 { fn() -> fn() -> i64 { fn() -> i64 { *value } } } fn main() -> i64 { let callback = if true { let value = 42; let first = outer(&value); first() } else { let value = 42; let first = outer(&value); first() }; callback() }",
             "references-nested-function-value-capture-escape",
             "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn make(value: &i64) -> fn() -> i64 { let outer = fn() -> fn() -> i64 { fn() -> i64 { *value } }; outer() } fn main() -> i64 { let value = 42; let callback = make(&value); value = 43; callback() }",
+            "references-nested-local-function-value-capture-loan",
+            "cannot modify `value` while it is borrowed",
         ),
         (
             "struct Holder { callback: fn() -> i64 } fn store(target: &mut Holder, source: Holder) -> unit { *target = source; } fn main() -> i64 { 0 }",
