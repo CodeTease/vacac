@@ -887,6 +887,21 @@ fn precise_gc_stats_and_explicit_collection_are_observable() {
 }
 
 #[test]
+fn precise_gc_ignores_non_heap_pointers_when_building_the_interior_index() {
+    for level in ["-O0", "-O3"] {
+        for stress in [false, true] {
+            let run = run_gc_source(
+                include_str!("gc/address_index.vca"),
+                &format!("precise-address-index-{level}-{stress}"),
+                level,
+                stress,
+            );
+            assert!(run.status.success(), "{level} stress={stress}: {run:?}");
+        }
+    }
+}
+
+#[test]
 fn precise_gc_settings_validate_and_shape_pacing() {
     let (dir, compile) = run_compiler_with_args(
         include_str!("gc/settings.vca"),

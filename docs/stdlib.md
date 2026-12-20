@@ -309,12 +309,14 @@ leak-until-exit mode.
 `GcStats` fields are `live_bytes`, `object_count`, `allocations`, `growths`,
 `collections`, `reclaimed`, `peak_bytes`, `pause_nanoseconds`,
 `max_pause_nanoseconds`, `minor_collections`, `major_collections`,
-`promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`, and
-`incremental_slices`. `live_bytes` and `object_count` describe the current
-managed heap. `young_bytes` and `old_bytes` split it by generation, and
-`remembered_slots` is the current old-to-young barrier table size. The other
-counters are process-lifetime totals; the time fields are wall-clock
-nanoseconds spent inside collections, not mutator time.
+`promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`,
+`incremental_slices`, and `address_index_builds`. `live_bytes` and
+`object_count` describe the current managed heap. `young_bytes` and
+`old_bytes` split it by generation, and `remembered_slots` is the current
+old-to-young barrier table size. The other counters are process-lifetime
+totals; the time fields are wall-clock nanoseconds spent inside collections,
+not mutator time. `address_index_builds` counts interior-address index builds
+and is intended for performance diagnostics.
 
 ```vaca
 use std::gc;

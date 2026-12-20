@@ -170,6 +170,7 @@ typedef struct AddressNode {
 } AddressNode;
 
 static AddressNode *address_root, *address_spare;
+static uintptr_t heap_low = UINTPTR_MAX, heap_high;
 static size_t pinned_objects;
 static int address_ready, stress, stress_minor, stress_slice, verify, stats, trace;
 static int trace_slices, collecting;
@@ -186,6 +187,7 @@ static size_t object_count;
 static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
 static uint64_t minor_collections, major_collections, promoted_objects;
 static uint64_t incremental_slices;
+static uint64_t address_index_builds;
 static uint64_t pause_nanoseconds, max_pause_nanoseconds;
 
 /* Old-to-young remembered slots. A slot stays valid until its containing old
@@ -372,6 +374,17 @@ static size_t object_footprint(const Object *object) {
     return class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
 }
 
+static void note_heap_range(const void *start, size_t bytes) {
+    uintptr_t low = (uintptr_t)start;
+    uintptr_t high = low + bytes;
+    if (low < heap_low) {
+        heap_low = low;
+    }
+    if (high > heap_high) {
+        heap_high = high;
+    }
+}
+
 static Object *allocate_small(size_t class_index) {
     Object *object = free_lists[class_index];
     if (object) {
@@ -391,6 +404,7 @@ static Object *allocate_small(size_t class_index) {
     if (!slab) {
         gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
     }
+    note_heap_range(slab, bytes);
     slab->next = slabs;
     slab->class_index = class_index;
     slabs = slab;
@@ -1017,6 +1031,7 @@ static void build_address_index(void) {
     /* Mark the index active before inserting so the fatal-exit drain can erase
      * the subset that was already built. */
     address_ready = 1;
+    ++address_index_builds;
     for (Object *object = young_objects; object; object = object->next) {
         address_root = address_insert(address_root, address_node_acquire(object));
     }
@@ -1047,6 +1062,15 @@ static Object *address_predecessor(const void *pointer) {
  * native pointer or stack address is ignored unless it is in the managed heap. */
 static Object *find_indexed(const void *pointer) {
     if (!pointer || !object_count) {
+        return NULL;
+    }
+    /* Reject addresses outside the range covered by managed slabs and large
+     * objects before touching any index. String literals, argv, and native
+     * pointers are common here; without this check the first such pointer would
+     * build the interior-address treap and every later allocation would pay to
+     * maintain it. */
+    uintptr_t address = (uintptr_t)pointer;
+    if (address < heap_low || address >= heap_high) {
         return NULL;
     }
     Object *exact = base_find(pointer);
@@ -1940,6 +1964,8 @@ int64_t vaca_gc_stat(int64_t field) {
         return (int64_t)old_bytes;
     case VACA_GC_STAT_INCREMENTAL_SLICES:
         return (int64_t)incremental_slices;
+    case VACA_GC_STAT_ADDRESS_INDEX_BUILDS:
+        return (int64_t)address_index_builds;
     default:
         return 0;
     }
@@ -2052,6 +2078,9 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
     Object *object = class_index == SIZE_CLASS_NONE ? malloc(bytes) : allocate_small(class_index);
     if (!object) {
         gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
+    }
+    if (class_index == SIZE_CLASS_NONE) {
+        note_heap_range(object, bytes);
     }
     *object = (Object){
         .next = young_objects,
