@@ -926,6 +926,7 @@ impl Checker {
         self.current_callable_id = self.next_callable_id;
         self.next_callable_id += 1;
         self.reference_origins.clear();
+        self.expression_reference_origins.clear();
         self.checked_expression_types.clear();
         self.current_capture_effect = CaptureEffect::default();
         self.lambda_scope_boundaries.clear();
