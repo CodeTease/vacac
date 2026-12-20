@@ -1,4 +1,4 @@
-use std::str::{byte_at, str_len};
+use std::str::{byte_at_len, str_len};
 
 pub trait Hash {
     fn hash(value: Self) -> i64;
@@ -26,7 +26,7 @@ impl Hash for str {
         // multiplication traps on overflow.
         let hash = 2166136261;
         while index < length {
-            let byte = byte_at(value, index);
+            let byte = byte_at_len(value, index, length);
             hash = ((hash ^ byte) * 16777619) & 4294967295;
             index = index + 1;
         }
