@@ -1,0 +1,27 @@
+use std::gc::{collect, stats};
+use std::str::str_len;
+
+struct Label {
+    text: str,
+}
+
+fn main() -> i64 {
+    collect();
+    if stats().base_index_builds != 0 { return 1; }
+
+    // Literals and other non-heap pointers never need the exact base table.
+    const label = Label { text: "literal" };
+    collect();
+    if stats().base_index_builds != 0 { return 2; }
+
+    // A managed string is also not scanned until a collection actually looks
+    // it up, so creating it alone must not build the table.
+    const owned = "a" + "b";
+    if stats().base_index_builds != 0 { return 3; }
+    collect();
+    if stats().base_index_builds != 1 { return 4; }
+    if stats().address_index_builds != 0 { return 5; }
+    if str_len(owned) != 2 { return 6; }
+    if str_len(label.text) != 7 { return 7; }
+    0
+}

@@ -902,6 +902,21 @@ fn precise_gc_ignores_non_heap_pointers_when_building_the_interior_index() {
 }
 
 #[test]
+fn precise_gc_builds_the_base_index_on_demand() {
+    for level in ["-O0", "-O3"] {
+        for stress in [false, true] {
+            let run = run_gc_source(
+                include_str!("gc/lazy_base_index.vca"),
+                &format!("precise-lazy-base-{level}-{stress}"),
+                level,
+                stress,
+            );
+            assert!(run.status.success(), "{level} stress={stress}: {run:?}");
+        }
+    }
+}
+
+#[test]
 fn precise_gc_settings_validate_and_shape_pacing() {
     let (dir, compile) = run_compiler_with_args(
         include_str!("gc/settings.vca"),

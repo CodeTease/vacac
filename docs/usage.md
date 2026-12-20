@@ -207,8 +207,8 @@ collector, and `max_pause_ms`, the longest uninterrupted collector slice. These
 are wall-clock durations, not CPU time or mutator time. The summary and
 `std::gc::stats` also expose `minor_collections`, `major_collections`,
 `promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`,
-`incremental_slices`, and `address_index_builds`; the generation fields stay at
-their legacy values when the
+`incremental_slices`, `address_index_builds`, and `base_index_builds`; the
+generation fields stay at their legacy values when the
 generational and incremental modes are disabled. `vaca_gc_finish` clears
 `remembered_slots`, `young_bytes`, and `old_bytes` before printing the exit
 summary, so those summary fields may be zero even when objects existed before

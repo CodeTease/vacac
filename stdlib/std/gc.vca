@@ -16,6 +16,7 @@ pub struct GcStats {
     old_bytes: i64,
     incremental_slices: i64,
     address_index_builds: i64,
+    base_index_builds: i64,
 }
 
 /// True when the program was built with `--gc=precise`.
@@ -48,5 +49,6 @@ pub fn stats() -> GcStats {
         old_bytes: __std_gc_stat(14),
         incremental_slices: __std_gc_stat(15),
         address_index_builds: __std_gc_stat(16),
+        base_index_builds: __std_gc_stat(17),
     }
 }

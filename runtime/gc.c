@@ -171,6 +171,7 @@ typedef struct AddressNode {
 
 static AddressNode *address_root, *address_spare;
 static uintptr_t heap_low = UINTPTR_MAX, heap_high;
+static int base_ready;
 static size_t pinned_objects;
 static int address_ready, stress, stress_minor, stress_slice, verify, stats, trace;
 static int trace_slices, collecting;
@@ -187,7 +188,7 @@ static size_t object_count;
 static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
 static uint64_t minor_collections, major_collections, promoted_objects;
 static uint64_t incremental_slices;
-static uint64_t address_index_builds;
+static uint64_t address_index_builds, base_index_builds;
 static uint64_t pause_nanoseconds, max_pause_nanoseconds;
 
 /* Old-to-young remembered slots. A slot stays valid until its containing old
@@ -466,8 +467,20 @@ static void base_rehash(size_t capacity) {
     }
 }
 
+/* Most scalar-only programs never take an interior address. Build the exact
+ * base table on the first lookup that might need it instead of inserting every
+ * allocation eagerly. */
+static void build_base_index(void) {
+    if (base_ready) {
+        return;
+    }
+    base_ready = 1;
+    ++base_index_builds;
+    base_rehash(64);
+}
+
 static Object *base_find(const void *pointer) {
-    if (!base_capacity) {
+    if (!base_ready || !base_capacity) {
         return NULL;
     }
     size_t mask = base_capacity - 1;
@@ -486,7 +499,7 @@ static Object *base_find(const void *pointer) {
 }
 
 static void base_remove(Object *object) {
-    if (!base_capacity || !base_count) {
+    if (!base_ready || !base_capacity || !base_count) {
         return;
     }
     size_t mask = base_capacity - 1;
@@ -507,6 +520,9 @@ static void base_remove(Object *object) {
 }
 
 static void base_insert(Object *object) {
+    if (!base_ready) {
+        return;
+    }
     if (!base_capacity) {
         base_rehash(64);
         return;
@@ -806,6 +822,7 @@ void vaca_gc_finish(void) {
     free(base_index);
     base_index = NULL;
     base_capacity = 0;
+    base_ready = 0;
     assert(!address_root);
     address_ready = 0;
     while (address_spare) {
@@ -1072,6 +1089,9 @@ static Object *find_indexed(const void *pointer) {
     uintptr_t address = (uintptr_t)pointer;
     if (address < heap_low || address >= heap_high) {
         return NULL;
+    }
+    if (!base_ready) {
+        build_base_index();
     }
     Object *exact = base_find(pointer);
     if (exact) {
@@ -1966,6 +1986,8 @@ int64_t vaca_gc_stat(int64_t field) {
         return (int64_t)incremental_slices;
     case VACA_GC_STAT_ADDRESS_INDEX_BUILDS:
         return (int64_t)address_index_builds;
+    case VACA_GC_STAT_BASE_INDEX_BUILDS:
+        return (int64_t)base_index_builds;
     default:
         return 0;
     }
