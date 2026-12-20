@@ -61,8 +61,11 @@ fn prepare_module(
     module.set_triple(&machine.get_triple());
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     if let Some(pipeline) = settings.pipeline {
+        // Verifying after every pass makes `default<O1>`/`O2`/`O3` compile time
+        // grow superlinearly with module size. The verifier still runs once
+        // after the whole pipeline below, which is enough for user builds; use
+        // `opt -verify-each` when debugging a pass-pipeline change itself.
         let options = PassBuilderOptions::create();
-        options.set_verify_each(true);
         module
             .run_passes(pipeline, machine, options)
             .map_err(|error| format!("LLVM optimization pipeline `{pipeline}` failed: {error}"))?;
