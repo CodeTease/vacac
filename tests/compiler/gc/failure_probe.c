@@ -81,7 +81,10 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "allocation")) {
         (void)vaca_gc_alloc(64, NULL);
     } else if (!strcmp(argv[1], "metadata")) {
-        (void)vaca_gc_alloc(64, NULL);
+        // The lazy base-address table is the first metadata table allocated
+        // for this object; pinning it forces the build.
+        unsigned char *object = vaca_gc_alloc(64, NULL);
+        vaca_gc_pin(object);
     } else if (!strcmp(argv[1], "address-index")) {
         unsigned char *object = vaca_gc_alloc(64, NULL);
         vaca_gc_pin(object + 1);
