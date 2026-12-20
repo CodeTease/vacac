@@ -6,6 +6,41 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `std::str::byte_at_len(value, index, length)` exposes length-aware raw byte
+  access for loops that already hold `str_len(value)`. Internal string helpers
+  use it to avoid rescanning the whole string for every byte.
+- `std::gc::stats()` exposes `address_index_builds` and `base_index_builds`,
+  process-lifetime counts of the collector's lazily built lookup indexes.
+
+### Changed
+
+- LLVM optimization pipelines no longer verify the module after every pass.
+  The module is still verified once after the pipeline, and `-O1`/`-O2`/`-O3`
+  compile time is now roughly linear in input size instead of superlinear.
+- The `compile-O0` CodSpeed benchmarks now pass `-O0` and measure the mode they
+  describe.
+
+### Fixed
+
+- `std::str::byte_at_len` no longer trusts a caller-supplied `length` for its
+  bounds check. The public wrapper compares it with the real string length, so
+  an inflated value cannot read past the end of the string; standard-library
+  loops continue to use the length they measured once through the internal
+  intrinsic.
+- String validation, hashing, trimming, splitting, counting, and slicing no
+  longer rescan the string through `strlen` for every byte. Reading a multi-
+  megabyte file and hashing long string keys are now linear in the input size.
+- The precise collector no longer builds and maintains the interior-address
+  treap for string literals, argv, native pointers, or other addresses outside
+  the managed heap.
+- The exact base-address table is built on demand, so scalar-only programs no
+  longer pay for a base-table insertion and removal on every allocation and
+  sweep.
+
 ## [0.14.0] - 2026-12-20
 
 ### Added

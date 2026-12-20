@@ -1,0 +1,35 @@
+use std::gc::{collect, stats};
+use std::str::{str_len, to_string};
+
+struct Label {
+    text: str,
+}
+
+fn main() -> i64 {
+    collect();
+    if stats().base_index_builds != 0 { return 1; }
+
+    // More live objects than the initial 64-slot table so the lazy build has
+    // to size its table up front.
+    const values: Vec<str> = vec_new();
+    for i in 0..96 {
+        vec_push(values, "v" + to_string(i));
+    }
+    collect();
+    if stats().base_index_builds != 1 { return 2; }
+    if stats().address_index_builds != 0 { return 3; }
+
+    // Literals and other non-heap pointers never need the exact base table.
+    const label = Label { text: "literal" };
+    collect();
+    if stats().base_index_builds != 1 { return 4; }
+    if str_len(label.text) != 7 { return 5; }
+    if str_len(values[95]) != 3 { return 6; }
+
+    // Creating another managed string must not rebuild the table.
+    const owned = "a" + "b";
+    collect();
+    if stats().base_index_builds != 1 { return 7; }
+    if str_len(owned) != 2 { return 8; }
+    0
+}

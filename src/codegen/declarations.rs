@@ -1406,7 +1406,7 @@ impl<'ctx> Codegen<'ctx> {
             ),
             (
                 "__std_str_byte",
-                vec![ValueType::Str, ValueType::I64],
+                vec![ValueType::Str, ValueType::I64, ValueType::I64],
                 ValueType::I64,
             ),
             (

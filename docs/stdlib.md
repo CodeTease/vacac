@@ -63,6 +63,7 @@ All helpers are ordinary Vaca functions and dispatch statically.
 |---|---|
 | `str_len(value) -> i64` | UTF-8 byte length. |
 | `byte_at(value, index) -> i64` | Raw byte at a valid index; intended for low-level code. |
+| `byte_at_len(value, index, length) -> i64` | Length-aware raw byte access for loops that already hold `str_len(value)`; `length` is checked against the real byte length. |
 | `compare(left, right) -> i64` | Byte-wise lexicographic result (`-1`, `0`, `1`). |
 | `concat(left, right) -> str` | Allocates a new concatenated string. |
 | `slice(value, start, end) -> Option<str>` | Half-open byte range; rejects invalid, reversed, or non-UTF-8-boundary ranges. |
@@ -309,12 +310,15 @@ leak-until-exit mode.
 `GcStats` fields are `live_bytes`, `object_count`, `allocations`, `growths`,
 `collections`, `reclaimed`, `peak_bytes`, `pause_nanoseconds`,
 `max_pause_nanoseconds`, `minor_collections`, `major_collections`,
-`promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`, and
-`incremental_slices`. `live_bytes` and `object_count` describe the current
-managed heap. `young_bytes` and `old_bytes` split it by generation, and
-`remembered_slots` is the current old-to-young barrier table size. The other
-counters are process-lifetime totals; the time fields are wall-clock
-nanoseconds spent inside collections, not mutator time.
+`promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`,
+`incremental_slices`, `address_index_builds`, and `base_index_builds`.
+`live_bytes` and `object_count` describe the current managed heap.
+`young_bytes` and `old_bytes` split it by generation, and `remembered_slots`
+is the current old-to-young barrier table size. The other counters are
+process-lifetime totals; the time fields are wall-clock nanoseconds spent
+inside collections, not mutator time. `address_index_builds` and
+`base_index_builds` count lazily built lookup indexes and are intended for
+performance diagnostics.
 
 ```vaca
 use std::gc;

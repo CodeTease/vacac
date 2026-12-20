@@ -20,10 +20,10 @@ benchmarks:
 
   # Compiler: full pipeline (codegen, LLVM, runtime build, link).
   - name: compile-O0/mixed
-    exec: target/release/vacac bench/cases/mixed.vca -o target/codspeed/build/mixed-O0
+    exec: target/release/vacac -O0 bench/cases/mixed.vca -o target/codspeed/build/mixed-O0
 
   - name: compile-O0/medium
-    exec: target/release/vacac target/codspeed/inputs/medium.vca -o target/codspeed/build/medium-O0
+    exec: target/release/vacac -O0 target/codspeed/inputs/medium.vca -o target/codspeed/build/medium-O0
 
   - name: compile-O3/small
     exec: target/release/vacac -O3 target/codspeed/inputs/small.vca -o target/codspeed/build/small-O3

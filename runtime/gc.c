@@ -170,6 +170,8 @@ typedef struct AddressNode {
 } AddressNode;
 
 static AddressNode *address_root, *address_spare;
+static uintptr_t heap_low = UINTPTR_MAX, heap_high;
+static int base_ready;
 static size_t pinned_objects;
 static int address_ready, stress, stress_minor, stress_slice, verify, stats, trace;
 static int trace_slices, collecting;
@@ -186,6 +188,7 @@ static size_t object_count;
 static uint64_t allocations, growths, collections, reclaimed, roots_scanned;
 static uint64_t minor_collections, major_collections, promoted_objects;
 static uint64_t incremental_slices;
+static uint64_t address_index_builds, base_index_builds;
 static uint64_t pause_nanoseconds, max_pause_nanoseconds;
 
 /* Old-to-young remembered slots. A slot stays valid until its containing old
@@ -372,6 +375,17 @@ static size_t object_footprint(const Object *object) {
     return class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
 }
 
+static void note_heap_range(const void *start, size_t bytes) {
+    uintptr_t low = (uintptr_t)start;
+    uintptr_t high = low + bytes;
+    if (low < heap_low) {
+        heap_low = low;
+    }
+    if (high > heap_high) {
+        heap_high = high;
+    }
+}
+
 static Object *allocate_small(size_t class_index) {
     Object *object = free_lists[class_index];
     if (object) {
@@ -394,6 +408,7 @@ static Object *allocate_small(size_t class_index) {
     slab->next = slabs;
     slab->class_index = class_index;
     slabs = slab;
+    note_heap_range(slab, bytes);
     unsigned char *blocks = (unsigned char *)(slab + 1);
     for (size_t i = 0; i < count; ++i) {
         Object *item = (Object *)(blocks + i * block);
@@ -417,11 +432,15 @@ static size_t base_hash(uintptr_t address) {
 static void base_place(Object *object) {
     size_t mask = base_capacity - 1;
     size_t slot = base_hash((uintptr_t)object->data) & mask;
-    while (base_index[slot] && base_index[slot] != BASE_TOMBSTONE) {
+    for (size_t probe = 0; probe < base_capacity; ++probe) {
+        if (!base_index[slot] || base_index[slot] == BASE_TOMBSTONE) {
+            base_index[slot] = object;
+            ++base_count;
+            return;
+        }
         slot = (slot + 1) & mask;
     }
-    base_index[slot] = object;
-    ++base_count;
+    gc_fatal("base_place", "GC metadata table is full");
 }
 
 static void base_rehash(size_t capacity) {
@@ -452,8 +471,31 @@ static void base_rehash(size_t capacity) {
     }
 }
 
+/* Most scalar-only programs never take an interior address. Build the exact
+ * base table on the first lookup that might need it instead of inserting every
+ * allocation eagerly. */
+static void build_base_index(void) {
+    if (base_ready) {
+        return;
+    }
+    base_ready = 1;
+    ++base_index_builds;
+    /* base_rehash() does not grow the table while placing objects, so size it
+     * for the whole live set up front. Keep at least a 2x load margin, matching
+     * the growth policy in base_insert(). */
+    size_t needed = object_count <= SIZE_MAX / 2 ? object_count * 2 : object_count;
+    size_t capacity = 64;
+    while (capacity < needed) {
+        if (capacity > SIZE_MAX / 2) {
+            gc_fatal("build_base_index", "GC metadata table is too large");
+        }
+        capacity *= 2;
+    }
+    base_rehash(capacity);
+}
+
 static Object *base_find(const void *pointer) {
-    if (!base_capacity) {
+    if (!base_ready || !base_capacity) {
         return NULL;
     }
     size_t mask = base_capacity - 1;
@@ -472,7 +514,7 @@ static Object *base_find(const void *pointer) {
 }
 
 static void base_remove(Object *object) {
-    if (!base_capacity || !base_count) {
+    if (!base_ready || !base_capacity || !base_count) {
         return;
     }
     size_t mask = base_capacity - 1;
@@ -493,6 +535,9 @@ static void base_remove(Object *object) {
 }
 
 static void base_insert(Object *object) {
+    if (!base_ready) {
+        return;
+    }
     if (!base_capacity) {
         base_rehash(64);
         return;
@@ -792,6 +837,7 @@ void vaca_gc_finish(void) {
     free(base_index);
     base_index = NULL;
     base_capacity = 0;
+    base_ready = 0;
     assert(!address_root);
     address_ready = 0;
     while (address_spare) {
@@ -1017,6 +1063,7 @@ static void build_address_index(void) {
     /* Mark the index active before inserting so the fatal-exit drain can erase
      * the subset that was already built. */
     address_ready = 1;
+    ++address_index_builds;
     for (Object *object = young_objects; object; object = object->next) {
         address_root = address_insert(address_root, address_node_acquire(object));
     }
@@ -1048,6 +1095,18 @@ static Object *address_predecessor(const void *pointer) {
 static Object *find_indexed(const void *pointer) {
     if (!pointer || !object_count) {
         return NULL;
+    }
+    /* Reject addresses outside the range covered by managed slabs and large
+     * objects before touching any index. String literals, argv, and native
+     * pointers are common here; without this check the first such pointer would
+     * build the interior-address treap and every later allocation would pay to
+     * maintain it. */
+    uintptr_t address = (uintptr_t)pointer;
+    if (address < heap_low || address >= heap_high) {
+        return NULL;
+    }
+    if (!base_ready) {
+        build_base_index();
     }
     Object *exact = base_find(pointer);
     if (exact) {
@@ -1940,6 +1999,10 @@ int64_t vaca_gc_stat(int64_t field) {
         return (int64_t)old_bytes;
     case VACA_GC_STAT_INCREMENTAL_SLICES:
         return (int64_t)incremental_slices;
+    case VACA_GC_STAT_ADDRESS_INDEX_BUILDS:
+        return (int64_t)address_index_builds;
+    case VACA_GC_STAT_BASE_INDEX_BUILDS:
+        return (int64_t)base_index_builds;
     default:
         return 0;
     }
@@ -2052,6 +2115,9 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
     Object *object = class_index == SIZE_CLASS_NONE ? malloc(bytes) : allocate_small(class_index);
     if (!object) {
         gc_alloc_fatal("allocate", "managed heap allocation failed", bytes);
+    }
+    if (class_index == SIZE_CLASS_NONE) {
+        note_heap_range(object, bytes);
     }
     *object = (Object){
         .next = young_objects,

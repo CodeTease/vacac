@@ -100,36 +100,31 @@ impl<'ctx> Codegen<'ctx> {
 
         let byte = self.module.add_function(
             "vaca_std_str_byte",
-            i64_type.fn_type(&[pointer.into(), i64_type.into()], false),
+            i64_type.fn_type(&[pointer.into(), i64_type.into(), i64_type.into()], false),
             None,
         );
         {
             let entry = self.context.append_basic_block(byte, "entry");
             self.builder.position_at_end(entry);
-            let value = byte.get_nth_param(0).ok_or("missing string")?;
+            let value = byte
+                .get_nth_param(0)
+                .ok_or("missing string")?
+                .into_pointer_value();
             let index = byte
                 .get_nth_param(1)
                 .ok_or("missing string index")?
                 .into_int_value();
-            let length = self
-                .builder
-                .build_call(strlen, &[value.into()], "str.byte.length")
-                .map_err(|error| error.to_string())?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("strlen returned void")?
+            let length = byte
+                .get_nth_param(2)
+                .ok_or("missing string length")?
                 .into_int_value();
             let previous_function = self.current_function.replace(byte);
             let checked = self.emit_dynamic_bounds_check(index, length);
             self.current_function = previous_function;
             checked?;
             let address = unsafe {
-                self.builder.build_gep(
-                    i8_type,
-                    value.into_pointer_value(),
-                    &[index],
-                    "str.byte.ptr",
-                )
+                self.builder
+                    .build_gep(i8_type, value, &[index], "str.byte.ptr")
             }
             .map_err(|error| error.to_string())?;
             let loaded = self
@@ -148,7 +143,10 @@ impl<'ctx> Codegen<'ctx> {
         self.functions.insert("__std_str_byte".into(), byte);
         self.signatures.insert(
             "__std_str_byte".into(),
-            (vec![ValueType::Str, ValueType::I64], ValueType::I64),
+            (
+                vec![ValueType::Str, ValueType::I64, ValueType::I64],
+                ValueType::I64,
+            ),
         );
 
         let slice = self.module.add_function(
