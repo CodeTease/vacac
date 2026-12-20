@@ -367,6 +367,23 @@ impl Checker {
                     {
                         parameter_indices.insert(*index);
                     }
+                    ReferenceSource::Borrowed {
+                        derived: true,
+                        place,
+                        ..
+                    } => match &place.root {
+                        BorrowRoot::Parameter { callable, index }
+                            if *callable == self.current_callable_id =>
+                        {
+                            parameter_indices.insert(*index);
+                        }
+                        _ => {
+                            return Err(at(
+                                span,
+                                "a lambda cannot return a reference that does not originate from one of its parameters",
+                            ));
+                        }
+                    },
                     _ => {
                         return Err(at(
                             span,

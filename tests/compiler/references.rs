@@ -1310,6 +1310,16 @@ fn invalid_reference_returning_function_values_are_rejected() {
             "a lambda returning a mutable reference requires a mutable-reference parameter",
         ),
         (
+            "fn main() -> i64 { let f: fn(&i64) -> &i64 = fn(value: &i64) -> &'static i64 { value }; 0 }",
+            "references-lambda-static-return-with-expected-type",
+            "lambdas cannot return references with the `'static` lifetime",
+        ),
+        (
+            "fn id<'a>(value: &'a i64) -> &'a i64 { value } fn main() -> i64 { let f: fn(i64) -> fn(&i64) -> &i64 = fn(ignored: i64) -> fn(&i64) -> &'static i64 { id }; 0 }",
+            "references-lambda-nested-static-return-with-expected-type",
+            "function types cannot return references with the `'static` lifetime",
+        ),
+        (
             "fn main() -> i64 { let value = 1; const reference = &value; let leak = fn(ignored: &i64) -> &i64 { reference }; 0 }",
             "references-lambda-captured-origin",
             "a lambda cannot return a reference that does not originate from one of its parameters",

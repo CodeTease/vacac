@@ -233,6 +233,25 @@ impl Specializer {
                 }
                 let actual_return =
                     self.normalize_type(return_type.clone(), substitutions, *lambda_span)?;
+                // `type_key` erases reference lifetimes, so reject a declared
+                // `'static` return before it can be replaced by the expected
+                // (shorter) lifetime below.
+                if matches!(
+                    &actual_return,
+                    Type::Reference(_, Some(lifetime))
+                        | Type::MutableReference(_, Some(lifetime))
+                        if lifetime == "static"
+                ) {
+                    return Err(Diagnostic::at(
+                        (*lambda_span).into(),
+                        "lambdas cannot return references with the `'static` lifetime",
+                    ));
+                }
+                // Nested `'static` references are legal in aggregate returns but
+                // must not be unified away inside function types either.
+                if type_contains_static_reference(&actual_return) {
+                    return self.process_expr(expr, substitutions, variables);
+                }
                 let expected_return =
                     self.normalize_type((**expected_return).clone(), substitutions, span)?;
                 if type_key(&actual_return) != type_key(&expected_return) {
@@ -403,5 +422,34 @@ impl Specializer {
         });
         block.tail = tail;
         result
+    }
+}
+
+fn type_contains_static_reference(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(element, lifetime) | Type::MutableReference(element, lifetime) => {
+            lifetime.as_deref() == Some("static") || type_contains_static_reference(element)
+        }
+        Type::Weak(element)
+        | Type::Vector(element)
+        | Type::Array(element, _)
+        | Type::RawPointer(element, _) => type_contains_static_reference(element),
+        Type::Tuple(elements) | Type::Applied(_, elements) => {
+            elements.iter().any(type_contains_static_reference)
+        }
+        Type::Function(params, result) => {
+            params.iter().any(type_contains_static_reference)
+                || type_contains_static_reference(result)
+        }
+        Type::I64
+        | Type::F32
+        | Type::F64
+        | Type::Bool
+        | Type::Str
+        | Type::Unit
+        | Type::Lifetime(_)
+        | Type::Named(_)
+        | Type::Parameter(_)
+        | Type::SelfType => false,
     }
 }
