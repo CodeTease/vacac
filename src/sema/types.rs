@@ -67,7 +67,7 @@ impl Checker {
                         .function_capture_effects
                         .get(&function_name)
                         .cloned()
-                        .unwrap_or(CaptureEffect::All);
+                        .unwrap_or(CaptureEffect::all());
                     return Ok(Some(
                         ReferenceProvenance::default().with_capture_effect(effect),
                     ));
@@ -193,8 +193,8 @@ impl Checker {
                                 .function_capture_effects
                                 .get(&name)
                                 .cloned()
-                                .unwrap_or(CaptureEffect::All);
-                            return self.capture_call_origin(&effect, args);
+                                .unwrap_or(CaptureEffect::all());
+                            return self.capture_call_origin(&effect, None, args);
                         }
                         return Ok(None);
                     }
@@ -566,20 +566,30 @@ impl Checker {
         let Some(origin) = self.reference_origin(expr)? else {
             return Ok(());
         };
+        let current_callable = self.current_callable_id;
         for source in &origin.sources {
             match source {
                 ReferenceSource::Unknown => {
-                    self.current_capture_effect = CaptureEffect::All;
+                    self.current_capture_effect = CaptureEffect::all();
                     return Ok(());
                 }
                 ReferenceSource::Static => {}
-                ReferenceSource::Parameter { .. }
-                | ReferenceSource::Borrowed { derived: true, .. } => {
-                    if let Some(index) = source.capture_parameter() {
-                        self.current_capture_effect.add_parameter(index);
+                ReferenceSource::Parameter { place, .. }
+                | ReferenceSource::Borrowed {
+                    derived: true,
+                    place,
+                    ..
+                } => match &place.root {
+                    BorrowRoot::Parameter { callable, index } if *callable == current_callable => {
+                        self.current_capture_effect.add_parameter(*index);
                     }
+                    BorrowRoot::Parameter { .. } | BorrowRoot::Local { .. } => {
+                        self.current_capture_effect.add_environment();
+                    }
+                },
+                ReferenceSource::Borrowed { .. } => {
+                    self.current_capture_effect.add_environment();
                 }
-                ReferenceSource::Borrowed { .. } => {}
             }
         }
         Ok(())

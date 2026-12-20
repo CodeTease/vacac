@@ -1397,6 +1397,22 @@ fn function_values_track_parameter_captures_through_calls_and_returns() {
 
     let result = compile_and_run(
         r#"
+        fn outer(value: &i64) -> fn() -> fn() -> i64 {
+            fn() -> fn() -> i64 { fn() -> i64 { *value } }
+        }
+        fn main() -> i64 {
+            let value = 42;
+            let first = outer(&value);
+            let second = first();
+            second() - 42
+        }
+        "#,
+        "references-nested-function-value-capture",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
         fn main() -> i64 {
             let value = 40;
             let ignored = ignore(&value);
@@ -1453,6 +1469,11 @@ fn function_values_track_parameter_captures_through_calls_and_returns() {
             "fn main() -> i64 { let value = 42; let callback = make(&value); value = 43; callback() } fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } }",
             "references-function-value-forward-capture",
             "cannot modify `value` while it is borrowed",
+        ),
+        (
+            "fn outer(value: &i64) -> fn() -> fn() -> i64 { fn() -> fn() -> i64 { fn() -> i64 { *value } } } fn main() -> i64 { let callback = if true { let value = 42; let first = outer(&value); first() } else { let value = 42; let first = outer(&value); first() }; callback() }",
+            "references-nested-function-value-capture-escape",
+            "a reference to a block-local binding cannot escape its scope",
         ),
         (
             "struct Holder { callback: fn() -> i64 } fn store(target: &mut Holder, source: Holder) -> unit { *target = source; } fn main() -> i64 { 0 }",

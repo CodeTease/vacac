@@ -61,67 +61,53 @@ enum OriginComponent {
     Payload(String, usize),
 }
 
-/// Which arguments a function value may take capture origins from when it
-/// returns another function-bearing value.
+/// Which arguments or environment a function value may take capture origins
+/// from when it returns another function-bearing value.
 ///
 /// Function types erase lifetime names, so a value of function type does not
 /// identify the body that will run. The effect is attached to the function
 /// value's provenance and travels with copies, fields, and bindings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum CaptureEffect {
-    /// The result cannot carry a capture origin from an argument.
-    None,
-    /// The result may carry capture origins from these parameter positions.
-    Parameters(Vec<usize>),
-    /// The body is unavailable or recursive, so every argument is a possible
-    /// source.
-    All,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CaptureEffect {
+    /// Argument positions whose captures may flow into the result.
+    parameters: Vec<usize>,
+    /// The result may capture a reference already held by this function value's
+    /// environment. This matters for returned closures that close over an
+    /// enclosing function's parameters.
+    environment: bool,
+    /// The body is unavailable or recursive, so every argument and the
+    /// environment are possible sources.
+    all: bool,
 }
 
 impl CaptureEffect {
-    fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::All, _) | (_, Self::All) => Self::All,
-            (Self::None, other) | (other, Self::None) => other,
-            (Self::Parameters(mut left), Self::Parameters(right)) => {
-                for index in right {
-                    if !left.contains(&index) {
-                        left.push(index);
-                    }
-                }
-                left.sort_unstable();
-                Self::Parameters(left)
+    fn all() -> Self {
+        Self {
+            all: true,
+            ..Self::default()
+        }
+    }
+
+    fn merge(mut self, other: Self) -> Self {
+        self.all |= other.all;
+        self.environment |= other.environment;
+        for index in other.parameters {
+            if !self.parameters.contains(&index) {
+                self.parameters.push(index);
             }
         }
+        self.parameters.sort_unstable();
+        self
     }
 
     fn add_parameter(&mut self, index: usize) {
-        match self {
-            Self::All => {}
-            Self::None => *self = Self::Parameters(vec![index]),
-            Self::Parameters(indices) => {
-                if !indices.contains(&index) {
-                    indices.push(index);
-                }
-            }
+        if !self.parameters.contains(&index) {
+            self.parameters.push(index);
         }
     }
-}
 
-impl ReferenceSource {
-    fn capture_parameter(&self) -> Option<usize> {
-        match self {
-            Self::Parameter { index, .. } => Some(*index),
-            Self::Borrowed {
-                derived: true,
-                place,
-                ..
-            } => match &place.root {
-                BorrowRoot::Parameter { index, .. } => Some(*index),
-                BorrowRoot::Local { .. } => None,
-            },
-            _ => None,
-        }
+    fn add_environment(&mut self) {
+        self.environment = true;
     }
 }
 
@@ -449,7 +435,7 @@ impl ReferenceProvenance {
             (Some(left), Some(right)) => Some(left.merge(right)),
             // An effect that is missing on one path could be any function
             // body, so do not narrow the merged value.
-            (Some(effect), None) | (None, Some(effect)) => Some(effect.merge(CaptureEffect::All)),
+            (Some(effect), None) | (None, Some(effect)) => Some(effect.merge(CaptureEffect::all())),
             (None, None) => None,
         };
         match (&mut self.components, other.components) {
@@ -655,7 +641,7 @@ struct Checker {
     lambda_capture_borrow_snapshots: Vec<Vec<Vec<ActiveLoan>>>,
     lambda_captures: HashMap<LambdaKey, Vec<LambdaCapture>>,
     /// Capture effect of every named function body checked so far. A missing
-    /// entry is treated as `CaptureEffect::All` at call sites.
+    /// entry is treated as `CaptureEffect::all()` at call sites.
     function_capture_effects: HashMap<String, CaptureEffect>,
     /// Accumulator for the function or lambda body currently being checked.
     /// Every checked return value that contains a function value contributes
@@ -736,7 +722,7 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         lambda_capture_borrow_snapshots: Vec::new(),
         lambda_captures: HashMap::new(),
         function_capture_effects: HashMap::new(),
-        current_capture_effect: CaptureEffect::None,
+        current_capture_effect: CaptureEffect::default(),
         collecting_effects: false,
         nll: nll::NllState::default(),
         current_function_owner: String::new(),

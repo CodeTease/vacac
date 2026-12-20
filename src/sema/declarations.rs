@@ -927,7 +927,7 @@ impl Checker {
         self.next_callable_id += 1;
         self.reference_origins.clear();
         self.checked_expression_types.clear();
-        self.current_capture_effect = CaptureEffect::None;
+        self.current_capture_effect = CaptureEffect::default();
         self.lambda_scope_boundaries.clear();
         self.lambda_capture_scopes.clear();
         self.lambda_capture_borrow_snapshots.clear();
@@ -982,7 +982,7 @@ impl Checker {
             if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
                 && self.type_contains_function(ty)?
             {
-                let effect = CaptureEffect::All;
+                let effect = CaptureEffect::all();
                 if let Some(origin) = self.reference_origins.get_mut(&(0, param.name.clone())) {
                     origin.set_capture_effect(effect);
                 } else {
@@ -1005,12 +1005,12 @@ impl Checker {
         if self.collecting_effects {
             if self.type_contains_function(return_type)? {
                 let effect = if checked.is_ok() {
-                    std::mem::replace(&mut self.current_capture_effect, CaptureEffect::None)
+                    std::mem::take(&mut self.current_capture_effect)
                 } else {
                     // A body that could not be checked completely must not
                     // publish a partial (and therefore too small) summary.
-                    self.current_capture_effect = CaptureEffect::None;
-                    CaptureEffect::All
+                    self.current_capture_effect = CaptureEffect::default();
+                    CaptureEffect::all()
                 };
                 self.function_capture_effects
                     .insert(function.name.clone(), effect);
@@ -1029,7 +1029,7 @@ impl Checker {
             ));
         }
         if self.type_contains_function(return_type)? {
-            let effect = std::mem::replace(&mut self.current_capture_effect, CaptureEffect::None);
+            let effect = std::mem::take(&mut self.current_capture_effect);
             self.function_capture_effects
                 .insert(function.name.clone(), effect);
         }

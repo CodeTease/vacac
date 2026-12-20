@@ -33,10 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Function-value capture origins are no longer lost when a function-bearing
-  value crosses a call, return, aggregate, or vector boundary. Closures that
-  capture references can no longer escape through a block-local closure, a
-  function call that returns a function-bearing aggregate, or a store through a
-  caller-owned mutable reference.
+  value crosses a call, return, aggregate, or vector boundary, including a
+  returned closure that itself returns another closure capturing the same
+  environment. Closures that capture references can no longer escape through a
+  block-local closure, a function call that returns a function-bearing
+  aggregate, or a store through a caller-owned mutable reference.
 - Closure capture-effect summaries are collected before provenance enforcement,
   so calling a function declared later does not make an earlier caller
   conservatively loan every argument.

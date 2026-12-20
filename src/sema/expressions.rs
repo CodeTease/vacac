@@ -189,7 +189,7 @@ impl Checker {
                             .function_capture_effects
                             .get(&function_name)
                             .cloned()
-                            .unwrap_or(CaptureEffect::All);
+                            .unwrap_or(CaptureEffect::all());
                         self.expression_reference_origins.insert(
                             (span.file, span.line, span.column),
                             ReferenceProvenance::default().with_capture_effect(effect),
@@ -939,11 +939,8 @@ impl Checker {
                     let ValueType::Function(function_id) = callee else {
                         return Err(at(*span, format!("unknown function `{name}`")));
                     };
-                    let callee_effect = self
-                        .reference_origin(&callee_expr)?
-                        .and_then(|origin| origin.capture_effect)
-                        .unwrap_or(CaptureEffect::All);
-                    return self.check_function_value_call(function_id, args, *span, callee_effect);
+                    let callee_origin = self.reference_origin(&callee_expr)?;
+                    return self.check_function_value_call(function_id, args, *span, callee_origin);
                 };
                 let function_name = self
                     .find_function_name(name)
@@ -1033,11 +1030,8 @@ impl Checker {
                 let ValueType::Function(function_id) = callee_type else {
                     return Err(at(*span, "called expression must have a function type"));
                 };
-                let callee_effect = self
-                    .reference_origin(callee)?
-                    .and_then(|origin| origin.capture_effect)
-                    .unwrap_or(CaptureEffect::All);
-                self.check_function_value_call(function_id, args, *span, callee_effect)
+                let callee_origin = self.reference_origin(callee)?;
+                self.check_function_value_call(function_id, args, *span, callee_origin)
             }
             Expr::Lambda {
                 params,
@@ -1108,8 +1102,7 @@ impl Checker {
                 };
                 let boundary = self.scopes.len();
                 let borrow_snapshot = self.loans.clone();
-                let previous_capture_effect =
-                    std::mem::replace(&mut self.current_capture_effect, CaptureEffect::None);
+                let previous_capture_effect = std::mem::take(&mut self.current_capture_effect);
                 self.lambda_scope_boundaries.push(boundary);
                 self.lambda_capture_scopes.push(Vec::new());
                 self.lambda_capture_borrow_snapshots.push(borrow_snapshot);
@@ -1152,7 +1145,7 @@ impl Checker {
                     if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
                         && self.type_contains_function(*ty)?
                     {
-                        let effect = CaptureEffect::All;
+                        let effect = CaptureEffect::all();
                         if let Some(origin) = self
                             .reference_origins
                             .get_mut(&(lambda_scope, param.name.clone()))
@@ -1536,7 +1529,7 @@ impl Checker {
         function_id: usize,
         args: &[Expr],
         span: Span,
-        callee_effect: CaptureEffect,
+        callee_origin: Option<ReferenceProvenance>,
     ) -> Result<ValueType, Diagnostic> {
         let shape = self.function_shapes[function_id].clone();
         if args.len() != shape.params.len() {
@@ -1579,7 +1572,16 @@ impl Checker {
         })();
         self.pop_loan_scope();
         checked_arguments?;
-        if let Some(origin) = self.function_value_return_origin(function_id, args, callee_effect)? {
+        let callee_effect = callee_origin
+            .as_ref()
+            .and_then(|origin| origin.capture_effect.clone())
+            .unwrap_or_else(CaptureEffect::all);
+        if let Some(origin) = self.function_value_return_origin(
+            function_id,
+            args,
+            &callee_effect,
+            callee_origin.as_ref(),
+        )? {
             self.expression_reference_origins
                 .insert((span.file, span.line, span.column), origin);
         }
@@ -1591,14 +1593,20 @@ impl Checker {
     pub(super) fn capture_call_origin(
         &mut self,
         effect: &CaptureEffect,
+        callee_origin: Option<&ReferenceProvenance>,
         args: &[Expr],
     ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
-        let indices: Vec<usize> = match effect {
-            CaptureEffect::None => Vec::new(),
-            CaptureEffect::Parameters(indices) => indices.clone(),
-            CaptureEffect::All => (0..args.len()).collect(),
-        };
         let mut origin = ReferenceProvenance::default();
+        if (effect.all || effect.environment)
+            && let Some(callee_origin) = callee_origin
+        {
+            origin.extend(callee_origin.clone());
+        }
+        let indices: Vec<usize> = if effect.all {
+            (0..args.len()).collect()
+        } else {
+            effect.parameters.clone()
+        };
         for index in indices {
             let Some(argument) = args.get(index) else {
                 continue;
@@ -1613,8 +1621,8 @@ impl Checker {
         }
         // The returned function value's own body is not summarized at this
         // call site, so later indirect calls must assume it can capture any
-        // argument.
-        origin.set_capture_effect(CaptureEffect::All);
+        // argument or its environment.
+        origin.set_capture_effect(CaptureEffect::all());
         Ok(Some(origin))
     }
 
@@ -1628,7 +1636,8 @@ impl Checker {
         &mut self,
         function_id: usize,
         args: &[Expr],
-        callee_effect: CaptureEffect,
+        callee_effect: &CaptureEffect,
+        callee_origin: Option<&ReferenceProvenance>,
     ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
         let shape = self.function_shapes[function_id].clone();
         if let Some(kind) = reference_kind(shape.return_type) {
@@ -1663,7 +1672,7 @@ impl Checker {
         }
         if !self.type_has_references(shape.return_type)? {
             if self.type_contains_function(shape.return_type)? {
-                return self.capture_call_origin(&callee_effect, args);
+                return self.capture_call_origin(callee_effect, callee_origin, args);
             }
             return Ok(None);
         }
