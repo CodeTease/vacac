@@ -9,10 +9,16 @@ pub fn byte_at(value: str, index: i64) -> i64 {
 }
 
 /// Length-aware byte access for loops that already hold `str_len(value)`.
-/// `length` must be exactly that value; callers outside the standard library
+/// `length` is checked against the real byte length, so a stale or made-up
+/// value cannot widen the bounds check. Callers outside the standard library
 /// should normally use `byte_at` or `slice`.
 pub fn byte_at_len(value: str, index: i64, length: i64) -> i64 {
-    __std_str_byte(value, index, length)
+    let actual = str_len(value);
+    if length == actual {
+        __std_str_byte(value, index, length)
+    } else {
+        __std_str_byte(value, index, actual)
+    }
 }
 
 pub fn compare(left: str, right: str) -> i64 {

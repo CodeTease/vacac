@@ -4,6 +4,22 @@ use super::nll::ConflictKind;
 use super::*;
 
 impl Checker {
+    /// Whether `name` is hidden from the module currently being checked.
+    ///
+    /// Compiler intrinsics live in the embedded standard library, whose
+    /// modules may share them. User modules cannot enter the reserved `std`
+    /// namespace, so this widening stays internal.
+    fn function_is_private(&self, name: &str) -> bool {
+        let Some((module, public)) = self.function_visibility.get(name) else {
+            return false;
+        };
+        if *public || module == &self.module_context {
+            return false;
+        }
+        let is_std_module = |module: &str| module == "std" || module.starts_with("std::");
+        !(is_std_intrinsic(name) && is_std_module(&self.module_context) && is_std_module(module))
+    }
+
     pub(super) fn check_expr(
         &mut self,
         expr: &Expr,
@@ -176,11 +192,7 @@ impl Checker {
                 } else if let Some(function_name) = self.find_function_name(name)
                     && let Some(signature) = self.signatures.get(&function_name).cloned()
                 {
-                    if self
-                        .function_visibility
-                        .get(&function_name)
-                        .is_some_and(|(module, public)| module != &self.module_context && !public)
-                    {
+                    if self.function_is_private(&function_name) {
                         return Err(at(*span, format!("function `{name}` is private")));
                     }
                     let ty = self.function_type(signature.params, signature.return_type);
@@ -765,12 +777,7 @@ impl Checker {
             Expr::Call {
                 name, args, span, ..
             } => {
-                if is_std_intrinsic(name)
-                    && self
-                        .function_visibility
-                        .get(name)
-                        .is_some_and(|(module, public)| module != &self.module_context && !public)
-                {
+                if is_std_intrinsic(name) && self.function_is_private(name) {
                     return Err(at(*span, format!("function `{name}` is private")));
                 }
                 // A local binding shadows a builtin callee just like any other
@@ -945,10 +952,7 @@ impl Checker {
                 let function_name = self
                     .find_function_name(name)
                     .unwrap_or_else(|| name.clone());
-                if let Some((module, is_public)) = self.function_visibility.get(&function_name)
-                    && module != &self.module_context
-                    && !is_public
-                {
+                if self.function_is_private(&function_name) {
                     return Err(at(*span, format!("function `{name}` is private")));
                 }
                 if args.len() != signature.params.len() {

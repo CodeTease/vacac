@@ -63,7 +63,7 @@ All helpers are ordinary Vaca functions and dispatch statically.
 |---|---|
 | `str_len(value) -> i64` | UTF-8 byte length. |
 | `byte_at(value, index) -> i64` | Raw byte at a valid index; intended for low-level code. |
-| `byte_at_len(value, index, length) -> i64` | Length-aware raw byte access for loops that already hold `str_len(value)`; `length` must be exact. |
+| `byte_at_len(value, index, length) -> i64` | Length-aware raw byte access for loops that already hold `str_len(value)`; `length` is checked against the real byte length. |
 | `compare(left, right) -> i64` | Byte-wise lexicographic result (`-1`, `0`, `1`). |
 | `concat(left, right) -> str` | Allocates a new concatenated string. |
 | `slice(value, start, end) -> Option<str>` | Half-open byte range; rejects invalid, reversed, or non-UTF-8-boundary ranges. |

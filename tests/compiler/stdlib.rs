@@ -851,6 +851,24 @@ fn std_str_byte_intrinsic_takes_the_caller_supplied_length() {
 }
 
 #[test]
+fn std_str_byte_at_len_does_not_trust_an_inflated_length() {
+    let result = compile_and_run(
+        r#"
+        use std::str::byte_at_len;
+
+        fn main() -> i64 {
+            const value = "abc";
+            if byte_at_len(value, 1, 1000) != 98 { return 2; }
+            byte_at_len(value, 100, 1000);
+            0
+        }
+        "#,
+        "stdlib-str-byte-length-oob",
+    );
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+}
+
+#[test]
 fn std_fs_reads_writes_and_reports_text_errors() {
     let directory = std::env::temp_dir().join(format!(
         "vacac-stdlib-fs-{}-{}",

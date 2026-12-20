@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `std::str::byte_at_len` no longer trusts a caller-supplied `length` for its
+  bounds check. The public wrapper compares it with the real string length, so
+  an inflated value cannot read past the end of the string; standard-library
+  loops continue to use the length they measured once through the internal
+  intrinsic.
 - String validation, hashing, trimming, splitting, counting, and slicing no
   longer rescan the string through `strlen` for every byte. Reading a multi-
   megabyte file and hashing long string keys are now linear in the input size.
