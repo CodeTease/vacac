@@ -247,9 +247,10 @@ impl Specializer {
                         "lambdas cannot return references with the `'static` lifetime",
                     ));
                 }
-                // Nested `'static` references are legal in aggregate returns but
-                // must not be unified away inside function types either.
-                if type_contains_static_reference(&actual_return) {
+                // A `'static` return inside a function type is forbidden, so do
+                // not let the expected type erase it. Aggregate returns may keep
+                // their `'static` references and still use expected matching.
+                if type_has_static_function_return(&actual_return) {
                     return self.process_expr(expr, substitutions, variables);
                 }
                 let expected_return =
@@ -425,31 +426,35 @@ impl Specializer {
     }
 }
 
-fn type_contains_static_reference(ty: &Type) -> bool {
-    match ty {
-        Type::Reference(element, lifetime) | Type::MutableReference(element, lifetime) => {
-            lifetime.as_deref() == Some("static") || type_contains_static_reference(element)
+fn type_has_static_function_return(ty: &Type) -> bool {
+    fn visit(ty: &Type, in_function_return: bool) -> bool {
+        match ty {
+            Type::Reference(element, lifetime) | Type::MutableReference(element, lifetime) => {
+                (in_function_return && lifetime.as_deref() == Some("static"))
+                    || visit(element, in_function_return)
+            }
+            Type::Weak(element)
+            | Type::Vector(element)
+            | Type::Array(element, _)
+            | Type::RawPointer(element, _) => visit(element, in_function_return),
+            Type::Tuple(elements) | Type::Applied(_, elements) => elements
+                .iter()
+                .any(|element| visit(element, in_function_return)),
+            Type::Function(params, result) => {
+                visit(result, true) || params.iter().any(|param| visit(param, false))
+            }
+            Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Str
+            | Type::Unit
+            | Type::Lifetime(_)
+            | Type::Named(_)
+            | Type::Parameter(_)
+            | Type::SelfType => false,
         }
-        Type::Weak(element)
-        | Type::Vector(element)
-        | Type::Array(element, _)
-        | Type::RawPointer(element, _) => type_contains_static_reference(element),
-        Type::Tuple(elements) | Type::Applied(_, elements) => {
-            elements.iter().any(type_contains_static_reference)
-        }
-        Type::Function(params, result) => {
-            params.iter().any(type_contains_static_reference)
-                || type_contains_static_reference(result)
-        }
-        Type::I64
-        | Type::F32
-        | Type::F64
-        | Type::Bool
-        | Type::Str
-        | Type::Unit
-        | Type::Lifetime(_)
-        | Type::Named(_)
-        | Type::Parameter(_)
-        | Type::SelfType => false,
     }
+
+    visit(ty, false)
 }

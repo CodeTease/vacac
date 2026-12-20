@@ -1258,6 +1258,26 @@ fn reference_returning_function_values_and_lambdas_are_supported() {
 }
 
 #[test]
+fn lambda_aggregate_static_returns_use_expected_function_types() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 42;
+            let function: fn(&i64) -> Vec<&i64> = fn(input: &i64) -> Vec<&'static i64> {
+                let values: Vec<&'static i64> = vec_new();
+                vec_push(values, input);
+                values
+            };
+            let values = function(&value);
+            *values[0] - 42
+        }
+        "#,
+        "references-lambda-aggregate-static-return",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn reference_returning_function_values_propagate_loans() {
     assert_compile_error(
         "fn main() -> i64 { let answer = 42; let identity: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value }; const reference = identity(&answer); answer = 43; *reference }",
