@@ -48,6 +48,8 @@ Calls that return references conservatively propagate every argument correspondi
 
 Function values and lambdas may also return references. A function type `fn(&'a T) -> &'a T` names a return lifetime tied to a parameter; when the return lifetime is elided (`fn(&T) -> &T`), the type is accepted when at least one parameter carries a reference of the same kind. A `'static` reference result is not supported. Named functions with named-lifetime reference returns can be used as function values. A lambda may return a reference obtained from one of its own parameters; returning a reference to a captured binding, a local, or static storage is rejected. Function types erase lifetime names, so an indirect call conservatively treats every reference argument of the result's kind as a possible origin. This keeps those arguments loaned until the result's last use and can be more restrictive than a direct call to the same signature; give the relevant parameters one lifetime when returning an indirect call result from a lifetime-generic function.
 
+Capture origins travel with function values too. A closure that captures a reference parameter can be returned from its source function, and the returned function value keeps the original place loaned through calls, copies, fields, and aggregates. A closure that captures a block-local binding cannot escape that block. The compiler summarizes each function's capture effect, so a factory that ignores a reference argument does not keep it borrowed just because the function returns a function value. Effects are conservative when the body is unavailable: a function-valued parameter, a recursive function, a function value returned from another call, or a value whose provenance was lost treats every call argument as a possible capture source. A function-bearing parameter stored through caller-owned mutable storage is rejected conservatively. A direct `'static` reference return remains unsupported.
+
 ```vaca
 fn apply<'a>(function: fn(&'a i64) -> &'a i64, value: &'a i64) -> &'a i64 {
     function(value)
@@ -68,8 +70,13 @@ arrays, vectors, and closure captures. They may also initialize
 containing references keeps its source loans live until the value's last use,
 and returning such a value is allowed only when every reference originates from
 a parameter (or static storage); a reference to a local binding cannot escape
-through a returned aggregate. A closure that captures a non-static reference
-cannot itself escape the source function.
+through a returned aggregate. A closure that captures a reference parameter may
+be returned as a function value, with the capture origin tracked through copies
+and calls. A closure that captures a block-local binding cannot escape that
+block. Capture-effect summaries are conservative for function-valued
+parameters, recursive bodies, and values whose provenance was lost; such a call
+treats every argument as a possible capture source. Storing a function-bearing
+parameter through caller-owned mutable storage is rejected conservatively.
 
 Mutable references (`&mut T`) may be stored in structs, enums, tuples, and
 fixed arrays. A value containing a mutable reference is **affine**: it cannot be
@@ -94,11 +101,12 @@ returns. Named-lifetime traits and trait functions are not supported. Closure
 capture slots are not borrowable: a closure cannot take a shared reference,
 mutable reference, or raw address of a binding it captured. Provenance
 propagation covers direct named-function calls, function-value calls, local
-reference aliases, reborrows, aggregate construction/destructuring, and
-`if`/`match` joins; other expression forms do not propagate reference origins.
-Liveness granularity is per statement and per branch arm: every use inside one
-statement keeps a loan live for that whole statement, so a write inside a
-value-producing expression is checked against uses later in the same statement.
+reference aliases, reborrows, aggregate construction/destructuring,
+function-value capture effects, and `if`/`match` joins; other expression forms
+do not propagate reference origins. Liveness granularity is per statement and
+per branch arm: every use inside one statement keeps a loan live for that whole
+statement, so a write inside a value-producing expression is checked against
+uses later in the same statement.
 
 Reference-bearing managed storage is traced by the precise collector; see
 [Current scanner limits](../usage.md#current-scanner-limits). Weak references

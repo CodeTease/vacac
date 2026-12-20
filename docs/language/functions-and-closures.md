@@ -20,7 +20,11 @@ fn main() -> i64 {
 
 Function values may be passed to and returned from functions, stored in local bindings, used as struct or tuple fields, and stored directly in fixed arrays and vectors.
 
-Function types and lambdas may also return references, such as `fn(&T) -> &T` or `fn(&mut T) -> &mut T`. The returned reference must originate from one of the function's or lambda's reference parameters; a lambda cannot return a reference to a captured binding or a local. Function-type lifetime names are erased at indirect call sites, so a function-value call conservatively treats every reference argument of the result's kind as a possible origin and keeps those arguments loaned until the result's last use.
+Function types and lambdas may also return references, such as `fn(&T) -> &T` or `fn(&mut T) -> &mut T`. The returned reference must originate from one of the function's or lambda's reference parameters; a lambda cannot return a reference to a captured binding, a lambda-local, or static storage. Function-type lifetime names are erased at indirect call sites, so a function-value call conservatively treats every reference argument of the result's kind as a possible origin and keeps those arguments loaned until the result's last use.
+
+Function values also carry the origins of references they capture. A closure that captures a reference **parameter** can be returned, and the caller keeps the captured place loaned until the returned function value's last use. A closure that captures a block-local binding cannot escape that block. These origins travel through aggregates, vectors, bindings, and indirect calls. The compiler summarizes each function's capture effect, so a factory that ignores a reference argument does not keep that argument borrowed merely because it returns a function value.
+
+Capture-effect summaries are conservative when the callee body is unavailable: a function-valued parameter, a recursive function, a function value returned from another call, or a value whose provenance was lost treats every call argument as a possible capture source. A function-bearing parameter stored through caller-owned mutable storage is rejected conservatively. A direct `'static` reference return is still unsupported.
 
 ## Closures and captures
 
