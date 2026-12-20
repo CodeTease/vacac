@@ -603,6 +603,10 @@ struct Checker {
     reference_targets_in_progress: std::collections::HashSet<ValueType>,
     reference_checks_in_progress: std::collections::HashSet<ValueType>,
     reference_kinds: HashMap<ValueType, (bool, bool)>,
+    /// Whether an aggregate type carries a function value anywhere inside it.
+    /// Computed lazily because several checks ask the same question per
+    /// parameter and per call argument.
+    function_flags: HashMap<ValueType, bool>,
     expression_reference_origins: HashMap<(Option<usize>, usize, usize), ReferenceProvenance>,
     checked_expression_types: HashMap<*const Expr, ValueType>,
     loop_scopes: Vec<std::collections::HashSet<String>>,
@@ -687,6 +691,7 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         reference_targets_in_progress: std::collections::HashSet::new(),
         reference_checks_in_progress: std::collections::HashSet::new(),
         reference_kinds: HashMap::new(),
+        function_flags: HashMap::new(),
         expression_reference_origins: HashMap::new(),
         checked_expression_types: HashMap::new(),
         loop_scopes: Vec::new(),
@@ -748,9 +753,20 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
     }
     // First summarize capture effects without enforcing effect-dependent
     // provenance rules. This makes a call to a function declared later no more
-    // conservative than a call to one declared earlier.
+    // conservative than a call to one declared earlier. Only functions that
+    // can produce a function-bearing value publish such a summary, so checking
+    // every other body here would duplicate work for nothing.
     checker.collecting_effects = true;
     for function in &program.functions {
+        let needs_effect_summary = checker
+            .signatures
+            .get(&function.name)
+            .map(|signature| signature.return_type)
+            .and_then(|return_type| checker.type_contains_function(return_type).ok())
+            .unwrap_or(true);
+        if !needs_effect_summary {
+            continue;
+        }
         checker.module_context = function.module.clone();
         let _ = checker.check_function(function);
     }

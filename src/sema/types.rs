@@ -324,6 +324,18 @@ impl Checker {
         &mut self,
         expr: &Expr,
     ) -> Result<ReferenceProvenance, Diagnostic> {
+        // Scalar literals never carry references or function values, which is
+        // the common case for call arguments and aggregate elements.
+        match expr {
+            Expr::Integer(..)
+            | Expr::Float32(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::String(..)
+            | Expr::Unit(..)
+            | Expr::Null { .. } => return Ok(ReferenceProvenance::default()),
+            _ => {}
+        }
         let has_references =
             if let Some(&ty) = self.checked_expression_types.get(&(expr as *const Expr)) {
                 let target = match ty {
@@ -1107,6 +1119,24 @@ impl Checker {
         &mut self,
         ty: ValueType,
     ) -> Result<(bool, bool), Diagnostic> {
+        match ty {
+            ValueType::Reference(_) => return Ok((true, false)),
+            ValueType::MutableReference(_) => return Ok((false, true)),
+            ValueType::I64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Bool
+            | ValueType::Str
+            | ValueType::Unit
+            | ValueType::Function(_)
+            | ValueType::Weak(_)
+            | ValueType::RawPointer(_) => return Ok((false, false)),
+            ValueType::Array(_)
+            | ValueType::Vector(_)
+            | ValueType::Tuple(_)
+            | ValueType::Struct(_)
+            | ValueType::Enum(_) => {}
+        }
         if let Some(kinds) = self.reference_kinds.get(&ty) {
             return Ok(*kinds);
         }
@@ -1136,7 +1166,31 @@ impl Checker {
     }
 
     pub(super) fn type_contains_function(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
-        self.type_function_flags(ty, &mut std::collections::HashSet::new())
+        match ty {
+            ValueType::Function(_) => return Ok(true),
+            ValueType::I64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Bool
+            | ValueType::Str
+            | ValueType::Unit
+            | ValueType::Reference(_)
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
+            | ValueType::RawPointer(_) => return Ok(false),
+            ValueType::Array(_)
+            | ValueType::Vector(_)
+            | ValueType::Tuple(_)
+            | ValueType::Struct(_)
+            | ValueType::Enum(_) => {}
+        }
+        if let Some(contains_function) = self.function_flags.get(&ty) {
+            return Ok(*contains_function);
+        }
+        let contains_function =
+            self.type_function_flags(ty, &mut std::collections::HashSet::new())?;
+        self.function_flags.insert(ty, contains_function);
+        Ok(contains_function)
     }
 
     pub(super) fn type_may_hold_vector(
@@ -1709,6 +1763,10 @@ impl Checker {
     /// both count: a write-only capture still needs a slot in every intervening
     /// environment.
     pub(super) fn record_capture_use(&mut self, name: &str, _span: Span) -> Result<(), Diagnostic> {
+        // Only uses that cross a lambda boundary are captures.
+        if self.lambda_scope_boundaries.is_empty() {
+            return Ok(());
+        }
         let Some((scope_index, _ty)) = self.lookup_local_with_scope(name) else {
             return Ok(());
         };
@@ -1736,6 +1794,9 @@ impl Checker {
     /// True when `name` resolves outside the innermost lambda, so a write targets
     /// the closure environment slot instead of the source binding.
     pub(super) fn is_captured_binding(&self, name: &str) -> bool {
+        if self.lambda_scope_boundaries.is_empty() {
+            return false;
+        }
         let Some((scope_index, _)) = self.lookup_local_with_scope(name) else {
             return false;
         };
