@@ -1616,6 +1616,7 @@ impl Checker {
         }
         origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
         origin.clear_owned_capability();
+        origin.vector_site = None;
         if !origin.sources.is_empty() {
             origin = origin.into_derived();
         }
