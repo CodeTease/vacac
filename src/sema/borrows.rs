@@ -59,6 +59,9 @@ impl Checker {
         kind: BorrowKind,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
         if provenance.is_unknown() && kind == BorrowKind::Mutable {
             return Err(at(
                 span,
@@ -136,6 +139,9 @@ impl Checker {
         destination_scope: usize,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
         for source in &provenance.sources {
             match source {
                 ReferenceSource::Borrowed { place, .. } => match &place.root {
@@ -164,6 +170,9 @@ impl Checker {
         destination: &ReferenceProvenance,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
         let mut destination_scope = None;
         let mut caller_owned = false;
         for source in &destination.sources {
@@ -210,6 +219,9 @@ impl Checker {
         provenance: &ReferenceProvenance,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
         if provenance.sources.is_empty()
             || provenance
                 .sources
@@ -266,6 +278,9 @@ impl Checker {
         mode: AccessMode,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
         let owned_loans = provenance.referenced_loans();
         for source in &provenance.sources {
             let Some(place) = source.place() else {

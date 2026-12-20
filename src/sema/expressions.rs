@@ -183,7 +183,19 @@ impl Checker {
                     {
                         return Err(at(*span, format!("function `{name}` is private")));
                     }
-                    Ok(self.function_type(signature.params, signature.return_type))
+                    let ty = self.function_type(signature.params, signature.return_type);
+                    if self.type_contains_function(signature.return_type)? {
+                        let effect = self
+                            .function_capture_effects
+                            .get(&function_name)
+                            .cloned()
+                            .unwrap_or(CaptureEffect::All);
+                        self.expression_reference_origins.insert(
+                            (span.file, span.line, span.column),
+                            ReferenceProvenance::default().with_capture_effect(effect),
+                        );
+                    }
+                    Ok(ty)
                 } else {
                     Err(at(*span, format!("undefined variable `{name}`")))
                 }
@@ -922,11 +934,16 @@ impl Checker {
                     .flatten()
                     .and_then(|name| self.signatures.get(&name).cloned())
                 else {
-                    let callee = self.check_expr(&Expr::Variable(name.clone(), *span), false)?;
+                    let callee_expr = Expr::Variable(name.clone(), *span);
+                    let callee = self.check_expr(&callee_expr, false)?;
                     let ValueType::Function(function_id) = callee else {
                         return Err(at(*span, format!("unknown function `{name}`")));
                     };
-                    return self.check_function_value_call(function_id, args, *span);
+                    let callee_effect = self
+                        .reference_origin(&callee_expr)?
+                        .and_then(|origin| origin.capture_effect)
+                        .unwrap_or(CaptureEffect::All);
+                    return self.check_function_value_call(function_id, args, *span, callee_effect);
                 };
                 let function_name = self
                     .find_function_name(name)
@@ -1016,7 +1033,11 @@ impl Checker {
                 let ValueType::Function(function_id) = callee_type else {
                     return Err(at(*span, "called expression must have a function type"));
                 };
-                self.check_function_value_call(function_id, args, *span)
+                let callee_effect = self
+                    .reference_origin(callee)?
+                    .and_then(|origin| origin.capture_effect)
+                    .unwrap_or(CaptureEffect::All);
+                self.check_function_value_call(function_id, args, *span, callee_effect)
             }
             Expr::Lambda {
                 params,
@@ -1087,6 +1108,8 @@ impl Checker {
                 };
                 let boundary = self.scopes.len();
                 let borrow_snapshot = self.loans.clone();
+                let previous_capture_effect =
+                    std::mem::replace(&mut self.current_capture_effect, CaptureEffect::None);
                 self.lambda_scope_boundaries.push(boundary);
                 self.lambda_capture_scopes.push(Vec::new());
                 self.lambda_capture_borrow_snapshots.push(borrow_snapshot);
@@ -1126,6 +1149,23 @@ impl Checker {
                         self.reference_origins
                             .insert((lambda_scope, param.name.clone()), provenance);
                     }
+                    if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
+                        && self.type_contains_function(*ty)?
+                    {
+                        let effect = CaptureEffect::All;
+                        if let Some(origin) = self
+                            .reference_origins
+                            .get_mut(&(lambda_scope, param.name.clone()))
+                        {
+                            origin.set_capture_effect(effect);
+                        } else {
+                            let provenance = self
+                                .parameter_loan(index, None, BorrowKind::Shared)
+                                .with_capture_effect(effect);
+                            self.reference_origins
+                                .insert((lambda_scope, param.name.clone()), provenance);
+                        }
+                    }
                 }
                 let previous_return_type = self.current_return_type;
                 let previous_loops = std::mem::take(&mut self.loop_contexts);
@@ -1140,6 +1180,8 @@ impl Checker {
                 let _ = self.nll.new_entry();
                 let checked = self.check_block(body, return_type, true);
                 self.nll.set_current(saved_point);
+                let lambda_effect =
+                    std::mem::replace(&mut self.current_capture_effect, previous_capture_effect);
                 self.current_callable_id = previous_callable_id;
                 self.current_return_type = previous_return_type;
                 self.return_lifetime = previous_return_lifetime;
@@ -1161,7 +1203,7 @@ impl Checker {
                     LambdaKey::new(&self.current_function_owner, *span),
                     captures.clone(),
                 );
-                let mut capture_origin: Option<ReferenceProvenance> = None;
+                let mut capture_origin = ReferenceProvenance::default();
                 for capture in &captures {
                     let Some((scope, _)) = self.lookup_local_with_scope(&capture.name) else {
                         continue;
@@ -1173,16 +1215,11 @@ impl Checker {
                     else {
                         continue;
                     };
-                    if let Some(capture_origin) = &mut capture_origin {
-                        capture_origin.extend(origin);
-                    } else {
-                        capture_origin = Some(origin);
-                    }
+                    capture_origin.extend(origin);
                 }
-                if let Some(origin) = capture_origin {
-                    self.expression_reference_origins
-                        .insert((span.file, span.line, span.column), origin);
-                }
+                capture_origin.set_capture_effect(lambda_effect);
+                self.expression_reference_origins
+                    .insert((span.file, span.line, span.column), capture_origin);
                 let returns = checked?;
                 self.validate_lambda_capture_borrows(&captures, &borrow_snapshot, *span)?;
                 if return_type != ValueType::Unit && !returns {
@@ -1499,6 +1536,7 @@ impl Checker {
         function_id: usize,
         args: &[Expr],
         span: Span,
+        callee_effect: CaptureEffect,
     ) -> Result<ValueType, Diagnostic> {
         let shape = self.function_shapes[function_id].clone();
         if args.len() != shape.params.len() {
@@ -1541,11 +1579,43 @@ impl Checker {
         })();
         self.pop_loan_scope();
         checked_arguments?;
-        if let Some(origin) = self.function_value_return_origin(function_id, args)? {
+        if let Some(origin) = self.function_value_return_origin(function_id, args, callee_effect)? {
             self.expression_reference_origins
                 .insert((span.file, span.line, span.column), origin);
         }
         Ok(shape.return_type)
+    }
+
+    /// Merge the caller places named by a known capture effect into a returned
+    /// function value. An unknown effect is handled as `All`.
+    pub(super) fn capture_call_origin(
+        &mut self,
+        effect: &CaptureEffect,
+        args: &[Expr],
+    ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
+        let indices: Vec<usize> = match effect {
+            CaptureEffect::None => Vec::new(),
+            CaptureEffect::Parameters(indices) => indices.clone(),
+            CaptureEffect::All => (0..args.len()).collect(),
+        };
+        let mut origin = ReferenceProvenance::default();
+        for index in indices {
+            let Some(argument) = args.get(index) else {
+                continue;
+            };
+            let argument_origin = self.component_origin(argument)?;
+            origin.extend(argument_origin);
+        }
+        origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
+        origin.clear_owned_capability();
+        if !origin.sources.is_empty() {
+            origin = origin.into_derived();
+        }
+        // The returned function value's own body is not summarized at this
+        // call site, so later indirect calls must assume it can capture any
+        // argument.
+        origin.set_capture_effect(CaptureEffect::All);
+        Ok(Some(origin))
     }
 
     /// Conservative origin of a reference returned by a function value.
@@ -1558,6 +1628,7 @@ impl Checker {
         &mut self,
         function_id: usize,
         args: &[Expr],
+        callee_effect: CaptureEffect,
     ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
         let shape = self.function_shapes[function_id].clone();
         if let Some(kind) = reference_kind(shape.return_type) {
@@ -1591,6 +1662,9 @@ impl Checker {
             return Ok(Some(origin.into_derived()));
         }
         if !self.type_has_references(shape.return_type)? {
+            if self.type_contains_function(shape.return_type)? {
+                return self.capture_call_origin(&callee_effect, args);
+            }
             return Ok(None);
         }
         let return_affine = self.type_needs_move_tracking(shape.return_type)?;
@@ -1747,6 +1821,12 @@ impl Checker {
                 .cloned()
                 .unwrap_or_default();
             combined.include_sources(origin.sources.iter().cloned());
+            if let Some(effect) = origin.capture_effect.clone() {
+                combined.capture_effect = Some(match combined.capture_effect.take() {
+                    Some(current) => current.merge(effect),
+                    None => effect,
+                });
+            }
             if !origin.sources.is_empty() {
                 combined.components = None;
             }
@@ -1762,7 +1842,9 @@ impl Checker {
     ) {
         let mut loans = Vec::new();
         for (origin, actual) in origins.iter().zip(actuals) {
-            if !self.type_has_references(*actual).unwrap_or(false) {
+            if !self.type_has_references(*actual).unwrap_or(false)
+                && !self.type_contains_function(*actual).unwrap_or(false)
+            {
                 continue;
             }
             let Some(origin) = origin else {

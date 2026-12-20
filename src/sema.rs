@@ -61,6 +61,70 @@ enum OriginComponent {
     Payload(String, usize),
 }
 
+/// Which arguments a function value may take capture origins from when it
+/// returns another function-bearing value.
+///
+/// Function types erase lifetime names, so a value of function type does not
+/// identify the body that will run. The effect is attached to the function
+/// value's provenance and travels with copies, fields, and bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CaptureEffect {
+    /// The result cannot carry a capture origin from an argument.
+    None,
+    /// The result may carry capture origins from these parameter positions.
+    Parameters(Vec<usize>),
+    /// The body is unavailable or recursive, so every argument is a possible
+    /// source.
+    All,
+}
+
+impl CaptureEffect {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::All, _) | (_, Self::All) => Self::All,
+            (Self::None, other) | (other, Self::None) => other,
+            (Self::Parameters(mut left), Self::Parameters(right)) => {
+                for index in right {
+                    if !left.contains(&index) {
+                        left.push(index);
+                    }
+                }
+                left.sort_unstable();
+                Self::Parameters(left)
+            }
+        }
+    }
+
+    fn add_parameter(&mut self, index: usize) {
+        match self {
+            Self::All => {}
+            Self::None => *self = Self::Parameters(vec![index]),
+            Self::Parameters(indices) => {
+                if !indices.contains(&index) {
+                    indices.push(index);
+                }
+            }
+        }
+    }
+}
+
+impl ReferenceSource {
+    fn capture_parameter(&self) -> Option<usize> {
+        match self {
+            Self::Parameter { index, .. } => Some(*index),
+            Self::Borrowed {
+                derived: true,
+                place,
+                ..
+            } => match &place.root {
+                BorrowRoot::Parameter { index, .. } => Some(*index),
+                BorrowRoot::Local { .. } => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ReferenceProvenance {
     sources: Vec<ReferenceSource>,
@@ -68,6 +132,10 @@ struct ReferenceProvenance {
     // A definite allocation site for a vector handle. Copies preserve this
     // identity; merging different or opaque handles discards it.
     vector_site: Option<OriginSite>,
+    // For a function value, which of its call arguments may contribute capture
+    // origins to a returned function-bearing value. `None` means the value is
+    // not a function or its effect was lost; call sites then use `All`.
+    capture_effect: Option<CaptureEffect>,
     // True when the final loan on each source is the capability owned by this
     // value rather than an ancestor loan. Binding a moved value replaces that
     // capability with a fresh loan for its new owner.
@@ -192,11 +260,28 @@ impl ReferenceProvenance {
         }
     }
 
+    fn with_capture_effect(mut self, effect: CaptureEffect) -> Self {
+        self.capture_effect = Some(effect);
+        self
+    }
+
+    fn set_capture_effect(&mut self, effect: CaptureEffect) {
+        self.capture_effect = Some(effect);
+    }
+
     fn product(components: HashMap<OriginComponent, Self>) -> Self {
         let mut result = Self::default();
+        let mut effect: Option<CaptureEffect> = None;
         for child in components.values() {
             result.include_sources(child.sources.iter().cloned());
+            if let Some(child_effect) = &child.capture_effect {
+                effect = Some(match effect {
+                    Some(current) => current.merge(child_effect.clone()),
+                    None => child_effect.clone(),
+                });
+            }
         }
+        result.capture_effect = effect;
         result.components = Some(components);
         result
     }
@@ -212,6 +297,7 @@ impl ReferenceProvenance {
             }
             None => Self {
                 sources: self.sources.clone(),
+                capture_effect: self.capture_effect.clone(),
                 owned_capability: self.owned_capability,
                 ..Self::default()
             },
@@ -274,6 +360,16 @@ impl ReferenceProvenance {
             .values()
             .flat_map(|child| child.sources.iter().cloned())
             .collect();
+        let mut effect: Option<CaptureEffect> = None;
+        for child in components.values() {
+            if let Some(child_effect) = &child.capture_effect {
+                effect = Some(match effect {
+                    Some(current) => current.merge(child_effect.clone()),
+                    None => child_effect.clone(),
+                });
+            }
+        }
+        self.capture_effect = effect;
         self.sources.clear();
         self.include_sources(remaining);
         Some(removed)
@@ -286,6 +382,12 @@ impl ReferenceProvenance {
         };
         if self.components.is_none() {
             self.include_sources(origin.sources);
+            if let Some(effect) = origin.capture_effect {
+                self.capture_effect = Some(match self.capture_effect.take() {
+                    Some(current) => current.merge(effect),
+                    None => effect,
+                });
+            }
             return;
         }
         let components = self.components.as_mut().unwrap();
@@ -299,6 +401,16 @@ impl ReferenceProvenance {
             .values()
             .flat_map(|child| child.sources.iter().cloned())
             .collect();
+        let mut effect: Option<CaptureEffect> = None;
+        for child in components.values() {
+            if let Some(child_effect) = &child.capture_effect {
+                effect = Some(match effect {
+                    Some(current) => current.merge(child_effect.clone()),
+                    None => child_effect.clone(),
+                });
+            }
+        }
+        self.capture_effect = effect;
         self.sources.clear();
         self.include_sources(remaining);
     }
@@ -333,6 +445,13 @@ impl ReferenceProvenance {
         if self.vector_site != other.vector_site {
             self.vector_site = None;
         }
+        self.capture_effect = match (self.capture_effect.take(), other.capture_effect) {
+            (Some(left), Some(right)) => Some(left.merge(right)),
+            // An effect that is missing on one path could be any function
+            // body, so do not narrow the merged value.
+            (Some(effect), None) | (None, Some(effect)) => Some(effect.merge(CaptureEffect::All)),
+            (None, None) => None,
+        };
         match (&mut self.components, other.components) {
             (Some(left), Some(right)) => {
                 for (key, child) in right {
@@ -535,6 +654,18 @@ struct Checker {
     lambda_capture_scopes: Vec<Vec<LambdaCapture>>,
     lambda_capture_borrow_snapshots: Vec<Vec<Vec<ActiveLoan>>>,
     lambda_captures: HashMap<LambdaKey, Vec<LambdaCapture>>,
+    /// Capture effect of every named function body checked so far. A missing
+    /// entry is treated as `CaptureEffect::All` at call sites.
+    function_capture_effects: HashMap<String, CaptureEffect>,
+    /// Accumulator for the function or lambda body currently being checked.
+    /// Every checked return value that contains a function value contributes
+    /// its parameter origins here.
+    current_capture_effect: CaptureEffect,
+    /// First pass used only to summarize capture effects before enforcing
+    /// provenance rules. Effect-dependent diagnostics are deferred so a
+    /// forward-referenced callee cannot make an earlier caller overly
+    /// conservative.
+    collecting_effects: bool,
     nll: nll::NllState,
     current_function_owner: String,
     module_context: String,
@@ -604,6 +735,9 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         lambda_capture_scopes: Vec::new(),
         lambda_capture_borrow_snapshots: Vec::new(),
         lambda_captures: HashMap::new(),
+        function_capture_effects: HashMap::new(),
+        current_capture_effect: CaptureEffect::None,
+        collecting_effects: false,
         nll: nll::NllState::default(),
         current_function_owner: String::new(),
         module_context: String::new(),
@@ -626,6 +760,15 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
             global.ty = Some(checker.type_from_value(ty));
         }
     }
+    // First summarize capture effects without enforcing effect-dependent
+    // provenance rules. This makes a call to a function declared later no more
+    // conservative than a call to one declared earlier.
+    checker.collecting_effects = true;
+    for function in &program.functions {
+        checker.module_context = function.module.clone();
+        let _ = checker.check_function(function);
+    }
+    checker.collecting_effects = false;
     for function in &program.functions {
         checker.module_context = function.module.clone();
         checker.check_function(function)?;

@@ -17,19 +17,23 @@ impl Checker {
         for other in origins {
             origin.extend(other);
         }
-        if !self.type_has_references(ty)?
-            && (origin.sources.is_empty() || !self.type_contains_function(ty)?)
+        let has_references = self.type_has_references(ty)?;
+        if !has_references
+            && (!self.type_contains_function(ty)?
+                || (origin.sources.is_empty() && origin.capture_effect.is_none()))
         {
             return Ok(());
         }
-        if origin.sources.iter().any(|source| {
-            !matches!(
-                source,
-                ReferenceSource::Parameter { .. }
-                    | ReferenceSource::Borrowed { derived: true, .. }
-                    | ReferenceSource::Static
-            )
-        }) {
+        if !self.collecting_effects
+            && origin.sources.iter().any(|source| {
+                !matches!(
+                    source,
+                    ReferenceSource::Parameter { .. }
+                        | ReferenceSource::Borrowed { derived: true, .. }
+                        | ReferenceSource::Static
+                )
+            })
+        {
             return Err(at(
                 span,
                 format!("references cannot escape through {construct} expressions"),
@@ -54,6 +58,19 @@ impl Checker {
                     if self.type_has_references(ty)? {
                         return Ok(Some(ReferenceProvenance::statically_borrowed()));
                     }
+                }
+                if let Some(function_name) = self.find_function_name(name)
+                    && let Some(signature) = self.signatures.get(&function_name).cloned()
+                    && self.type_contains_function(signature.return_type)?
+                {
+                    let effect = self
+                        .function_capture_effects
+                        .get(&function_name)
+                        .cloned()
+                        .unwrap_or(CaptureEffect::All);
+                    return Ok(Some(
+                        ReferenceProvenance::default().with_capture_effect(effect),
+                    ));
                 }
                 Ok(None)
             }
@@ -171,6 +188,14 @@ impl Checker {
                 };
                 if signature.return_lifetime.is_none() {
                     if !self.type_has_references(signature.return_type)? {
+                        if self.type_contains_function(signature.return_type)? {
+                            let effect = self
+                                .function_capture_effects
+                                .get(&name)
+                                .cloned()
+                                .unwrap_or(CaptureEffect::All);
+                            return self.capture_call_origin(&effect, args);
+                        }
                         return Ok(None);
                     }
                     let return_affine = self.type_needs_move_tracking(signature.return_type)?;
@@ -327,15 +352,15 @@ impl Checker {
         expr: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if self.type_contains_function(self.current_return_type)? {
+            self.record_return_capture_effect(expr)?;
+        }
+        if self.collecting_effects {
+            return Ok(());
+        }
         if matches!(self.current_return_type, ValueType::Function(_)) {
-            if self
-                .reference_origin(expr)?
-                .is_some_and(|origin| !origin.sources.is_empty())
-            {
-                return Err(at(
-                    span,
-                    "closures that capture references cannot escape their source scope",
-                ));
+            if let Some(origin) = self.reference_origin(expr)? {
+                Self::validate_function_value_return_origin(&origin, span)?;
             }
             return Ok(());
         }
@@ -531,6 +556,66 @@ impl Checker {
                 span,
                 format!("not all returned reference paths originate from lifetime `'{expected}`"),
             ));
+        }
+        Ok(())
+    }
+
+    /// Fold the capture origins of one return value into the enclosing
+    /// function or lambda effect summary.
+    fn record_return_capture_effect(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        let Some(origin) = self.reference_origin(expr)? else {
+            return Ok(());
+        };
+        for source in &origin.sources {
+            match source {
+                ReferenceSource::Unknown => {
+                    self.current_capture_effect = CaptureEffect::All;
+                    return Ok(());
+                }
+                ReferenceSource::Static => {}
+                ReferenceSource::Parameter { .. }
+                | ReferenceSource::Borrowed { derived: true, .. } => {
+                    if let Some(index) = source.capture_parameter() {
+                        self.current_capture_effect.add_parameter(index);
+                    }
+                }
+                ReferenceSource::Borrowed { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// A returned function value may carry captures from a parameter or static
+    /// storage. Captures from a local binding cannot escape their scope.
+    fn validate_function_value_return_origin(
+        origin: &ReferenceProvenance,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        for source in &origin.sources {
+            match source {
+                ReferenceSource::Parameter { .. } | ReferenceSource::Static => {}
+                ReferenceSource::Borrowed {
+                    derived: true,
+                    place:
+                        BorrowPlace {
+                            root: BorrowRoot::Parameter { .. },
+                            ..
+                        },
+                    ..
+                } => {}
+                ReferenceSource::Borrowed { .. } => {
+                    return Err(at(
+                        span,
+                        "closures that capture references cannot escape their source scope",
+                    ));
+                }
+                ReferenceSource::Unknown => {
+                    return Err(at(
+                        span,
+                        "cannot return a function value whose capture origin is unknown",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -1534,8 +1619,9 @@ impl Checker {
                 None if has_references => ReferenceProvenance::unknown(),
                 None => ReferenceProvenance::default(),
             };
-            if (has_references
-                || (!origin.sources.is_empty() && self.type_contains_function(ty)?))
+            if !self.collecting_effects
+                && (has_references
+                    || (!origin.sources.is_empty() && self.type_contains_function(ty)?))
                 && origin.sources.iter().any(|source| match source {
                     ReferenceSource::Borrowed { place, .. } => {
                         matches!(

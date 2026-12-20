@@ -927,12 +927,19 @@ impl Checker {
         self.next_callable_id += 1;
         self.reference_origins.clear();
         self.checked_expression_types.clear();
+        self.current_capture_effect = CaptureEffect::None;
+        self.lambda_scope_boundaries.clear();
+        self.lambda_capture_scopes.clear();
+        self.lambda_capture_borrow_snapshots.clear();
         self.loop_scopes.clear();
         self.loop_contexts.clear();
         self.nll.reset();
         self.reset_move_state();
         self.conditional_assignments.clear();
         self.detached_loans.clear();
+        self.conditional_depth = 0;
+        self.allow_shared_borrow = false;
+        self.allow_mutable_borrow_initializer = false;
         self.scopes.push(HashMap::new());
         self.immutable_scopes.push(std::collections::HashSet::new());
         self.loop_scopes.push(std::collections::HashSet::new());
@@ -972,6 +979,20 @@ impl Checker {
                 self.reference_origins
                     .insert((0, param.name.clone()), provenance);
             }
+            if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
+                && self.type_contains_function(ty)?
+            {
+                let effect = CaptureEffect::All;
+                if let Some(origin) = self.reference_origins.get_mut(&(0, param.name.clone())) {
+                    origin.set_capture_effect(effect);
+                } else {
+                    let provenance = self
+                        .parameter_loan(parameter_index, None, BorrowKind::Shared)
+                        .with_capture_effect(effect);
+                    self.reference_origins
+                        .insert((0, param.name.clone()), provenance);
+                }
+            }
             if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
                 self.immutable_scopes[0].insert(param.name.clone());
             }
@@ -980,7 +1001,23 @@ impl Checker {
         self.return_lifetime = declared_signature.and_then(|signature| signature.return_lifetime);
         self.return_lifetime_elided = false;
         self.current_return_type = return_type;
-        let returns = self.check_block(&function.body, return_type, true)?;
+        let checked = self.check_block(&function.body, return_type, true);
+        if self.collecting_effects {
+            if self.type_contains_function(return_type)? {
+                let effect = if checked.is_ok() {
+                    std::mem::replace(&mut self.current_capture_effect, CaptureEffect::None)
+                } else {
+                    // A body that could not be checked completely must not
+                    // publish a partial (and therefore too small) summary.
+                    self.current_capture_effect = CaptureEffect::None;
+                    CaptureEffect::All
+                };
+                self.function_capture_effects
+                    .insert(function.name.clone(), effect);
+            }
+            return Ok(());
+        }
+        let returns = checked?;
         self.nll.finish()?;
         if return_type != ValueType::Unit && !returns {
             return Err(at(
@@ -990,6 +1027,11 @@ impl Checker {
                     function.name
                 ),
             ));
+        }
+        if self.type_contains_function(return_type)? {
+            let effect = std::mem::replace(&mut self.current_capture_effect, CaptureEffect::None);
+            self.function_capture_effects
+                .insert(function.name.clone(), effect);
         }
         Ok(())
     }

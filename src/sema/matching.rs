@@ -174,7 +174,8 @@ impl Checker {
             for (name, origin) in origins {
                 let ty = self.scopes[arm_scope][&name];
                 if self.type_has_references(ty)?
-                    || (!origin.sources.is_empty() && self.type_contains_function(ty)?)
+                    || (self.type_contains_function(ty)?
+                        && (!origin.sources.is_empty() || origin.capture_effect.is_some()))
                     || matches!(ty, ValueType::Vector(_))
                 {
                     let bound = if origin.owned_capability {

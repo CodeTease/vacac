@@ -306,8 +306,9 @@ impl Checker {
                     provenance.strip_owned_capabilities();
                     if self.type_has_references(binding_type)?
                         || matches!(binding_type, ValueType::Vector(_) | ValueType::Weak(_))
-                        || (!provenance.sources.is_empty()
-                            && self.type_contains_function(binding_type)?)
+                        || (self.type_contains_function(binding_type)?
+                            && (!provenance.sources.is_empty()
+                                || provenance.capture_effect.is_some()))
                     {
                         let bound = self.bind_reference(
                             provenance,
@@ -389,11 +390,10 @@ impl Checker {
                 self.detach_assigned_place(&target);
                 self.restore_assigned_place(&target, *span)?;
                 let value_has_references = self.type_has_references(binding_type)?
-                    || (value_origin
-                        .as_ref()
-                        .is_some_and(|origin| !origin.sources.is_empty())
-                        && (self.type_contains_function(binding_type)?
-                            || matches!(binding_type, ValueType::Weak(_))));
+                    || (value_origin.as_ref().is_some_and(|origin| {
+                        !origin.sources.is_empty() || origin.capture_effect.is_some()
+                    }) && (self.type_contains_function(binding_type)?
+                        || matches!(binding_type, ValueType::Weak(_))));
                 if value_has_references
                     || matches!(binding_type, ValueType::Vector(_) | ValueType::Weak(_))
                 {
@@ -961,11 +961,10 @@ impl Checker {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let value_has_references = self.type_has_references(target_type)?
-            || (value_origin
-                .as_ref()
-                .is_some_and(|origin| !origin.sources.is_empty())
-                && (self.type_contains_function(target_type)?
-                    || matches!(target_type, ValueType::Weak(_))));
+            || (value_origin.as_ref().is_some_and(|origin| {
+                !origin.sources.is_empty() || origin.capture_effect.is_some()
+            }) && (self.type_contains_function(target_type)?
+                || matches!(target_type, ValueType::Weak(_))));
         if !value_has_references {
             return Ok(());
         }
