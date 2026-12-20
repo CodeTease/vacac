@@ -25,10 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arrays, vectors, closure captures, and `'static` globals. Aggregate loans are
   tracked through NLL, local reference escapes are rejected, and the precise
   collector traces reference fields with `vaca_gc_mark_address`.
+- Mutable references (`&mut T`) can be stored in structs, enums, tuples, and
+  fixed arrays. A value containing one is affine: it moves instead of copying,
+  a field can be reborrowed in place with `&mut *value.field`, and moved fields
+  or the whole aggregate can be restored by assignment. Partial moves are
+  tracked per field and constant array index, and loop edges reject moves that a
+  later iteration could observe.
 - `Weak<T>` handles for managed vectors and strings use non-strong GC slots.
   `weak_new`, `weak_is_alive`, and `weak_get` let code observe a target without
-  retaining it; weak slots are cleared when the target is reclaimed. Mutable
-  reference fields remain unsupported.
+  retaining it; weak slots are cleared when the target is reclaimed.
 
 ### Fixed
 

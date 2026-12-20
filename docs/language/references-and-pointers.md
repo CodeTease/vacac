@@ -24,9 +24,9 @@ fn main() -> i64 {
 
 ## Borrow rules
 
-A fresh mutable reference borrows a place rooted at a named mutable local binding (`let`, never `const` or loop variables), including a struct field or fixed-array element. It must be bound to a `const` local before it can be passed to a function or written through with `*reference`. Mutable references cannot be copied into another local binding, and one call cannot receive overlapping mutable-reference origins in multiple parameters.
+A fresh mutable reference borrows a place rooted at a named mutable local binding (`let`, never `const` or loop variables), including a struct field or fixed-array element. It must initialize a `const` local or an aggregate component (a struct field, enum payload, tuple element, or fixed-array element) before it can be passed to a function or written through with `*reference`; a bare fresh borrow cannot be passed directly to a call. Mutable references cannot be copied into another local binding, and one call cannot receive overlapping mutable-reference origins in multiple parameters.
 
-An existing reference can be reborrowed through a direct dereference. `&mut *reference` creates an exclusive child and `&*reference` creates a shared view; both accept field and constant-index projections such as `&mut (*reference).left` and `&(*reference).items[0]`. A reborrow may be bound directly or passed to a call, while a fresh `&mut place` still requires a local binding first.
+An existing reference can be reborrowed through a direct dereference. `&mut *reference` creates an exclusive child and `&*reference` creates a shared view; both accept field and constant-index projections such as `&mut (*reference).left` and `&(*reference).items[0]`. A reborrow may be bound directly or passed to a call, while a fresh `&mut place` must initialize a `const` local or an aggregate component and cannot be passed directly to a call.
 
 A loan is **non-lexical**: it begins at the borrow expression and ends at the last use of any reference value derived from it. A reference binding that is never used therefore holds no loan after its own statement, a write that follows the last use is allowed, and a reference passed to a call is live for that call. Uses inside a single statement, including every call argument, count as uses at that point.
 
