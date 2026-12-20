@@ -447,14 +447,6 @@ impl<'ctx> Codegen<'ctx> {
                 let ValueType::Tuple(index) = self.resolve_type(element, span)? else {
                     unreachable!()
                 };
-                if self.tuple_shapes[index].iter().any(|ty| {
-                    matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
-                }) {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        "references cannot be stored in tuples".to_string(),
-                    ));
-                }
                 Ok(ArrayElementType::Tuple(index))
             }
             Type::Function(_, _) => {
@@ -477,14 +469,44 @@ impl<'ctx> Codegen<'ctx> {
                 span.into(),
                 "unresolved `Self` type reached code generation".to_string(),
             )),
-            Type::Reference(_, _) => Err(Diagnostic::at(
+            Type::Lifetime(_) => Err(Diagnostic::at(
                 span.into(),
-                "references cannot be stored in arrays or vectors".to_string(),
+                "lifetime argument used as a type".to_string(),
             )),
-            Type::MutableReference(_, _) => Err(Diagnostic::at(
-                span.into(),
-                "references cannot be stored in arrays or vectors".to_string(),
-            )),
+            Type::Reference(_, _) => {
+                let ValueType::Reference(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                Ok(ArrayElementType::Reference(index))
+            }
+            Type::MutableReference(_, _) => {
+                let ValueType::MutableReference(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                Ok(ArrayElementType::MutableReference(index))
+            }
+            Type::Weak(_) => {
+                let ValueType::Weak(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                Ok(ArrayElementType::Weak(index))
+            }
+            Type::Applied(name, arguments)
+                if arguments
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
+                if let Some(index) = self.enum_ids.get(name) {
+                    Ok(ArrayElementType::Enum(*index))
+                } else if let Some(index) = self.struct_ids.get(name) {
+                    Ok(ArrayElementType::Struct(*index))
+                } else {
+                    Err(Diagnostic::at(
+                        span.into(),
+                        format!("unknown type `{name}`"),
+                    ))
+                }
+            }
             Type::RawPointer(_, _) => {
                 let ValueType::RawPointer(index) = self.resolve_type(element, span)? else {
                     unreachable!()

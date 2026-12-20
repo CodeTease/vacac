@@ -757,6 +757,7 @@ fn resolve_type(
         }
         crate::ast::Type::Reference(element, _)
         | crate::ast::Type::MutableReference(element, _)
+        | crate::ast::Type::Weak(element)
         | crate::ast::Type::RawPointer(element, _) => resolve_type(element, module, span, scope)?,
         crate::ast::Type::Tuple(elements) => {
             for element in elements {

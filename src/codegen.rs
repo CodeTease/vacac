@@ -37,6 +37,7 @@ enum ValueType {
     Function(usize),
     Reference(usize),
     MutableReference(usize),
+    Weak(usize),
     RawPointer(usize),
 }
 
@@ -179,8 +180,11 @@ struct Codegen<'ctx> {
     function_shape_ids: HashMap<FunctionShape, usize>,
     reference_types: Vec<ValueType>,
     reference_type_ids: HashMap<ValueType, usize>,
+    reference_targets_in_progress: std::collections::HashSet<ValueType>,
     mutable_reference_types: Vec<ValueType>,
     mutable_reference_type_ids: HashMap<ValueType, usize>,
+    weak_types: Vec<ValueType>,
+    weak_type_ids: HashMap<ValueType, usize>,
     raw_pointer_types: Vec<(ValueType, bool)>,
     raw_pointer_type_ids: HashMap<(ValueType, bool), usize>,
     scopes: Vec<HashMap<String, Local<'ctx>>>,
@@ -338,6 +342,9 @@ impl<'ctx> Codegen<'ctx> {
                     self.type_name(self.mutable_reference_types[index])
                 )
             }
+            ValueType::Weak(index) => {
+                format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -384,6 +391,18 @@ impl<'ctx> Codegen<'ctx> {
                     self.type_name(shape.return_type)
                 )
             }
+            ArrayElementType::Reference(index) => {
+                format!("&{}", self.type_name(self.reference_types[index]))
+            }
+            ArrayElementType::MutableReference(index) => {
+                format!(
+                    "&mut {}",
+                    self.type_name(self.mutable_reference_types[index])
+                )
+            }
+            ArrayElementType::Weak(index) => {
+                format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -415,6 +434,7 @@ enum ConstantData {
     F64(f64),
     Bool(bool),
     Str(String),
+    GlobalReference(String),
     Array(Vec<ConstantValue>),
     Tuple(Vec<ConstantValue>),
     Struct(Vec<ConstantValue>),

@@ -8,6 +8,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Function values and lambdas can return references. A function type such as
+  `fn(&'a T) -> &'a T` must name a matching-kind reference parameter, and named
+  functions with lifetime-tied reference returns can be used as values.
+  Indirect calls conservatively keep every same-kind reference argument loaned
+  until the returned reference's last use. Function values can also be stored in
+  aggregates and called through fields, indexes, and vectors.
+- Closure capture origins travel with function values. A lambda that captures a
+  reference parameter can be returned; the caller keeps the captured place
+  loaned exactly as it would for a returned reference. Function-valued returns
+  use a per-function capture-effect summary, so a factory that ignores a
+  reference argument does not extend that argument's loan.
+- Shared references (`&T`) can be stored in structs, enums, tuples, fixed
+  arrays, vectors, closure captures, and `'static` globals. Aggregate loans are
+  tracked through NLL, local reference escapes are rejected, and the precise
+  collector traces reference fields with `vaca_gc_mark_address`.
+- Mutable references (`&mut T`) can be stored in structs, enums, tuples, and
+  fixed arrays. A value containing one is affine: it moves instead of copying,
+  a field can be reborrowed in place with `&mut *value.field`, and moved fields
+  or the whole aggregate can be restored by assignment. Partial moves are
+  tracked per field and constant array index, and loop edges reject moves that a
+  later iteration could observe.
+- `Weak<T>` handles for managed vectors and strings use non-strong GC slots.
+  `weak_new`, `weak_is_alive`, and `weak_get` let code observe a target without
+  retaining it; weak slots are cleared when the target is reclaimed.
+
+### Fixed
+
+- Function-value capture origins are no longer lost when a function-bearing
+  value crosses a call, return, aggregate, or vector boundary, including a
+  returned closure that itself returns another closure capturing the same
+  environment. Closures that capture references can no longer escape through a
+  block-local closure, a function call that returns a function-bearing
+  aggregate, or a store through a caller-owned mutable reference.
+- Closure capture-effect summaries are collected before provenance enforcement,
+  so calling a function declared later does not make an earlier caller
+  conservatively loan every argument.
+
+### Limitations
+
+- A `'static` reference result is still unsupported for named functions,
+  function types, and lambdas, even though `&'static T` is accepted inside
+  aggregate values.
+- Function-type lifetime names are erased. An indirect call whose callee has an
+  unknown capture effect (for example a function-valued parameter, a recursive
+  function, a function value returned from another call, or a value read
+  through an unsupported provenance path) treats every argument as a possible
+  capture source. A function-bearing parameter stored through caller-owned
+  mutable storage is rejected conservatively.
+- Mutable references cannot be captured by closures or stored in vectors and
+  globals. References to vector elements and references to values containing
+  vectors remain unsupported.
+
 ## [0.13.0] - 2026-12-13
 
 This release hardens name resolution, generic inference, and nested places,

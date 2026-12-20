@@ -1,0 +1,8 @@
+// A reference returned through a function value keeps its argument loaned.
+fn main() -> i64 {
+    let answer = 42;
+    let identity: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value };
+    const reference = identity(&answer);
+    answer = 43;
+    *reference
+}

@@ -1,0 +1,65 @@
+use std::gc::collect;
+
+struct Holder {
+    weak: Weak<Vec<i64>>,
+    text_weak: Weak<str>,
+}
+
+fn main() -> i64 {
+    collect();
+
+    let values: Vec<i64> = vec_new();
+    vec_push(values, 42);
+    let text = "weak:" + "text";
+    let holder = Holder {
+        weak: weak_new(values),
+        text_weak: weak_new(text),
+    };
+    if !weak_is_alive(holder.weak) {
+        return 1;
+    }
+    if weak_get(holder.weak, vec_new())[0] != 42 {
+        return 2;
+    }
+    if weak_get(holder.text_weak, "fallback") != "weak:text" {
+        return 3;
+    }
+
+    let weak_vector: Vec<Weak<Vec<i64>>> = vec_new();
+    vec_push(weak_vector, holder.weak);
+    if !weak_is_alive(weak_vector[0]) {
+        return 4;
+    }
+
+    let retained = weak_get(holder.weak, vec_new());
+    values = vec_new();
+    collect();
+    if retained[0] != 42 {
+        return 5;
+    }
+    retained = vec_new();
+    collect();
+    if weak_is_alive(holder.weak) {
+        return 6;
+    }
+
+    values = vec_new();
+    text = "";
+    collect();
+    if weak_is_alive(holder.weak) {
+        return 7;
+    }
+    if weak_is_alive(holder.text_weak) {
+        return 8;
+    }
+    if weak_is_alive(weak_vector[0]) {
+        return 9;
+    }
+    if weak_get(holder.text_weak, "fallback") != "fallback" {
+        return 10;
+    }
+    if len(weak_get(holder.weak, vec_new())) != 0 {
+        return 11;
+    }
+    0
+}

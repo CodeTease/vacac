@@ -133,8 +133,11 @@ impl<'ctx> Codegen<'ctx> {
             function_shape_ids: HashMap::new(),
             reference_types: Vec::new(),
             reference_type_ids: HashMap::new(),
+            reference_targets_in_progress: std::collections::HashSet::new(),
             mutable_reference_types: Vec::new(),
             mutable_reference_type_ids: HashMap::new(),
+            weak_types: Vec::new(),
+            weak_type_ids: HashMap::new(),
             raw_pointer_types: Vec::new(),
             raw_pointer_type_ids: HashMap::new(),
             scopes: Vec::new(),
@@ -303,7 +306,10 @@ impl<'ctx> Codegen<'ctx> {
                     )
                     .into(),
             ),
-            ValueType::Reference(_) | ValueType::MutableReference(_) | ValueType::RawPointer(_) => {
+            ValueType::Reference(_)
+            | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
+            | ValueType::RawPointer(_) => {
                 Some(self.context.ptr_type(AddressSpace::default()).into())
             }
             ValueType::Array(index) => Some(self.llvm_array_type(index)?.into()),
@@ -353,6 +359,12 @@ impl<'ctx> Codegen<'ctx> {
                 return Err(Diagnostic::at(
                     span.into(),
                     "unresolved `Self` type reached code generation".to_string(),
+                ));
+            }
+            Type::Lifetime(_) => {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    "lifetime argument used as a type".to_string(),
                 ));
             }
             Type::Reference(element, _) => {
@@ -405,6 +417,16 @@ impl<'ctx> Codegen<'ctx> {
                 }
                 self.mutable_reference_type(element)
             }
+            Type::Weak(element) => {
+                let element = self.resolve_type(element, span)?;
+                if !matches!(element, ValueType::Vector(_) | ValueType::Str) {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        "`Weak<T>` currently supports only managed vectors and strings".to_string(),
+                    ));
+                }
+                self.weak_type(element)
+            }
             Type::RawPointer(element, mutable) => {
                 let element = self.resolve_type(element, span)?;
                 if element == ValueType::Unit {
@@ -440,12 +462,6 @@ impl<'ctx> Codegen<'ctx> {
                             "tuple elements cannot have type `unit`".to_string(),
                         ));
                     }
-                    if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
-                        return Err(Diagnostic::at(
-                            span.into(),
-                            "references cannot be stored in tuples".to_string(),
-                        ));
-                    }
                     types.push(ty);
                 }
                 self.tuple_type(types)
@@ -463,15 +479,6 @@ impl<'ctx> Codegen<'ctx> {
                     param_types.push(param_type);
                 }
                 let return_type = self.resolve_type(result, span)?;
-                if matches!(
-                    return_type,
-                    ValueType::Reference(_) | ValueType::MutableReference(_)
-                ) {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        "function types cannot return references".to_string(),
-                    ));
-                }
                 self.function_type(param_types, return_type)
             }
             Type::Array(element, length) => {
@@ -483,6 +490,22 @@ impl<'ctx> Codegen<'ctx> {
                 self.vector_type(element)
             }
             Type::Named(name) => {
+                if let Some(index) = self.enum_ids.get(name) {
+                    ValueType::Enum(*index)
+                } else if let Some(index) = self.struct_ids.get(name) {
+                    ValueType::Struct(*index)
+                } else {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!("unknown type `{name}`"),
+                    ));
+                }
+            }
+            Type::Applied(name, arguments)
+                if arguments
+                    .iter()
+                    .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
                 if let Some(index) = self.enum_ids.get(name) {
                     ValueType::Enum(*index)
                 } else if let Some(index) = self.struct_ids.get(name) {
@@ -558,6 +581,18 @@ impl<'ctx> Codegen<'ctx> {
         ValueType::MutableReference(index)
     }
 
+    pub(super) fn weak_type(&mut self, element: ValueType) -> ValueType {
+        let index = if let Some(index) = self.weak_type_ids.get(&element) {
+            *index
+        } else {
+            let index = self.weak_types.len();
+            self.weak_types.push(element);
+            self.weak_type_ids.insert(element, index);
+            index
+        };
+        ValueType::Weak(index)
+    }
+
     pub(super) fn raw_pointer_type(&mut self, element: ValueType, mutable: bool) -> ValueType {
         let key = (element, mutable);
         let index = if let Some(index) = self.raw_pointer_type_ids.get(&key) {
@@ -576,9 +611,23 @@ impl<'ctx> Codegen<'ctx> {
         ty: ValueType,
         visited: &mut std::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
+        if self.reference_targets_in_progress.contains(&ty) {
+            return Ok(true);
+        }
         if !visited.insert(ty) {
             return Ok(true);
         }
+        self.reference_targets_in_progress.insert(ty);
+        let result = self.reference_target_is_supported_inner(ty, visited);
+        self.reference_targets_in_progress.remove(&ty);
+        result
+    }
+
+    fn reference_target_is_supported_inner(
+        &mut self,
+        ty: ValueType,
+        visited: &mut std::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
         match ty {
             ValueType::Vector(_) => Ok(false),
             ValueType::Array(index) => {
@@ -621,6 +670,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Function(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -811,6 +861,9 @@ impl<'ctx> Codegen<'ctx> {
         element: ArrayElementType,
     ) -> Option<BasicTypeEnum<'ctx>> {
         match element {
+            ArrayElementType::Reference(_) | ArrayElementType::MutableReference(_) => {
+                Some(self.context.ptr_type(AddressSpace::default()).into())
+            }
             ArrayElementType::Array(index) => Some(self.llvm_array_type(index)?.into()),
             _ => self.llvm_type(ValueType::from(element)),
         }
@@ -855,15 +908,6 @@ impl<'ctx> Codegen<'ctx> {
                 let mut payload_fields = Vec::with_capacity(variant.payload.len());
                 for ty in &variant.payload {
                     let value_type = self.resolve_type(ty, variant.span)?;
-                    if matches!(
-                        value_type,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) {
-                        return Err(Diagnostic::at(
-                            variant.span.into(),
-                            "references cannot be stored in enums".to_string(),
-                        ));
-                    }
                     if value_type == ValueType::Unit {
                         payload_fields.push(self.context.struct_type(&[], false).into());
                         continue;
@@ -920,6 +964,9 @@ impl<'ctx> Codegen<'ctx> {
                     | Type::Str
                     | Type::Array(_, _)
                     | Type::Vector(_)
+                    | Type::Reference(_, _)
+                    | Type::MutableReference(_, _)
+                    | Type::Weak(_)
                     | Type::RawPointer(_, _) => {}
                     Type::Tuple(_) => {}
                     Type::F32 | Type::F64 => {}
@@ -927,6 +974,22 @@ impl<'ctx> Codegen<'ctx> {
                     Type::Named(name) if self.struct_ids.contains_key(name) => {}
                     Type::Named(name) if self.enum_ids.contains_key(name) => {}
                     Type::Named(name) => {
+                        return Err(Diagnostic::at(
+                            field.span.into(),
+                            format!("unknown type `{name}`"),
+                        ));
+                    }
+                    Type::Applied(name, arguments)
+                        if arguments
+                            .iter()
+                            .all(|argument| matches!(argument, Type::Lifetime(_)))
+                            && (self.struct_ids.contains_key(name)
+                                || self.enum_ids.contains_key(name)) => {}
+                    Type::Applied(name, arguments)
+                        if arguments
+                            .iter()
+                            .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+                    {
                         return Err(Diagnostic::at(
                             field.span.into(),
                             format!("unknown type `{name}`"),
@@ -944,10 +1007,10 @@ impl<'ctx> Codegen<'ctx> {
                             "unresolved `Self` type reached code generation".to_string(),
                         ));
                     }
-                    Type::Reference(_, _) | Type::MutableReference(_, _) => {
+                    Type::Lifetime(_) => {
                         return Err(Diagnostic::at(
                             field.span.into(),
-                            "references cannot be stored in structs".to_string(),
+                            "lifetime argument used as a type".to_string(),
                         ));
                     }
                     Type::Applied(name, _) => {
@@ -991,6 +1054,100 @@ impl<'ctx> Codegen<'ctx> {
             }
         }
         Ok(())
+    }
+
+    fn type_has_reference_lifetime(
+        &self,
+        ty: &Type,
+        lifetime: &str,
+        kind: ReferenceKind,
+        substitutions: &std::collections::HashMap<String, String>,
+        visited: &mut std::collections::HashSet<(ValueType, Vec<(String, String)>)>,
+    ) -> bool {
+        let matches = |found: &str| {
+            substitutions
+                .get(found)
+                .map(String::as_str)
+                .unwrap_or(found)
+                == lifetime
+        };
+        match ty {
+            Type::Reference(_, Some(found)) => kind == ReferenceKind::Shared && matches(found),
+            Type::MutableReference(_, Some(found)) => {
+                kind == ReferenceKind::Mutable && matches(found)
+            }
+            Type::Tuple(elements) => elements.iter().any(|element| {
+                self.type_has_reference_lifetime(element, lifetime, kind, substitutions, visited)
+            }),
+            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
+                self.type_has_reference_lifetime(element, lifetime, kind, substitutions, visited)
+            }
+            Type::Named(name) | Type::Applied(name, _) => {
+                let aggregate = self
+                    .struct_ids
+                    .get(name)
+                    .copied()
+                    .map(ValueType::Struct)
+                    .or_else(|| self.enum_ids.get(name).copied().map(ValueType::Enum));
+                let Some(aggregate) = aggregate else {
+                    return false;
+                };
+                let lifetime_params = match aggregate {
+                    ValueType::Struct(index) => self.structs[index].lifetime_params.clone(),
+                    ValueType::Enum(index) => self.enums[index].lifetime_params.clone(),
+                    _ => Vec::new(),
+                };
+                let use_site: Vec<String> = match ty {
+                    Type::Applied(_, arguments) => arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(found) => Some(
+                                substitutions
+                                    .get(found)
+                                    .cloned()
+                                    .unwrap_or_else(|| found.clone()),
+                            ),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let field_substitutions: std::collections::HashMap<String, String> =
+                    lifetime_params.into_iter().zip(use_site).collect();
+                let mut visited_key: Vec<(String, String)> = field_substitutions
+                    .iter()
+                    .map(|(declared, used)| (declared.clone(), used.clone()))
+                    .collect();
+                visited_key.sort();
+                if !visited.insert((aggregate, visited_key)) {
+                    return false;
+                }
+                match aggregate {
+                    ValueType::Struct(index) => self.structs[index].fields.iter().any(|field| {
+                        self.type_has_reference_lifetime(
+                            &field.ty,
+                            lifetime,
+                            kind,
+                            &field_substitutions,
+                            visited,
+                        )
+                    }),
+                    ValueType::Enum(index) => self.enums[index].variants.iter().any(|variant| {
+                        variant.payload.iter().any(|payload| {
+                            self.type_has_reference_lifetime(
+                                payload,
+                                lifetime,
+                                kind,
+                                &field_substitutions,
+                                visited,
+                            )
+                        })
+                    }),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn declare_functions(&mut self, program: &Program) -> Result<(), Diagnostic> {
@@ -1066,8 +1223,14 @@ impl<'ctx> Codegen<'ctx> {
                     })?;
                 if !function.lifetime_params.contains(&lifetime)
                     || !function.params.iter().any(|param| {
-                        codegen_type_reference_kind(&param.ty) == Some(return_kind)
-                            && codegen_reference_lifetime(&param.ty).as_deref() == Some(&lifetime)
+                        let mut visited = std::collections::HashSet::new();
+                        self.type_has_reference_lifetime(
+                            &param.ty,
+                            &lifetime,
+                            return_kind,
+                            &std::collections::HashMap::new(),
+                            &mut visited,
+                        )
                     })
                 {
                     return Err(Diagnostic::at(
@@ -1267,14 +1430,6 @@ impl<'ctx> Codegen<'ctx> {
 fn codegen_reference_lifetime(ty: &Type) -> Option<String> {
     match ty {
         Type::Reference(_, lifetime) | Type::MutableReference(_, lifetime) => lifetime.clone(),
-        _ => None,
-    }
-}
-
-fn codegen_type_reference_kind(ty: &Type) -> Option<ReferenceKind> {
-    match ty {
-        Type::Reference(_, _) => Some(ReferenceKind::Shared),
-        Type::MutableReference(_, _) => Some(ReferenceKind::Mutable),
         _ => None,
     }
 }

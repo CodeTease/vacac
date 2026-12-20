@@ -24,9 +24,9 @@ fn main() -> i64 {
 
 ## Borrow rules
 
-A fresh mutable reference borrows a place rooted at a named mutable local binding (`let`, never `const` or loop variables), including a struct field or fixed-array element. It must be bound to a `const` local before it can be passed to a function or written through with `*reference`. Mutable references cannot be copied into another local binding, and one call cannot receive overlapping mutable-reference origins in multiple parameters.
+A fresh mutable reference borrows a place rooted at a named mutable local binding (`let`, never `const` or loop variables), including a struct field or fixed-array element. It must initialize a `const` local or an aggregate component (a struct field, enum payload, tuple element, or fixed-array element) before it can be passed to a function or written through with `*reference`; a bare fresh borrow cannot be passed directly to a call. Mutable references cannot be copied into another local binding, and one call cannot receive overlapping mutable-reference origins in multiple parameters.
 
-An existing reference can be reborrowed through a direct dereference. `&mut *reference` creates an exclusive child and `&*reference` creates a shared view; both accept field and constant-index projections such as `&mut (*reference).left` and `&(*reference).items[0]`. A reborrow may be bound directly or passed to a call, while a fresh `&mut place` still requires a local binding first.
+An existing reference can be reborrowed through a direct dereference. `&mut *reference` creates an exclusive child and `&*reference` creates a shared view; both accept field and constant-index projections such as `&mut (*reference).left` and `&(*reference).items[0]`. A reborrow may be bound directly or passed to a call, while a fresh `&mut place` must initialize a `const` local or an aggregate component and cannot be passed directly to a call.
 
 A loan is **non-lexical**: it begins at the borrow expression and ends at the last use of any reference value derived from it. A reference binding that is never used therefore holds no loan after its own statement, a write that follows the last use is allowed, and a reference passed to a call is live for that call. Uses inside a single statement, including every call argument, count as uses at that point.
 
@@ -46,11 +46,71 @@ Calls that return references conservatively propagate every argument correspondi
 
 `if` and `match` results can be returned when every branch has only parameter origins with the function's declared lifetime; a branch that can refer to a local cannot escape. A branch-local reference binding may yield a reborrow of an outliving place, which is promoted to the enclosing scope. Function lifetime parameters are scoped to their declaration, and every reference type in a lifetime-generic signature must name one of those parameters.
 
+Function values and lambdas may also return references. A function type `fn(&'a T) -> &'a T` names a return lifetime tied to a parameter; when the return lifetime is elided (`fn(&T) -> &T`), the type is accepted when at least one parameter carries a reference of the same kind. A `'static` reference result is not supported. Named functions with named-lifetime reference returns can be used as function values. A lambda may return a reference obtained from one of its own parameters; returning a reference to a captured binding, a local, or static storage is rejected. Function types erase lifetime names, so an indirect call conservatively treats every reference argument of the result's kind as a possible origin. This keeps those arguments loaned until the result's last use and can be more restrictive than a direct call to the same signature; give the relevant parameters one lifetime when returning an indirect call result from a lifetime-generic function.
+
+Capture origins travel with function values too. A closure that captures a reference parameter can be returned from its source function, and the returned function value keeps the original place loaned through calls, copies, fields, and aggregates, including when it returns another closure that captures the same environment. A closure that captures a block-local binding cannot escape that block. The compiler summarizes each function's capture effect, so a factory that ignores a reference argument does not keep it borrowed just because the function returns a function value. Effects are conservative when the body is unavailable: a function-valued parameter, a recursive function, a function value returned from another call, or a value whose provenance was lost treats every call argument as a possible capture source. A function-bearing parameter stored through caller-owned mutable storage is rejected conservatively. A direct `'static` reference return remains unsupported.
+
+```vaca
+fn apply<'a>(function: fn(&'a i64) -> &'a i64, value: &'a i64) -> &'a i64 {
+    function(value)
+}
+
+fn main() -> i64 {
+    let answer = 42;
+    let identity = fn(value: &i64) -> &i64 { value };
+    *apply(identity, &answer) - 42
+}
+```
+
 ## Reference limitations
 
-References still cannot be captured by a closure, returned through a function value or lambda, stored in aggregates or globals, or borrowed from vector elements. Closure capture slots are not borrowable: a closure cannot take a shared reference, mutable reference, or raw address of a binding it captured. Provenance propagation is limited to direct named-function calls, local reference aliases, reborrows, and `if`/`match` joins; function-value calls and other expression forms do not propagate reference origins. Named-lifetime traits and trait functions are not supported. Liveness granularity is per statement and per branch arm: every use inside one statement keeps a loan live for that whole statement, so a write inside a value-producing expression is checked against uses later in the same statement.
+Shared references (`&T`) may now be stored in structs, enums, tuples, fixed
+arrays, vectors, and closure captures. They may also initialize
+`'static` globals that point at other immutable global storage. A value
+containing references keeps its source loans live until the value's last use,
+and returning such a value is allowed only when every reference originates from
+a parameter (or static storage); a reference to a local binding cannot escape
+through a returned aggregate. A closure that captures a reference parameter may
+be returned as a function value, with the capture origin tracked through copies
+and calls. A closure that captures a block-local binding cannot escape that
+block. Capture-effect summaries are conservative for function-valued
+parameters, recursive bodies, and values whose provenance was lost; such a call
+treats every argument as a possible capture source. Storing a function-bearing
+parameter through caller-owned mutable storage is rejected conservatively.
 
-Because references cannot be stored in managed aggregates, globals, or closure environments, the precise collector has no reference fields to scan. Reference-bearing managed storage and weak references are deferred until the corresponding language features exist; see [Current scanner limits](../usage.md#current-scanner-limits).
+Mutable references (`&mut T`) may be stored in structs, enums, tuples, and
+fixed arrays. A value containing a mutable reference is **affine**: it cannot be
+copied, and evaluating it as a value moves it. Reading a mutable-reference field
+as a value moves that field; use `&mut *value.field` to reborrow it and keep the
+aggregate usable. A moved field may be restored by assigning a fresh reference,
+and assigning the whole aggregate restores all of its fields. Moving only part
+of an aggregate makes the whole value unavailable until the moved parts are
+restored, while unrelated fields remain readable and assignable. Moving a value
+that is itself borrowed, moving out of borrowed content, and moving through a
+non-constant index are rejected. References assembled into one aggregate may not
+overlap mutably, and a value containing mutable references may not be moved
+while a derived reborrow is live.
+
+Mutable references cannot be stored in vectors, closure captures, or globals.
+References to vector elements and references to values containing vectors also
+remain unsupported. These restrictions also apply to aggregate types reached
+through generic instantiation.
+
+References are still not allowed in extern declarations or direct trait-function
+returns. Named-lifetime traits and trait functions are not supported. Closure
+capture slots are not borrowable: a closure cannot take a shared reference,
+mutable reference, or raw address of a binding it captured. Provenance
+propagation covers direct named-function calls, function-value calls, local
+reference aliases, reborrows, aggregate construction/destructuring,
+function-value capture effects, and `if`/`match` joins; other expression forms
+do not propagate reference origins. Liveness granularity is per statement and
+per branch arm: every use inside one statement keeps a loan live for that whole
+statement, so a write inside a value-producing expression is checked against
+uses later in the same statement.
+
+Reference-bearing managed storage is traced by the precise collector; see
+[Current scanner limits](../usage.md#current-scanner-limits). Weak references
+are described below.
 
 ## Raw pointers
 
@@ -61,3 +121,14 @@ Address-taking accepts a named local or global variable and projections through 
 Raw pointers of the same type can be compared with `==` and `!=`; comparison checks the addresses, not the pointees. Typed null uses `null::<*const T>()` or `null::<*mut T>()`. Null cannot be used for non-pointer types or global initializers.
 
 Dereferencing raw pointers has **no runtime validity or lifetime check**: the programmer must ensure the pointer is valid, aligned, and points to live storage. A pointer into a vector refers to that vector's current backing storage and may be invalidated by a later growth. Pointer arithmetic, casts, ordering, null patterns, and raw-pointer global initializers remain unsupported. Raw pointers and safe references are distinct and do not implicitly coerce between one another. See [C FFI](../c-ffi.md) for pointer and string interoperability with native code.
+
+## Weak references
+
+`Weak<T>` is a non-owning managed handle for `Vec<T>` and `str` targets. Create
+it with `weak_new(value)`, inspect it with `weak_is_alive(weak)`, and recover a
+strong handle with `weak_get(weak, fallback)`. `weak_get` returns a fresh strong
+vector/string handle while the target is alive and returns the evaluated
+fallback after the target has been reclaimed. A weak handle never keeps its
+target alive. Weak handles may be stored in structs, enums, tuples, arrays,
+vectors, and closure environments; the collector traces the weak slot itself but
+not its target. Weak references require precise GC.

@@ -26,6 +26,8 @@ Some examples to explore:
 - [`generic_traits.vca`](../examples/generic_traits.vca) — implement a parameterized trait for primitives and generic structs, infer trait and function arguments, and relay through a generic default body.
 - [`stateful_closures.vca`](../examples/stateful_closures.vca) — keep mutable captured state in a closure environment shared by its aliases.
 - [`nll.vca`](../examples/nll.vca) — end reference loans at their last use across branches and loops.
+- [`reference_fields.vca`](../examples/reference_fields.vca) — store shared references in a struct and a vector.
+- [`weak_reference.vca`](../examples/weak_reference.vca) — observe a managed vector without retaining it.
 - [`pointers.rs`](../tests/compiler/pointers.rs) — checked mutable references and explicitly raw pointer reads/writes.
 - [`modules/`](../examples/modules/) — split a program across nested source files and use qualified public structs, enums, and functions, plus `use` imports and aliases.
 

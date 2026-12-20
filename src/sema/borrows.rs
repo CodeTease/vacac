@@ -59,6 +59,9 @@ impl Checker {
         kind: BorrowKind,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
         if provenance.is_unknown() && kind == BorrowKind::Mutable {
             return Err(at(
                 span,
@@ -72,37 +75,165 @@ impl Checker {
     /// which is what keeps the parent unavailable until this binding's scope ends.
     pub(super) fn bind_reference(
         &mut self,
-        mut provenance: ReferenceProvenance,
+        provenance: ReferenceProvenance,
         kind: BorrowKind,
         span: Span,
     ) -> Result<ReferenceProvenance, Diagnostic> {
+        let scope = self.loans.len() - 1;
+        self.bind_reference_in_scope(provenance, kind, span, scope)
+    }
+
+    /// Retain a reference value whose loan must outlive the block that performs
+    /// the assignment. Assignment loans live in the function-wide scope; NLL
+    /// still ends their region at the destination binding's last use.
+    pub(super) fn bind_assignment_reference(
+        &mut self,
+        provenance: ReferenceProvenance,
+        span: Span,
+    ) -> Result<ReferenceProvenance, Diagnostic> {
+        self.bind_reference_in_scope(provenance, BorrowKind::Shared, span, 0)
+    }
+
+    fn bind_reference_in_scope(
+        &mut self,
+        mut provenance: ReferenceProvenance,
+        kind: BorrowKind,
+        span: Span,
+        scope: usize,
+    ) -> Result<ReferenceProvenance, Diagnostic> {
         self.validate_reference_binding(&provenance, kind, span)?;
-        let loan_id = self.next_loan_id;
-        self.next_loan_id += 1;
-        let mut registered = false;
-        for source in &mut provenance.sources {
+        let mut registered = Vec::new();
+        provenance.for_each_source(&mut |source| {
             let Some(place) = source.place().cloned() else {
-                continue;
+                return;
             };
-            let Some(loans) = source.loans_mut() else {
-                continue;
-            };
-            loans.push(loan_id);
-            self.loans
-                .last_mut()
-                .expect("loan scope exists")
-                .push(ActiveLoan {
-                    id: loan_id,
-                    place,
+            let loan_id = if let Some((_, id)) = registered.iter().find(|(key, _)| *key == place) {
+                *id
+            } else {
+                let id = self.next_loan_id;
+                self.next_loan_id += 1;
+                self.loans[scope].push(ActiveLoan {
+                    id,
+                    place: place.clone(),
                     kind,
                 });
-            registered = true;
+                self.nll.record_loan(id, kind, LoanOrigin::Binding);
+                registered.push((place, id));
+                id
+            };
+            if let Some(loans) = source.loans_mut() {
+                loans.push(loan_id);
+            }
             source.as_derived();
-        }
-        if registered {
-            self.nll.record_loan(loan_id, kind, LoanOrigin::Binding);
-        }
+        });
+        provenance.mark_owned_capability();
         Ok(provenance)
+    }
+
+    /// An assigned reference must not point into a binding that dies before the
+    /// destination's own scope. A later NLL analysis cannot recover a source
+    /// that has already left lexical scope.
+    pub(super) fn validate_assignment_origin(
+        &self,
+        provenance: &ReferenceProvenance,
+        destination_scope: usize,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
+        for source in &provenance.sources {
+            match source {
+                ReferenceSource::Borrowed { place, .. } => match &place.root {
+                    BorrowRoot::Local { scope_index, .. } if *scope_index > destination_scope => {
+                        return Err(at(
+                            span,
+                            "cannot assign a reference to a binding that does not outlive the destination",
+                        ));
+                    }
+                    BorrowRoot::Local { .. } | BorrowRoot::Parameter { .. } => {}
+                },
+                ReferenceSource::Unknown => {
+                    return Err(at(span, "cannot establish the origin of this assignment"));
+                }
+                ReferenceSource::Parameter { .. } | ReferenceSource::Static => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// A value stored through a dereferenced mutable reference must outlive the
+    /// aggregate that reference points at, not just the reference binding.
+    pub(super) fn validate_dereferenced_assignment_origin(
+        &self,
+        value: &ReferenceProvenance,
+        destination: &ReferenceProvenance,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
+        let mut destination_scope = None;
+        let mut caller_owned = false;
+        for source in &destination.sources {
+            let source_scope = match source {
+                ReferenceSource::Parameter { place, .. }
+                | ReferenceSource::Borrowed { place, .. } => match &place.root {
+                    BorrowRoot::Local { scope_index, .. } => *scope_index,
+                    BorrowRoot::Parameter { .. } => {
+                        caller_owned = true;
+                        0
+                    }
+                },
+                ReferenceSource::Static => 0,
+                ReferenceSource::Unknown => {
+                    return Err(at(
+                        span,
+                        "cannot establish the destination of this assignment",
+                    ));
+                }
+            };
+            destination_scope = Some(
+                destination_scope.map_or(source_scope, |scope: usize| scope.min(source_scope)),
+            );
+        }
+        let Some(destination_scope) = destination_scope else {
+            return Err(at(
+                span,
+                "cannot establish the destination of this assignment",
+            ));
+        };
+        if caller_owned && value.sources.iter().any(|source| source.place().is_some()) {
+            return Err(at(
+                span,
+                "cannot assign a reference to a binding that does not outlive the destination",
+            ));
+        }
+        self.validate_assignment_origin(value, destination_scope, span)
+    }
+
+    /// A global outlives every function activation, so any reference stored
+    /// there must point into static storage rather than a local or parameter.
+    pub(super) fn validate_global_assignment_origin(
+        &self,
+        provenance: &ReferenceProvenance,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
+        if provenance.sources.is_empty()
+            || provenance
+                .sources
+                .iter()
+                .any(|source| !matches!(source, ReferenceSource::Static))
+        {
+            return Err(at(
+                span,
+                "global assignments require references to static storage",
+            ));
+        }
+        Ok(())
     }
 
     /// Reserve references that are only live for the duration of a call.
@@ -147,8 +278,15 @@ impl Checker {
         mode: AccessMode,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
+        let owned_loans = provenance.referenced_loans();
         for source in &provenance.sources {
             let Some(place) = source.place() else {
+                if matches!(source, ReferenceSource::Static) {
+                    continue;
+                }
                 return Err(at(
                     span,
                     "cannot access a reference whose origin cannot be established",
@@ -156,7 +294,7 @@ impl Checker {
             };
             let mut place = place.clone();
             place.projections.extend_from_slice(projections);
-            let candidates = self.reference_conflict_candidates(&place, source.loans(), mode);
+            let candidates = self.reference_conflict_candidates(&place, &owned_loans, mode);
             if !candidates.is_empty() {
                 let name = place.root_name().to_owned();
                 self.nll
@@ -231,7 +369,8 @@ impl Checker {
         let Some((reference, projections)) = self.reborrow_parts(expr, true)? else {
             return Ok(None);
         };
-        let reference_type = self.check_expr(reference, false)?;
+        self.ensure_place_available(reference, span)?;
+        let reference_type = self.check_expr_no_place_move(reference, false)?;
         let (target, provenance, kind) = match reference_type {
             ValueType::Reference(index) => {
                 let target = self.reference_types[index];
@@ -370,29 +509,30 @@ impl Checker {
     fn reject_overlapping_reference_arguments_with(
         &mut self,
         args: &[Expr],
-        params: &[ValueType],
+        types: &[ValueType],
         origins: &[Option<ReferenceProvenance>],
         conservative: bool,
     ) -> Result<(), Diagnostic> {
         debug_assert_eq!(args.len(), origins.len());
+        let flags = types
+            .iter()
+            .map(|ty| self.type_reference_kinds(*ty))
+            .collect::<Result<Vec<_>, _>>()?;
         for later in 0..args.len() {
-            let later_expected = params.get(later).copied();
-            let later_mutable = matches!(later_expected, Some(ValueType::MutableReference(_)));
-            let later_reference = matches!(
-                later_expected,
-                Some(ValueType::Reference(_) | ValueType::MutableReference(_))
-            );
+            if types.get(later).is_none() {
+                continue;
+            }
+            let later_mutable = flags[later].1;
+            let later_reference = flags[later].0 || flags[later].1;
             if !later_reference {
                 continue;
             }
             for earlier in 0..later {
-                let earlier_expected = params.get(earlier).copied();
-                let earlier_mutable =
-                    matches!(earlier_expected, Some(ValueType::MutableReference(_)));
-                let earlier_reference = matches!(
-                    earlier_expected,
-                    Some(ValueType::Reference(_) | ValueType::MutableReference(_))
-                );
+                if types.get(earlier).is_none() {
+                    continue;
+                }
+                let earlier_mutable = flags[earlier].1;
+                let earlier_reference = flags[earlier].0 || flags[earlier].1;
                 if !earlier_reference || (!earlier_mutable && !later_mutable) {
                     continue;
                 }
@@ -416,6 +556,62 @@ impl Checker {
         Ok(())
     }
 
+    pub(super) fn reject_overlapping_checked_components(
+        &mut self,
+        expressions: &[&Expr],
+    ) -> Result<(), Diagnostic> {
+        let mut components = Vec::new();
+        for expression in expressions {
+            let key = *expression as *const Expr;
+            let Some(ty) = self.checked_expression_types.get(&key).copied() else {
+                continue;
+            };
+            let origin = self.reference_origin(expression)?;
+            components.push((*expression, ty, origin));
+        }
+        self.reject_overlapping_reference_components(&components)
+    }
+
+    /// Reject overlapping mutable capabilities assembled into one aggregate.
+    /// Checking each fresh borrow on its own cannot see another borrow that is
+    /// evaluated in the same constructor before the aggregate owns it.
+    pub(super) fn reject_overlapping_reference_components(
+        &mut self,
+        components: &[(&Expr, ValueType, Option<ReferenceProvenance>)],
+    ) -> Result<(), Diagnostic> {
+        let flags = components
+            .iter()
+            .map(|(_, ty, _)| self.type_reference_kinds(*ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        for later in 0..components.len() {
+            let (later_expr, _, later_origin) = &components[later];
+            let later_mutable = flags[later].1;
+            let later_reference = flags[later].0 || flags[later].1;
+            if !later_reference {
+                continue;
+            }
+            for earlier in 0..later {
+                let (_, _, earlier_origin) = &components[earlier];
+                let earlier_mutable = flags[earlier].1;
+                let earlier_reference = flags[earlier].0 || flags[earlier].1;
+                if !earlier_reference || (!earlier_mutable && !later_mutable) {
+                    continue;
+                }
+                let overlaps = match (earlier_origin, later_origin) {
+                    (Some(earlier), Some(later)) => Self::provenance_may_overlap(earlier, later),
+                    _ => true,
+                };
+                if overlaps {
+                    self.nll.record_unconditional_conflict(
+                        span_of_expr(later_expr),
+                        ConflictKind::OverlappingAggregate,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn reject_known_overlapping_reference_arguments(
         &mut self,
         args: &[Expr],
@@ -431,10 +627,10 @@ impl Checker {
     pub(super) fn reject_overlapping_reference_arguments(
         &mut self,
         args: &[Expr],
-        params: &[ValueType],
+        types: &[ValueType],
         origins: &[Option<ReferenceProvenance>],
     ) -> Result<(), Diagnostic> {
-        self.reject_overlapping_reference_arguments_with(args, params, origins, true)
+        self.reject_overlapping_reference_arguments_with(args, types, origins, true)
     }
 }
 

@@ -279,7 +279,7 @@ fn named_lifetime_signature_parameters_are_scoped_and_well_formed() {
         (
             "fn invalid<'a>(value: &i64) -> i64 { 0 } fn main() -> i64 { 0 }",
             "references-named-lifetime-required-in-generic-signature",
-            "references in lifetime-generic function signatures must name a lifetime",
+            "references in lifetime-generic declarations must name a lifetime",
         ),
     ] {
         assert_compile_error(source, name, diagnostic);
@@ -1132,19 +1132,9 @@ fn references_reject_unsafe_or_unsupported_uses() {
             "functions returning references must specify a named return lifetime",
         ),
         (
-            "fn main() -> i64 { const value = 1; ( &value, 2 ); 0 }",
-            "references-tuple-storage",
-            "references cannot be stored in tuples",
-        ),
-        (
-            "fn main() -> i64 { const value = 1; let values: [&i64; 1] = [&value]; 0 }",
-            "references-array-storage",
-            "references cannot be stored in arrays or vectors",
-        ),
-        (
             "const REFERENCE: &i64 = 1; fn main() -> i64 { 0 }",
             "references-global-storage",
-            "global initializer type cannot be `unit`, a vector, or a reference",
+            "initializer for global `REFERENCE` has type i64, expected &i64",
         ),
         (
             "fn main() -> i64 { const value = 1; if true { &value } else { &value }; 0 }",
@@ -1167,24 +1157,9 @@ fn references_reject_unsafe_or_unsupported_uses() {
             "references to values containing vectors are not supported",
         ),
         (
-            "fn main() -> i64 { const value = 1; const reference = &value; let closure = fn() -> i64 { *reference }; 0 }",
-            "references-closure-capture",
-            "closures cannot capture references",
-        ),
-        (
             "fn reassign(reference: &i64, other: &i64) -> i64 { reference = other; 0 } fn main() -> i64 { const value = 1; reassign(&value, &value) }",
             "references-parameter-reassignment",
             "cannot assign to immutable binding `reference`",
-        ),
-        (
-            "struct Holder { reference: &i64 } fn main() -> i64 { 0 }",
-            "references-struct-storage",
-            "references cannot be stored in structs",
-        ),
-        (
-            "enum Holder { Reference(&i64) } fn main() -> i64 { 0 }",
-            "references-enum-storage",
-            "references cannot be stored in enums",
         ),
         (
             "fn main() -> i64 { const value = 1; const reference: &unit = &value; 0 }",
@@ -1197,25 +1172,1039 @@ fn references_reject_unsafe_or_unsupported_uses() {
 }
 
 #[test]
-fn references_cannot_be_returned_through_function_values_or_externs() {
-    assert_compile_error(
-        "fn main() -> i64 { let identity: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value }; 0 }",
-        "references-function-type-return",
-        "function types cannot return references",
+fn reference_returning_function_values_and_lambdas_are_supported() {
+    let result = compile_and_run(
+        r#"
+        struct Point { x: i64, y: i64 }
+        struct Holder { reference: &i64 }
+
+        fn identity<'a>(value: &'a i64) -> &'a i64 { value }
+        fn make<'a>(value: &'a i64) -> Holder { Holder { reference: value } }
+        fn apply<'a>(function: fn(&'a i64) -> &'a i64, value: &'a i64) -> &'a i64 {
+            function(value)
+        }
+        fn apply_generic<'a, T>(function: fn(&'a T) -> &'a T, value: &'a T) -> &'a T {
+            function(value)
+        }
+        fn make_identity() -> fn(&i64) -> &i64 {
+            fn(value: &i64) -> &i64 { value }
+        }
+
+        fn main() -> i64 {
+            let first = 40;
+            let second = 2;
+            let point = Point { x: 40, y: 2 };
+            let lambda: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value };
+            let named: fn(&i64) -> &i64 = identity;
+            let inferred = identity;
+            let returned = make_identity();
+            let make_holder: fn(&i64) -> Holder = make;
+            let field = fn(value: &Point) -> &i64 { &(*value).x };
+
+            const lambda_ref = lambda(&first);
+            const named_ref = named(&second);
+            const inferred_ref = inferred(&second);
+            const applied = apply(lambda, &first);
+            const generic_applied = apply_generic(named, &first);
+            const holder = make_holder(&second);
+
+            if *lambda_ref != 40 { return 1; }
+            if *named_ref != 2 { return 2; }
+            if *inferred_ref != 2 { return 3; }
+            if *applied != 40 { return 4; }
+            if *generic_applied != 40 { return 5; }
+            if *returned(&second) != 2 { return 6; }
+            if *field(&point) != 40 { return 7; }
+            if *holder.reference != 2 { return 8; }
+            0
+        }
+        "#,
+        "references-function-values-shared-return",
     );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn identity<'a>(value: &'a mut i64) -> &'a mut i64 { value }
+
+        fn main() -> i64 {
+            let first = 0;
+            let second = 0;
+            if true {
+                const original: &mut i64 = &mut first;
+                let lambda: fn(&mut i64) -> &mut i64 =
+                    fn(target: &mut i64) -> &mut i64 { target };
+                const returned = lambda(original);
+                *returned = 40;
+                0
+            } else {
+                0
+            };
+            if true {
+                const original: &mut i64 = &mut second;
+                let function: fn(&mut i64) -> &mut i64 = identity;
+                const returned = function(original);
+                *returned = 2;
+                0
+            } else {
+                0
+            };
+            first + second - 42
+        }
+        "#,
+        "references-function-values-mutable-return",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn lambda_aggregate_static_returns_use_expected_function_types() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 42;
+            let function: fn(&i64) -> Vec<&i64> = fn(input: &i64) -> Vec<&'static i64> {
+                let values: Vec<&'static i64> = vec_new();
+                vec_push(values, input);
+                values
+            };
+            let values = function(&value);
+            *values[0] - 42
+        }
+        "#,
+        "references-lambda-aggregate-static-return",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn reference_returning_function_values_propagate_loans() {
+    assert_compile_error(
+        "fn main() -> i64 { let answer = 42; let identity: fn(&i64) -> &i64 = fn(value: &i64) -> &i64 { value }; const reference = identity(&answer); answer = 43; *reference }",
+        "references-function-values-lambda-loan",
+        "cannot modify `answer` while it is borrowed",
+    );
+    assert_compile_error(
+        "fn identity<'a>(value: &'a i64) -> &'a i64 { value } fn main() -> i64 { let answer = 42; let function: fn(&i64) -> &i64 = identity; const reference = function(&answer); answer = 43; *reference }",
+        "references-function-values-named-loan",
+        "cannot modify `answer` while it is borrowed",
+    );
+    assert_compile_error(
+        "fn main() -> i64 { let first = 1; let second = 2; let select: fn(&i64, &i64) -> &i64 = fn(left: &i64, right: &i64) -> &i64 { left }; const reference = select(&first, &second); second = 3; *reference }",
+        "references-function-values-conservative-origins",
+        "cannot modify `second` while it is borrowed",
+    );
+}
+
+#[test]
+fn invalid_reference_returning_function_values_are_rejected() {
+    for (source, name, diagnostic) in [
+        (
+            "fn main() -> i64 { let f: fn(i64) -> &i64 = fn(value: i64) -> &i64 { 0 }; 0 }",
+            "references-function-type-missing-source",
+            "a function type returning a shared reference requires a shared-reference parameter",
+        ),
+        (
+            "fn main() -> i64 { let f: fn(&mut i64) -> &i64 = fn(value: &mut i64) -> &i64 { value }; 0 }",
+            "references-function-type-wrong-kind",
+            "a function type returning a shared reference requires a shared-reference parameter",
+        ),
+        (
+            "fn apply<'a, 'b>(f: fn(&'a i64) -> &'b i64) -> i64 { 0 } fn main() -> i64 { 0 }",
+            "references-function-type-wrong-lifetime",
+            "return lifetime `'b` must appear on a shared-reference parameter of a function type",
+        ),
+        (
+            "fn apply(f: fn() -> &'static i64) -> i64 { 0 } fn main() -> i64 { 0 }",
+            "references-function-type-static-return",
+            "function types cannot return references with the `'static` lifetime",
+        ),
+        (
+            "fn main() -> i64 { let leak = fn(ignored: i64) -> &i64 { 0 }; 0 }",
+            "references-lambda-missing-source",
+            "a lambda returning a shared reference requires a shared-reference parameter",
+        ),
+        (
+            "fn main() -> i64 { let leak = fn(value: &i64) -> &mut i64 { value }; 0 }",
+            "references-lambda-wrong-kind",
+            "a lambda returning a mutable reference requires a mutable-reference parameter",
+        ),
+        (
+            "fn main() -> i64 { let f: fn(&i64) -> &i64 = fn(value: &i64) -> &'static i64 { value }; 0 }",
+            "references-lambda-static-return-with-expected-type",
+            "lambdas cannot return references with the `'static` lifetime",
+        ),
+        (
+            "fn id<'a>(value: &'a i64) -> &'a i64 { value } fn main() -> i64 { let f: fn(i64) -> fn(&i64) -> &i64 = fn(ignored: i64) -> fn(&i64) -> &'static i64 { id }; 0 }",
+            "references-lambda-nested-static-return-with-expected-type",
+            "function types cannot return references with the `'static` lifetime",
+        ),
+        (
+            "fn main() -> i64 { let value = 1; const reference = &value; let leak = fn(ignored: &i64) -> &i64 { reference }; 0 }",
+            "references-lambda-captured-origin",
+            "a lambda cannot return a reference that does not originate from one of its parameters",
+        ),
+        (
+            "fn main() -> i64 { let leak = fn(ignored: &i64) -> &i64 { let local = 1; &local }; 0 }",
+            "references-lambda-local-origin",
+            "a lambda cannot return a reference that does not originate from one of its parameters",
+        ),
+    ] {
+        assert_compile_error(source, name, diagnostic);
+    }
+
     assert_compile_error(
         "extern \"C\" fn borrow(value: i64) -> &i64; fn main() -> i64 { 0 }",
         "references-ffi-return",
         "C extern return types support only `i64`, `f32`, `f64`, `str`, raw pointer types, and `unit`",
     );
+}
+
+#[test]
+fn function_values_track_parameter_captures_through_calls_and_returns() {
+    let result = compile_and_run(
+        r#"
+        fn make(value: &i64) -> fn() -> i64 {
+            fn() -> i64 { *value }
+        }
+        fn forward(callback: fn() -> i64) -> fn() -> i64 { callback }
+        fn ignore(value: &i64) -> fn() -> i64 { fn() -> i64 { 0 } }
+
+        fn main() -> i64 {
+            let first = 40;
+            let direct = make(&first);
+            if direct() != 40 { return 1; }
+
+            let second = 2;
+            let forwarded = forward(make(&second));
+            if forwarded() != 2 { return 2; }
+
+            let make_local = fn(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } };
+            let third = 41;
+            let local = make_local(&third);
+            if local() != 41 { return 3; }
+
+            let snapshot = 40;
+            let ignored = ignore(&snapshot);
+            snapshot = 42;
+            if ignored() != 0 { return 4; }
+            0
+        }
+        "#,
+        "references-function-value-capture-effects",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn outer(value: &i64) -> fn() -> fn() -> i64 {
+            fn() -> fn() -> i64 { fn() -> i64 { *value } }
+        }
+        fn main() -> i64 {
+            let value = 42;
+            let first = outer(&value);
+            let second = first();
+            second() - 42
+        }
+        "#,
+        "references-nested-function-value-capture",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn make(value: &i64) -> fn() -> i64 {
+            let outer = fn() -> fn() -> i64 { fn() -> i64 { *value } };
+            outer()
+        }
+        fn main() -> i64 {
+            let value = 42;
+            let callback = make(&value);
+            callback() - 42
+        }
+        "#,
+        "references-nested-local-function-value-capture",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 40;
+            let ignored = ignore(&value);
+            value = 42;
+            if ignored() != 0 { return 1; }
+            0
+        }
+        fn ignore(value: &i64) -> fn() -> i64 { fn() -> i64 { 0 } }
+        "#,
+        "references-function-value-forward-effect",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    for (source, name, diagnostic) in [
+        (
+            "fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } } fn main() -> i64 { let value = 42; let callback = make(&value); value = 43; callback() }",
+            "references-function-value-capture-loan",
+            "cannot modify `value` while it is borrowed",
+        ),
+        (
+            "fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } } fn main() -> i64 { let callback = if true { let value = 42; make(&value) } else { let value = 42; make(&value) }; callback() }",
+            "references-function-value-capture-block-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } } fn forward(callback: fn() -> i64) -> fn() -> i64 { callback } fn main() -> i64 { let callback = if true { let value = 42; forward(make(&value)) } else { let value = 42; forward(make(&value)) }; callback() }",
+            "references-function-value-capture-forwarded-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn main() -> i64 { let make = fn(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } }; let callback = if true { let value = 42; make(&value) } else { let value = 42; make(&value) }; callback() }",
+            "references-lambda-capture-block-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            r#"
+            struct Holder { callback: fn() -> i64 }
+            fn wrap(value: &i64) -> Holder { Holder { callback: fn() -> i64 { *value } } }
+            fn main() -> i64 {
+                let holders: Vec<Holder> = vec_new();
+                let index = 0;
+                while index < 2 {
+                    let value = index * 10;
+                    vec_push(holders, wrap(&value));
+                    index = index + 1;
+                }
+                holders[0].callback()
+            }
+            "#,
+            "references-function-value-capture-vector-escape",
+            "cannot assign a reference to a binding that does not outlive the destination",
+        ),
+        (
+            "fn main() -> i64 { let value = 42; let callback = make(&value); value = 43; callback() } fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } }",
+            "references-function-value-forward-capture",
+            "cannot modify `value` while it is borrowed",
+        ),
+        (
+            "fn outer(value: &i64) -> fn() -> fn() -> i64 { fn() -> fn() -> i64 { fn() -> i64 { *value } } } fn main() -> i64 { let callback = if true { let value = 42; let first = outer(&value); first() } else { let value = 42; let first = outer(&value); first() }; callback() }",
+            "references-nested-function-value-capture-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn make(value: &i64) -> fn() -> i64 { let outer = fn() -> fn() -> i64 { fn() -> i64 { *value } }; outer() } fn main() -> i64 { let value = 42; let callback = make(&value); value = 43; callback() }",
+            "references-nested-local-function-value-capture-loan",
+            "cannot modify `value` while it is borrowed",
+        ),
+        (
+            "struct Holder { callback: fn() -> i64 } fn store(target: &mut Holder, source: Holder) -> unit { *target = source; } fn main() -> i64 { 0 }",
+            "references-function-value-store-through-reference",
+            "cannot assign a reference to a binding that does not outlive the destination",
+        ),
+    ] {
+        assert_compile_error(source, name, diagnostic);
+    }
+}
+
+#[test]
+fn shared_references_can_be_stored_in_aggregates_and_vectors() {
+    let result = compile_and_run(
+        r#"
+        struct Holder { reference: &i64, offset: i64 }
+        enum Choice { Value(&i64), Empty }
+
+        fn make<'a>(reference: &'a i64, offset: i64) -> Holder {
+            Holder { reference: reference, offset: offset }
+        }
+
+        fn read(holder: Holder) -> i64 { *holder.reference + holder.offset }
+
+        fn main() -> i64 {
+            let first = 40;
+            let second = 2;
+            let holder = make(&first, second);
+            let Holder { reference, offset } = holder;
+            let pair = (reference, offset);
+            let (pair_reference, pair_offset) = pair;
+            let values = [&first, &second];
+            let choice = Choice::Value(&second);
+            let vector: Vec<&i64> = vec_new();
+            vec_push(vector, &first);
+            vec_push(vector, &second);
+            const captured = &first;
+            let closure = fn() -> i64 { *captured };
+            let selected = match choice {
+                Choice::Value(value) => { *value },
+                Choice::Empty => { 1 },
+            };
+            if read(make(&first, second)) != 42 { return 1; }
+            if *pair_reference + pair_offset != 42 { return 2; }
+            if *values[0] + *values[1] != 42 { return 3; }
+            if *vector[0] + *vector[1] != 42 { return 4; }
+            if selected != 2 { return 5; }
+            if closure() != 40 { return 6; }
+            0
+        }
+        "#,
+        "references-shared-aggregate-storage",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn vector_push_origins_cover_aggregate_and_outer_aliases() {
+    let result = compile_and_run(
+        r#"
+        struct Holder { refs: Vec<&i64> }
+
+        fn main() -> i64 {
+            let value = 1;
+            let vector: Vec<&i64> = vec_new();
+            let holder = Holder { refs: vector };
+            vec_push(vector, &value);
+            if *holder.refs[0] != 1 { return 1; }
+            0
+        }
+        "#,
+        "references-vector-push-aggregate-alias",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
     assert_compile_error(
-        "fn identity<'a>(value: &'a i64) -> &'a i64 { value } fn main() -> i64 { let function = identity; 0 }",
-        "references-function-value-inferred-shared-return",
-        "functions returning references cannot be used as function values",
+        r#"
+        struct Holder { refs: Vec<&i64> }
+
+        fn main() -> i64 {
+            let value = 1;
+            let vector: Vec<&i64> = vec_new();
+            let holder = Holder { refs: vector };
+            vec_push(vector, &value);
+            value = 2;
+            *holder.refs[0]
+        }
+        "#,
+        "references-vector-push-aggregate-loan",
+        "cannot modify `value` while it is borrowed",
+    );
+
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let vector: Vec<&i64> = vec_new();
+            if true {
+                let local = 1;
+                let alias = vector;
+                vec_push(alias, &local);
+            }
+            0
+        }
+        "#,
+        "references-vector-push-outer-alias",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
+fn function_containing_aggregates_keep_capture_origins() {
+    assert_compile_error(
+        r#"
+        struct Holder { callback: fn() -> i64 }
+        enum Maybe { Some(Holder), None }
+
+        fn main() -> i64 {
+            let value = 1;
+            const reference = &value;
+            let maybe = Maybe::Some(Holder {
+                callback: fn() -> i64 { *reference },
+            });
+            let selected = match maybe {
+                Maybe::Some(holder) => { holder },
+                Maybe::None => { Holder { callback: fn() -> i64 { 0 } } },
+            };
+            value = 2;
+            (selected.callback)()
+        }
+        "#,
+        "references-function-containing-match-binding",
+        "cannot modify `value` while it is borrowed",
+    );
+}
+
+#[test]
+fn shared_reference_aggregates_keep_borrows_live_and_reject_local_escapes() {
+    assert_compile_error(
+        "struct Holder { reference: &i64 } fn main() -> i64 { let value = 1; let holder = Holder { reference: &value }; value = 2; *holder.reference }",
+        "references-aggregate-loan-conflict",
+        "cannot modify `value` while it is borrowed",
     );
     assert_compile_error(
-        "fn identity<'a>(value: &'a mut i64) -> &'a mut i64 { value } fn main() -> i64 { let function = identity; 0 }",
-        "references-function-value-inferred-mutable-return",
-        "functions returning references cannot be used as function values",
+        "struct Holder { reference: &i64 } fn make() -> Holder { let value = 1; Holder { reference: &value } } fn main() -> i64 { 0 }",
+        "references-aggregate-local-return",
+        "cannot return a value containing a reference to a local binding",
     );
+    assert_compile_error(
+        "fn leak() -> fn() -> i64 { let value = 1; const reference = &value; fn() -> i64 { *reference } } fn main() -> i64 { 0 }",
+        "references-closure-aggregate-escape",
+        "closures that capture references cannot escape their source scope",
+    );
+}
+
+#[test]
+fn loop_assignments_keep_the_zero_iteration_origin() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        fn main() -> i64 {
+            let first = 1;
+            let second = 2;
+            let holder = Holder { reference: &first };
+            while false {
+                holder = Holder { reference: &second };
+            }
+            first = 3;
+            *holder.reference
+        }
+        "#,
+        "references-loop-assignment-zero-iterations",
+        "cannot modify `first` while it is borrowed",
+    );
+}
+
+#[test]
+fn weak_upgrades_keep_target_and_fallback_origins() {
+    if std::env::var("VACAC_TEST_GC").as_deref() != Ok("off") {
+        let result = compile_and_run(
+            r#"
+        fn main() -> i64 {
+            let value = 42;
+            let vector: Vec<&i64> = vec_new();
+            vec_push(vector, &value);
+            let weak = weak_new(vector);
+            let fallback: Vec<&i64> = vec_new();
+            let recovered = weak_get(weak, fallback);
+            *recovered[0] - 42
+        }
+        "#,
+            "references-weak-upgrade-target",
+        );
+        assert_eq!(result.status.code(), Some(0));
+    }
+
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let value = 1;
+            let vector: Vec<&i64> = vec_new();
+            vec_push(vector, &value);
+            let weak = weak_new(vector);
+            let fallback: Vec<&i64> = vec_new();
+            let recovered = weak_get(weak, fallback);
+            value = 2;
+            *recovered[0]
+        }
+        "#,
+        "references-weak-upgrade-target-origin",
+        "cannot modify `value` while it is borrowed",
+    );
+
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let target: Vec<&i64> = vec_new();
+            let weak = weak_new(target);
+            let fallback_value = 2;
+            let fallback: Vec<&i64> = vec_new();
+            vec_push(fallback, &fallback_value);
+            let recovered = weak_get(weak, fallback);
+            fallback_value = 3;
+            *recovered[0]
+        }
+        "#,
+        "references-weak-upgrade-fallback-origin",
+        "cannot modify `fallback_value` while it is borrowed",
+    );
+}
+
+#[test]
+fn branch_assignments_merge_every_reachable_origin() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        fn main() -> i64 {
+            let first = 1;
+            let second = 2;
+            let holder = Holder { reference: &first };
+            if true {
+                holder = Holder { reference: &second };
+            } else {
+                holder = Holder { reference: &first };
+            }
+            second = 3;
+            *holder.reference
+        }
+        "#,
+        "references-branch-assignment-merge",
+        "cannot modify `second` while it is borrowed",
+    );
+}
+
+#[test]
+fn dereferenced_assignments_use_the_destination_aggregate_scope() {
+    let result = compile_and_run(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Outer { inner: Inner }
+        const BASE: i64 = 1;
+        fn main() -> i64 {
+            let holder = Outer { inner: Inner { reference: &BASE } };
+            let outer = 3;
+            if true {
+                const reference = &mut holder;
+                (*reference).inner = Inner { reference: &outer };
+            }
+            *holder.inner.reference - 3
+        }
+        "#,
+        "references-dereference-assignment-destination",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Outer { inner: Inner }
+        const BASE: i64 = 1;
+        fn main() -> i64 {
+            let holder = Outer { inner: Inner { reference: &BASE } };
+            if true {
+                const reference = &mut holder;
+                let local = 2;
+                (*reference).inner = Inner { reference: &local };
+            }
+            *holder.inner.reference
+        }
+        "#,
+        "references-dereference-assignment-local",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
+fn global_assignments_reject_non_static_reference_origins() {
+    let result = compile_and_run(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Outer { inner: Inner }
+        const FIRST: i64 = 1;
+        const SECOND: i64 = 2;
+        let global: Outer = Outer { inner: Inner { reference: &FIRST } };
+        fn main() -> i64 {
+            global = Outer { inner: Inner { reference: &SECOND } };
+            if *global.inner.reference != 2 { return 1; }
+            global.inner = Inner { reference: &FIRST };
+            *global.inner.reference - 1
+        }
+        "#,
+        "references-global-static-assignment",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        const BASE: i64 = 1;
+        let global: Holder = Holder { reference: &BASE };
+        fn main() -> i64 {
+            let local = 2;
+            global = Holder { reference: &local };
+            *global.reference
+        }
+        "#,
+        "references-global-local-whole-assignment",
+        "global assignments require references to static storage",
+    );
+
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Outer { inner: Inner }
+        const BASE: i64 = 1;
+        let global: Outer = Outer { inner: Inner { reference: &BASE } };
+        fn main() -> i64 {
+            let local = 2;
+            global.inner = Inner { reference: &local };
+            *global.inner.reference
+        }
+        "#,
+        "references-global-local-projected-assignment",
+        "global assignments require references to static storage",
+    );
+}
+
+#[test]
+fn static_globals_can_store_references_to_other_globals() {
+    let result = compile_and_run(
+        r#"
+        const BASE: i64 = 42;
+        const REFERENCE: &'static i64 = &BASE;
+        struct Holder { reference: &'static i64 }
+        const HOLDER: Holder = Holder { reference: &BASE };
+        fn main() -> i64 {
+            if *REFERENCE != 42 { return 1; }
+            if *HOLDER.reference != 42 { return 2; }
+            0
+        }
+        "#,
+        "references-static-global-storage",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn caller_owned_aggregate_rejects_references_to_by_value_parameters() {
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Holder { inner: Inner }
+        fn store(destination: &mut Holder, value: i64) -> unit {
+            (*destination).inner = Inner { reference: &value };
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-dereferenced-store-parameter-slot",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
+fn caller_owned_aggregate_rejects_reference_parameters_and_reborrows() {
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Holder { inner: Inner }
+        fn store(destination: &mut Holder, source: &i64) -> unit {
+            (*destination).inner = Inner { reference: source };
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-dereferenced-store-reference-parameter",
+        "does not outlive the destination",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner { reference: &i64 }
+        struct Holder { inner: Inner }
+        fn store(destination: &mut Holder, source: &i64) -> unit {
+            (*destination).inner = Inner { reference: &*source };
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-dereferenced-store-reference-reborrow",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
+fn projected_callbacks_keep_only_their_own_capture_origins() {
+    for (name, expression) in [
+        ("local", "holder.capturing"),
+        (
+            "temporary",
+            "Holder { capturing: holder.capturing, free: holder.free }.capturing",
+        ),
+        ("borrowed", "(*borrowed).capturing"),
+    ] {
+        assert_compile_error(
+            &format!(
+                r#"
+            struct Holder {{ capturing: fn() -> i64, free: fn() -> i64 }}
+            fn leak() -> fn() -> i64 {{
+                let value = 42;
+                const reference = &value;
+                let holder = Holder {{
+                    capturing: fn() -> i64 {{ *reference }},
+                    free: fn() -> i64 {{ 0 }},
+                }};
+                const borrowed = &holder;
+                {expression}
+            }}
+            fn main() -> i64 {{ 0 }}
+            "#
+            ),
+            &format!("references-projected-callback-{name}"),
+            "closures that capture references cannot escape their source scope",
+        );
+    }
+
+    let result = compile_and_run(
+        r#"
+        struct Holder { capturing: fn() -> i64, free: fn() -> i64 }
+        fn select() -> fn() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let holder = Holder {
+                capturing: fn() -> i64 { *reference },
+                free: fn() -> i64 { 0 },
+            };
+            holder.free
+        }
+        fn main() -> i64 { let callback = select(); callback() }
+        "#,
+        "references-project-capture-free-callback",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn vector_push_distinguishes_separate_allocations_from_copies() {
+    let test = |initializer| {
+        format!(
+            r#"
+        fn main() -> i64 {{
+            let outer: Vec<&i64> = vec_new();
+            if true {{
+                let value = 42;
+                let inner: Vec<&i64> = {initializer};
+                vec_push(inner, &value);
+                if *inner[0] != 42 {{ return 1; }}
+            }}
+            len(outer)
+        }}
+        "#
+        )
+    };
+    let result = compile_and_run(&test("vec_new()"), "references-distinct-vector-handles");
+    assert_eq!(result.status.code(), Some(0));
+    assert_compile_error(
+        &test("outer"),
+        "references-copied-vector-handle",
+        "does not outlive the destination",
+    );
+}
+
+#[test]
+fn match_bindings_do_not_inherit_sibling_capture_origins() {
+    let result = compile_and_run(
+        r#"
+        fn select() -> fn() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let pair = (fn() -> i64 { *reference }, fn() -> i64 { 0 });
+            match pair { (_, callback) => { callback } }
+        }
+        fn main() -> i64 { let callback = select(); callback() }
+        "#,
+        "references-match-independent-callback",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        fn select() -> fn() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let pair = (fn() -> i64 { *reference }, fn() -> i64 { 0 });
+            match pair { (callback, _) => { callback } }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-match-bound-callback-capture",
+        "closures that capture references cannot escape their source scope",
+    );
+}
+
+#[test]
+fn break_origins_reach_the_loop_exit_but_not_the_branch_continuation() {
+    let source = |after_loop| {
+        format!(
+            r#"
+        struct Holder {{ reference: &i64 }}
+        const BASE: i64 = 0;
+        fn select(flag: bool) -> Holder {{
+            let value = 42;
+            let holder = Holder {{ reference: &BASE }};
+            while true {{
+                if flag {{
+                    holder = Holder {{ reference: &value }};
+                    break;
+                }}
+                return holder;
+            }}
+            {after_loop}
+        }}
+        fn two_exits(flag: bool) -> i64 {{
+            loop {{
+                if flag {{ break 1; }} else {{ break 2; }}
+                break false;
+            }}
+        }}
+        fn main() -> i64 {{ let result = select(true); two_exits(true) - 1 }}
+        "#
+        )
+    };
+    let result = compile_and_run(
+        &source("Holder { reference: &BASE }"),
+        "references-break-edge-continuation",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_compile_error(
+        &source("holder"),
+        "references-break-edge-exit",
+        "cannot return a value containing a reference to a local binding",
+    );
+}
+
+#[test]
+fn empty_variants_can_join_and_return_without_bypassing_payload_checks() {
+    let result = compile_and_run(
+        r#"
+        enum Maybe { Some(&i64), None, Number(i64) }
+        fn empty() -> Maybe { Maybe::None }
+        fn choose(value: &i64, flag: bool) -> Maybe {
+            if flag { Maybe::Some(value) } else { Maybe::Number(2) }
+        }
+        fn main() -> i64 {
+            let value = 1;
+            match (empty(), choose(&value, false)) {
+                (Maybe::None, Maybe::Number(2)) => { 0 },
+                _ => { 1 },
+            }
+        }
+        "#,
+        "references-return-empty-variants",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        enum Maybe { Some(&i64), None }
+        fn leak(flag: bool) -> Maybe {
+            let value = 42;
+            const reference = &value;
+            if flag { Maybe::Some(reference) } else { Maybe::None }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-variant-join-with-local-payload",
+        "cannot return a value containing a reference to a local binding",
+    );
+}
+
+#[test]
+fn local_functions_named_like_weak_builtins_do_not_forward_origins() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let weak_new = fn(reference: &i64) -> fn() -> i64 { fn() -> i64 { 0 } };
+            let weak_get = fn(reference: &i64, fallback: &i64) -> fn() -> i64 {
+                fn() -> i64 { 0 }
+            };
+            let first = weak_new(reference);
+            let second = weak_get(reference, reference);
+            value = 1;
+            first() + second()
+        }
+        "#,
+        "references-shadowed-weak-builtins",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn captured_assignments_preserve_outer_reference_origins() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        fn leak() -> Holder {
+            let value = 42;
+            let holder = Holder { reference: &value };
+            let write: fn(&i64) -> i64 = fn(source: &i64) -> i64 {
+                holder = Holder { reference: source };
+                0
+            };
+            holder
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-captured-aggregate-assignment-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_compile_error(
+        r#"
+        fn leak() -> fn() -> i64 {
+            let value = 42;
+            const reference = &value;
+            let callback: fn() -> i64 = fn() -> i64 { *reference };
+            fn() -> i64 {
+                callback = fn() -> i64 { 0 };
+                callback()
+            }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-captured-function-assignment-origin",
+        "closures that capture references cannot escape their source scope",
+    );
+}
+
+#[test]
+fn vector_places_through_parameters_reject_reference_stores() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        struct Boxed { values: Vec<Holder> }
+        fn store(target: Boxed, source: &i64) -> unit {
+            target.values[0] = Holder { reference: source };
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-vector-field-parameter-store",
+        "cannot assign a reference-bearing value through a vector parameter",
+    );
+}
+
+#[test]
+fn short_circuit_operands_merge_skipped_right_origins() {
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        const BASE: i64 = 0;
+        fn leak(flag: bool) -> Holder {
+            let value = 42;
+            let holder = Holder { reference: &value };
+            if false
+                && (if flag {
+                    holder = Holder { reference: &BASE };
+                    true
+                } else {
+                    holder = Holder { reference: &BASE };
+                    true
+                })
+            {
+                return Holder { reference: &BASE };
+            }
+            holder
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-short-circuit-skipped-right-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+}
+
+#[test]
+fn self_referential_reference_fields_do_not_recurse() {
+    let result = compile_and_run(
+        r#"
+        struct Node { next: &Node }
+        struct ArrayNode { next: [&ArrayNode; 2] }
+        struct TupleNode { next: (&TupleNode, i64) }
+        enum ListNode { Cons(&ListNode), Nil }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-self-referential-targets",
+    );
+    assert_eq!(result.status.code(), Some(0));
 }

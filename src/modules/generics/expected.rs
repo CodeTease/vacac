@@ -1,3 +1,4 @@
+use super::inference::type_key;
 use super::*;
 
 impl Specializer {
@@ -224,15 +225,37 @@ impl Specializer {
                         self.normalize_type(param.ty.clone(), substitutions, param.span)?;
                     let expected =
                         self.normalize_type(expected_param.clone(), substitutions, span)?;
-                    if actual != expected {
+                    // Lifetime names are erased by semantic analysis; only the
+                    // structural type decides whether the lambda fits.
+                    if type_key(&actual) != type_key(&expected) {
                         return self.process_expr(expr, substitutions, variables);
                     }
                 }
                 let actual_return =
                     self.normalize_type(return_type.clone(), substitutions, *lambda_span)?;
+                // `type_key` erases reference lifetimes, so reject a declared
+                // `'static` return before it can be replaced by the expected
+                // (shorter) lifetime below.
+                if matches!(
+                    &actual_return,
+                    Type::Reference(_, Some(lifetime))
+                        | Type::MutableReference(_, Some(lifetime))
+                        if lifetime == "static"
+                ) {
+                    return Err(Diagnostic::at(
+                        (*lambda_span).into(),
+                        "lambdas cannot return references with the `'static` lifetime",
+                    ));
+                }
+                // A `'static` return inside a function type is forbidden, so do
+                // not let the expected type erase it. Aggregate returns may keep
+                // their `'static` references and still use expected matching.
+                if type_has_static_function_return(&actual_return) {
+                    return self.process_expr(expr, substitutions, variables);
+                }
                 let expected_return =
                     self.normalize_type((**expected_return).clone(), substitutions, span)?;
-                if actual_return != expected_return {
+                if type_key(&actual_return) != type_key(&expected_return) {
                     return self.process_expr(expr, substitutions, variables);
                 }
                 for (param, expected_param) in params.iter_mut().zip(expected_params) {
@@ -401,4 +424,37 @@ impl Specializer {
         block.tail = tail;
         result
     }
+}
+
+fn type_has_static_function_return(ty: &Type) -> bool {
+    fn visit(ty: &Type, in_function_return: bool) -> bool {
+        match ty {
+            Type::Reference(element, lifetime) | Type::MutableReference(element, lifetime) => {
+                (in_function_return && lifetime.as_deref() == Some("static"))
+                    || visit(element, in_function_return)
+            }
+            Type::Weak(element)
+            | Type::Vector(element)
+            | Type::Array(element, _)
+            | Type::RawPointer(element, _) => visit(element, in_function_return),
+            Type::Tuple(elements) | Type::Applied(_, elements) => elements
+                .iter()
+                .any(|element| visit(element, in_function_return)),
+            Type::Function(params, result) => {
+                visit(result, true) || params.iter().any(|param| visit(param, false))
+            }
+            Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Str
+            | Type::Unit
+            | Type::Lifetime(_)
+            | Type::Named(_)
+            | Type::Parameter(_)
+            | Type::SelfType => false,
+        }
+    }
+
+    visit(ty, false)
 }

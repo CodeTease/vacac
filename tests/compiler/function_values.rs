@@ -47,6 +47,23 @@ fn function_values_can_be_stored_in_tuples_and_structs() {
 }
 
 #[test]
+fn function_values_stored_in_structs_can_return_references() {
+    let result = compile_and_run(
+        r#"
+        struct Handler { call: fn(&i64) -> &i64 }
+
+        fn main() -> i64 {
+            let value = 42;
+            let handler = Handler { call: fn(item: &i64) -> &i64 { item } };
+            *handler.call(&value) - 42
+        }
+        "#,
+        "function-values-struct-reference-return",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn nested_lambdas_are_non_capturing_and_have_unique_functions() {
     let result = compile_and_run(
         r#"

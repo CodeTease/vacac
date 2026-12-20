@@ -15,8 +15,44 @@ impl Checker {
         self.record_capture_use(root, span_of_expr(expr))?;
         self.nll_record_local_use(root);
         let ty = self.check_place(expr, root_type)?;
+        self.ensure_place_available(expr, span_of_expr(expr))?;
+        if (self.type_has_references(ty)? || self.type_contains_function(ty)?)
+            && let Some(origin) = self.local_place_origin(expr)?
+        {
+            self.expression_reference_origins.insert(
+                {
+                    let span = span_of_expr(expr);
+                    (span.file, span.line, span.column)
+                },
+                origin,
+            );
+        }
         self.reject_mutably_borrowed_place(expr, span_of_expr(expr))?;
         Ok(Some(ty))
+    }
+
+    fn local_place_origin(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
+        match expr {
+            Expr::Field { value, name, .. } => Ok(self
+                .local_place_origin(value)?
+                .map(|origin| origin.project(&OriginComponent::Field(name.clone())))),
+            Expr::Index { array, index, .. } => Ok(self.local_place_origin(array)?.map(|origin| {
+                if let Expr::Integer(index, _) = index.as_ref()
+                    && let Ok(index) = usize::try_from(*index)
+                {
+                    origin.project(&OriginComponent::Element(index))
+                } else {
+                    ReferenceProvenance {
+                        sources: origin.sources,
+                        ..ReferenceProvenance::default()
+                    }
+                }
+            })),
+            _ => self.reference_origin(expr),
+        }
     }
 
     pub(super) fn check_expr_expected(
@@ -53,6 +89,16 @@ impl Checker {
         expr: &Expr,
         expected: ValueType,
     ) -> Result<ValueType, Diagnostic> {
+        let ty = self.check_expr_with_type_inner(expr, expected)?;
+        self.checked_expression_types.insert(expr, ty);
+        Ok(ty)
+    }
+
+    fn check_expr_with_type_inner(
+        &mut self,
+        expr: &Expr,
+        expected: ValueType,
+    ) -> Result<ValueType, Diagnostic> {
         if let (Expr::Tuple(elements, span), ValueType::Tuple(tuple_id)) = (expr, expected) {
             let expected_elements = self.tuple_shapes[tuple_id].clone();
             if elements.len() != expected_elements.len() {
@@ -66,14 +112,21 @@ impl Checker {
                 ));
             }
             for (element, expected_element) in elements.iter().zip(expected_elements) {
-                let actual = self.check_expr_expected(element, expected_element)?;
+                let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                self.allow_mutable_borrow_initializer = true;
+                let checked = self.check_expr_expected(element, expected_element);
+                self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                let actual = checked?;
                 self.expect_type(
                     actual,
                     expected_element,
                     span_of_expr(element),
                     "tuple element",
                 )?;
+                self.consume_plain_reference_for_storage(element, actual, span_of_expr(element))?;
             }
+            let component_exprs: Vec<&Expr> = elements.iter().collect();
+            self.reject_overlapping_checked_components(&component_exprs)?;
             return Ok(expected);
         }
         if let (
@@ -122,19 +175,26 @@ impl Checker {
         }
         let element_type = ValueType::from(shape.element);
         for element in elements {
-            let actual = if matches!(
+            let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+            self.allow_mutable_borrow_initializer = true;
+            let checked = if matches!(
                 shape.element,
                 ArrayElementType::Array(_)
                     | ArrayElementType::Vector(_)
                     | ArrayElementType::Tuple(_)
             ) || matches!(element, Expr::Array(children, _) if children.is_empty())
             {
-                self.check_expr_with_type(element, element_type)?
+                self.check_expr_with_type(element, element_type)
             } else {
-                self.check_expr(element, false)?
+                self.check_expr(element, false)
             };
+            self.allow_mutable_borrow_initializer = previous_borrow_permission;
+            let actual = checked?;
             self.expect_type(actual, element_type, span_of_expr(element), "array element")?;
+            self.consume_plain_reference_for_storage(element, actual, span_of_expr(element))?;
         }
+        let component_exprs: Vec<&Expr> = elements.iter().collect();
+        self.reject_overlapping_checked_components(&component_exprs)?;
         Ok(expected)
     }
 
@@ -149,7 +209,7 @@ impl Checker {
                 op: UnaryOp::Dereference,
                 value,
                 span,
-            } => match self.check_expr(value, false)? {
+            } => match self.check_expr_no_place_move(value, false)? {
                 ValueType::Reference(index) => Ok(self.reference_types[index]),
                 ValueType::MutableReference(index) => Ok(self.mutable_reference_types[index]),
                 ValueType::RawPointer(index) => Ok(self.raw_pointer_types[index].0),
@@ -300,6 +360,12 @@ impl Checker {
                 ));
             }
             if local_root.is_some() {
+                if matches!(expr, Expr::Variable(..))
+                    && let Some((scope, _)) = local_root
+                    && let Some(origin) = self.reference_origins.get_mut(&(scope, root.to_owned()))
+                {
+                    origin.vector_site = None;
+                }
                 let borrow_place = self.borrow_place(expr, span)?;
                 let candidates = self.shared_borrowed_candidates(&borrow_place);
                 if !candidates.is_empty() {

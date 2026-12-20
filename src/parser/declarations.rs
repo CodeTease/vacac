@@ -137,13 +137,23 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
-        let generic_params = self.parse_generic_parameters()?;
+        if name == "Weak" {
+            return Err(Diagnostic::at(
+                Span::from(self.previous()).into(),
+                "`Weak` is reserved and cannot name a type",
+            ));
+        }
+        let (generic_params, lifetime_params) = self.parse_generic_parameters_with_lifetimes()?;
         let previous_type_parameters = std::mem::replace(
             &mut self.type_parameters,
             generic_params
                 .iter()
                 .map(|parameter| parameter.name.clone())
                 .collect(),
+        );
+        let previous_lifetimes = std::mem::replace(
+            &mut self.lifetime_parameters,
+            lifetime_params.iter().cloned().collect(),
         );
         self.consume(&TokenKind::LBrace, "`{` after enum name")?;
         let mut variants = Vec::new();
@@ -156,7 +166,14 @@ impl Parser {
                     return Err(unexpected(self.peek(), "at least one enum payload type"));
                 }
                 loop {
-                    payload.push(self.parse_type()?);
+                    let payload_type = self.parse_type()?;
+                    let declared = self.lifetime_parameters.clone();
+                    self.validate_lifetime_use(
+                        &payload_type,
+                        &declared,
+                        Span::from(&variant_token),
+                    )?;
+                    payload.push(payload_type);
                     if !self.take(&TokenKind::Comma) || self.at(&TokenKind::RParen) {
                         break;
                     }
@@ -177,13 +194,16 @@ impl Parser {
         }
         if variants.is_empty() {
             self.type_parameters = previous_type_parameters;
+            self.lifetime_parameters = previous_lifetimes;
             return Err(unexpected(self.peek(), "at least one enum variant"));
         }
         self.consume(&TokenKind::RBrace, "`}` after enum variants")?;
         self.type_parameters = previous_type_parameters;
+        self.lifetime_parameters = previous_lifetimes;
         Ok(EnumDecl {
             name,
             generic_params,
+            lifetime_params,
             variants,
             span: Span::from(&start),
             is_public,
@@ -200,13 +220,23 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
-        let generic_params = self.parse_generic_parameters()?;
+        if name == "Weak" {
+            return Err(Diagnostic::at(
+                Span::from(self.previous()).into(),
+                "`Weak` is reserved and cannot name a type",
+            ));
+        }
+        let (generic_params, lifetime_params) = self.parse_generic_parameters_with_lifetimes()?;
         let previous_type_parameters = std::mem::replace(
             &mut self.type_parameters,
             generic_params
                 .iter()
                 .map(|parameter| parameter.name.clone())
                 .collect(),
+        );
+        let previous_lifetimes = std::mem::replace(
+            &mut self.lifetime_parameters,
+            lifetime_params.iter().cloned().collect(),
         );
         self.consume(&TokenKind::LBrace, "`{` after struct name")?;
         let mut fields = Vec::new();
@@ -215,6 +245,8 @@ impl Parser {
             let field_name = self.take_ident("struct field name")?;
             self.consume(&TokenKind::Colon, "`:` after struct field name")?;
             let ty = self.parse_type()?;
+            let declared = self.lifetime_parameters.clone();
+            self.validate_lifetime_use(&ty, &declared, Span::from(&field_token))?;
             fields.push(StructField {
                 name: field_name,
                 ty,
@@ -226,13 +258,16 @@ impl Parser {
         }
         if fields.is_empty() {
             self.type_parameters = previous_type_parameters;
+            self.lifetime_parameters = previous_lifetimes;
             return Err(unexpected(self.peek(), "at least one struct field"));
         }
         self.consume(&TokenKind::RBrace, "`}` after struct fields")?;
         self.type_parameters = previous_type_parameters;
+        self.lifetime_parameters = previous_lifetimes;
         Ok(StructDecl {
             name,
             generic_params,
+            lifetime_params,
             fields,
             span: Span::from(&start),
             is_public,
@@ -379,6 +414,12 @@ impl Parser {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
                 "`Self` is reserved and cannot name a type",
+            ));
+        }
+        if name == "Weak" {
+            return Err(Diagnostic::at(
+                Span::from(self.previous()).into(),
+                "`Weak` is reserved and cannot name a type",
             ));
         }
         let generic_params = self.parse_generic_parameters()?;
@@ -564,7 +605,7 @@ impl Parser {
     fn parse_type_inner(&mut self) -> Result<Type, Diagnostic> {
         if self.take(&TokenKind::Amp) {
             let lifetime = if let TokenKind::Lifetime(name) = &self.peek().kind {
-                if !self.lifetime_parameters.contains(name) {
+                if name != "static" && name != "_" && !self.lifetime_parameters.contains(name) {
                     return Err(Diagnostic::at(
                         Span::from(self.peek()).into(),
                         format!("undeclared lifetime `'{name}`"),
@@ -673,6 +714,12 @@ impl Parser {
             if self.type_parameters.contains(&first) {
                 return Ok(Type::Parameter(first));
             }
+            if first == "Weak" {
+                self.consume(&TokenKind::Less, "`<` after `Weak`")?;
+                let inner = self.parse_type()?;
+                self.consume_type_greater()?;
+                return Ok(Type::Weak(Box::new(inner)));
+            }
             if first == "Vec" {
                 self.consume(&TokenKind::Less, "`<` after `Vec`")?;
                 let element = self.parse_type()?;
@@ -693,7 +740,22 @@ impl Parser {
                     ));
                 }
                 loop {
-                    arguments.push(self.parse_type()?);
+                    if let TokenKind::Lifetime(name) = &self.peek().kind {
+                        if name != "static"
+                            && name != "_"
+                            && !self.lifetime_parameters.contains(name)
+                        {
+                            return Err(Diagnostic::at(
+                                Span::from(self.peek()).into(),
+                                format!("undeclared lifetime `'{name}`"),
+                            ));
+                        }
+                        let name = name.clone();
+                        self.advance();
+                        arguments.push(Type::Lifetime(name));
+                    } else {
+                        arguments.push(self.parse_type()?);
+                    }
                     if self.type_close_debt > 0 {
                         // A `>>` consumed this type's closing `>` together with
                         // an enclosing one; the following comma belongs to that
@@ -730,7 +792,7 @@ impl Parser {
             match ty {
                 Type::Reference(element, lifetime) | Type::MutableReference(element, lifetime) => {
                     if let Some(lifetime) = lifetime {
-                        if !declared.contains(lifetime) {
+                        if lifetime != "static" && lifetime != "_" && !declared.contains(lifetime) {
                             return Err(Diagnostic::at(
                                 span.into(),
                                 format!("undeclared lifetime `'{lifetime}`"),
@@ -739,14 +801,24 @@ impl Parser {
                     } else if !declared.is_empty() {
                         return Err(Diagnostic::at(
                             span.into(),
-                            "references in lifetime-generic function signatures must name a lifetime",
+                            "references in lifetime-generic declarations must name a lifetime",
                         ));
                     }
                     visit(element, declared, span)
                 }
-                Type::Array(element, _) | Type::Vector(element) | Type::RawPointer(element, _) => {
-                    visit(element, declared, span)
+                Type::Lifetime(lifetime) => {
+                    if lifetime != "static" && lifetime != "_" && !declared.contains(lifetime) {
+                        return Err(Diagnostic::at(
+                            span.into(),
+                            format!("undeclared lifetime `'{lifetime}`"),
+                        ));
+                    }
+                    Ok(())
                 }
+                Type::Array(element, _)
+                | Type::Vector(element)
+                | Type::Weak(element)
+                | Type::RawPointer(element, _) => visit(element, declared, span),
                 Type::Tuple(elements) | Type::Applied(_, elements) => {
                     for element in elements {
                         visit(element, declared, span)?;
@@ -876,6 +948,15 @@ impl Parser {
     }
 
     fn parse_function_generics(&mut self) -> Result<(Vec<GenericParam>, Vec<String>), Diagnostic> {
+        self.parse_generic_parameters_with_lifetimes()
+    }
+
+    /// Parse a generic parameter list that may contain both named lifetimes and
+    /// type parameters. Function declarations, structs, and enums all use this
+    /// form; traits and impls deliberately remain type-only.
+    fn parse_generic_parameters_with_lifetimes(
+        &mut self,
+    ) -> Result<(Vec<GenericParam>, Vec<String>), Diagnostic> {
         if !self.take(&TokenKind::Less) {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -885,6 +966,12 @@ impl Parser {
             match self.peek().kind.clone() {
                 TokenKind::Lifetime(parameter) => {
                     let token = self.advance().clone();
+                    if parameter == "static" || parameter == "_" {
+                        return Err(Diagnostic::at(
+                            Span::from(&token).into(),
+                            "`'static` and `'_` are reserved and cannot be declared as lifetime parameters",
+                        ));
+                    }
                     if lifetime_parameters.contains(&parameter) {
                         return Err(Diagnostic::at(
                             Span::from(&token).into(),
@@ -987,6 +1074,7 @@ fn reclassify_parameter_names(ty: &mut Type, names: &HashSet<String>) {
         }
         Type::Array(element, _)
         | Type::Vector(element)
+        | Type::Weak(element)
         | Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::RawPointer(element, _) => reclassify_parameter_names(element, names),

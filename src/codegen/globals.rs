@@ -14,14 +14,11 @@ impl<'ctx> Codegen<'ctx> {
             })?;
             let ty = self.resolve_type(ty, declaration.span)?;
             if ty == ValueType::Unit
-                || matches!(
-                    ty,
-                    ValueType::Vector(_) | ValueType::Reference(_) | ValueType::MutableReference(_)
-                )
+                || matches!(ty, ValueType::Vector(_) | ValueType::MutableReference(_))
             {
                 return Err(Diagnostic::at(
                     declaration.span.into(),
-                    "global initializer type cannot be `unit`, a vector, or a reference"
+                    "global initializer type cannot be `unit`, a vector, or a mutable reference"
                         .to_string(),
                 ));
             }
@@ -106,6 +103,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Unit
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
+            | ValueType::Weak(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
     }
@@ -168,7 +166,10 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Struct(index) => Some(ArrayElementType::Struct(index)),
             ValueType::Tuple(index) => Some(ArrayElementType::Tuple(index)),
             ValueType::Function(index) => Some(ArrayElementType::Function(index)),
-            ValueType::Unit | ValueType::Reference(_) | ValueType::MutableReference(_) => None,
+            ValueType::Reference(index) => Some(ArrayElementType::Reference(index)),
+            ValueType::MutableReference(index) => Some(ArrayElementType::MutableReference(index)),
+            ValueType::Weak(index) => Some(ArrayElementType::Weak(index)),
+            ValueType::Unit => None,
             ValueType::RawPointer(index) => Some(ArrayElementType::RawPointer(index)),
         }
     }

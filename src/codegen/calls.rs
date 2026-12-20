@@ -105,6 +105,152 @@ impl<'ctx> Codegen<'ctx> {
             self.root_value(&callee)?;
             return self.emit_indirect_call(callee, args, span);
         }
+        if name == "weak_new" {
+            if !self.precise_gc {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    "weak references require precise GC".to_string(),
+                ));
+            }
+            if args.len() != 1 {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    format!(
+                        "function `weak_new` expects 1 argument(s), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let value = self.emit_expression(&args[0])?;
+            if !matches!(value.ty, ValueType::Vector(_) | ValueType::Str) {
+                return Err(Diagnostic::at(
+                    codegen_span_of_expr(&args[0]).into(),
+                    "`weak_new` requires a managed vector or string value".to_string(),
+                ));
+            }
+            self.root_value(&value)?;
+            let pointer = value.value.ok_or("weak target has no value")?;
+            let weak_type = self.weak_type(value.ty);
+            let slot = self
+                .builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_weak_new"),
+                    &[pointer.into()],
+                    "weak.new",
+                )
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("weak constructor returned void")?;
+            return Ok(TypedValue {
+                value: Some(slot),
+                ty: weak_type,
+            });
+        }
+        if name == "weak_get" {
+            if !self.precise_gc {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    "weak references require precise GC".to_string(),
+                ));
+            }
+            if args.len() != 2 {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    format!(
+                        "function `weak_get` expects 2 argument(s), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let weak = self.emit_expression(&args[0])?;
+            let ValueType::Weak(index) = weak.ty else {
+                return Err(Diagnostic::at(
+                    codegen_span_of_expr(&args[0]).into(),
+                    "`weak_get` requires a `Weak<T>` value".to_string(),
+                ));
+            };
+            let target_type = self.weak_types[index];
+            self.root_value(&weak)?;
+            let fallback = self.emit_expression_expected(&args[1], target_type)?;
+            if fallback.ty != target_type {
+                return Err(Diagnostic::at(
+                    codegen_span_of_expr(&args[1]).into(),
+                    format!(
+                        "weak fallback has type {}, expected {}",
+                        self.type_name(fallback.ty),
+                        self.type_name(target_type)
+                    ),
+                ));
+            }
+            let value = self
+                .builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_weak_get"),
+                    &[
+                        weak.value.ok_or("weak value has no slot")?.into(),
+                        fallback.value.ok_or("weak fallback has no value")?.into(),
+                    ],
+                    "weak.get",
+                )
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("weak load returned void")?;
+            return Ok(TypedValue {
+                value: Some(value),
+                ty: target_type,
+            });
+        }
+        if name == "weak_is_alive" {
+            if !self.precise_gc {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    "weak references require precise GC".to_string(),
+                ));
+            }
+            if args.len() != 1 {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    format!(
+                        "function `weak_is_alive` expects 1 argument(s), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let weak = self.emit_expression(&args[0])?;
+            if !matches!(weak.ty, ValueType::Weak(_)) {
+                return Err(Diagnostic::at(
+                    codegen_span_of_expr(&args[0]).into(),
+                    "`weak_is_alive` requires a `Weak<T>` value".to_string(),
+                ));
+            }
+            let alive = self
+                .builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_weak_is_alive"),
+                    &[weak.value.ok_or("weak value has no slot")?.into()],
+                    "weak.alive",
+                )
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("weak liveness returned void")?
+                .into_int_value();
+            let value = self
+                .builder
+                .build_int_compare(
+                    inkwell::IntPredicate::NE,
+                    alive,
+                    self.i64_type().const_zero(),
+                    "weak.alive.bool",
+                )
+                .map_err(|error| error.to_string())?;
+            return Ok(TypedValue {
+                value: Some(value.into()),
+                ty: ValueType::Bool,
+            });
+        }
         if name == "vec_push" {
             if args.len() != 2 {
                 return Err(Diagnostic::at(

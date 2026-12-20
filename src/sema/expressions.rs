@@ -1,9 +1,45 @@
 use super::borrows::ReferencePlaceAccess;
+use super::declarations::{declared_reference_lifetime, reference_kind};
 use super::nll::ConflictKind;
 use super::*;
 
 impl Checker {
     pub(super) fn check_expr(
+        &mut self,
+        expr: &Expr,
+        allow_min_magnitude: bool,
+    ) -> Result<ValueType, Diagnostic> {
+        let ty = self.check_expr_inner(expr, allow_min_magnitude)?;
+        if matches!(
+            expr,
+            Expr::Variable(..)
+                | Expr::Field { .. }
+                | Expr::Index { .. }
+                | Expr::Unary {
+                    op: UnaryOp::Dereference,
+                    ..
+                }
+        ) {
+            self.consume_place_value(expr, ty, span_of_expr(expr))?;
+        }
+        self.checked_expression_types.insert(expr, ty);
+        Ok(ty)
+    }
+
+    /// Type-check an expression whose result is only inspected or borrowed,
+    /// not consumed as a value. This is used for the reference operand of a
+    /// dereference and for a field expression that still names a place.
+    pub(super) fn check_expr_no_place_move(
+        &mut self,
+        expr: &Expr,
+        allow_min_magnitude: bool,
+    ) -> Result<ValueType, Diagnostic> {
+        let ty = self.check_expr_inner(expr, allow_min_magnitude)?;
+        self.checked_expression_types.insert(expr, ty);
+        Ok(ty)
+    }
+
+    fn check_expr_inner(
         &mut self,
         expr: &Expr,
         allow_min_magnitude: bool,
@@ -54,7 +90,11 @@ impl Checker {
                 if elements.len() > u32::MAX as usize {
                     return Err(at(*span, "array literal is too large"));
                 }
-                let first_type = self.check_expr(first, false)?;
+                let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                self.allow_mutable_borrow_initializer = true;
+                let first_result = self.check_expr(first, false);
+                self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                let first_type = first_result?;
                 let element = match first_type {
                     ValueType::I64 => ArrayElementType::I64,
                     ValueType::F32 => ArrayElementType::F32,
@@ -68,44 +108,57 @@ impl Checker {
                     ValueType::Tuple(index) => ArrayElementType::Tuple(index),
                     ValueType::Function(index) => ArrayElementType::Function(index),
                     ValueType::RawPointer(index) => ArrayElementType::RawPointer(index),
-                    ValueType::Reference(_) | ValueType::MutableReference(_) => {
-                        return Err(at(
-                            *span,
-                            "references cannot be stored in arrays or vectors",
-                        ));
-                    }
+                    ValueType::Reference(index) => ArrayElementType::Reference(index),
+                    ValueType::MutableReference(index) => ArrayElementType::MutableReference(index),
+                    ValueType::Weak(index) => ArrayElementType::Weak(index),
                     ValueType::Unit => {
                         return Err(at(*span, "array elements cannot have type `unit`"));
                     }
                 };
+                self.consume_plain_reference_for_storage(first, first_type, span_of_expr(first))?;
                 for value in &elements[1..] {
-                    let value_type = if matches!(
+                    let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                    self.allow_mutable_borrow_initializer = true;
+                    let checked = if matches!(
                         element,
                         ArrayElementType::Array(_)
                             | ArrayElementType::Vector(_)
                             | ArrayElementType::Tuple(_)
                             | ArrayElementType::Function(_)
                     ) {
-                        self.check_expr_expected(value, first_type)?
+                        self.check_expr_expected(value, first_type)
                     } else {
-                        self.check_expr(value, false)?
+                        self.check_expr(value, false)
                     };
+                    self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                    let value_type = checked?;
                     self.expect_type(value_type, first_type, span_of_expr(value), "array element")?;
+                    self.consume_plain_reference_for_storage(
+                        value,
+                        value_type,
+                        span_of_expr(value),
+                    )?;
                 }
+                let component_exprs: Vec<&Expr> = elements.iter().collect();
+                self.reject_overlapping_checked_components(&component_exprs)?;
                 Ok(self.array_type(element, elements.len() as u32))
             }
             Expr::Tuple(elements, span) => {
                 let mut types = Vec::with_capacity(elements.len());
                 for element in elements {
-                    let ty = self.check_expr(element, false)?;
+                    let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                    self.allow_mutable_borrow_initializer = true;
+                    let checked = self.check_expr(element, false);
+                    self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                    let ty = checked?;
                     if ty == ValueType::Unit {
                         return Err(at(*span, "tuple elements cannot have type `unit`"));
                     }
-                    if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
-                        return Err(at(*span, "references cannot be stored in tuples"));
-                    }
+                    self.consume_plain_reference_for_storage(element, ty, span_of_expr(element))?;
                     types.push(ty);
                 }
+                let component_exprs: Vec<&Expr> = elements.iter().collect();
+                self.reject_overlapping_checked_components(&component_exprs)?;
                 Ok(self.tuple_type(types))
             }
             Expr::Variable(name, span) => {
@@ -130,16 +183,19 @@ impl Checker {
                     {
                         return Err(at(*span, format!("function `{name}` is private")));
                     }
-                    if matches!(
-                        signature.return_type,
-                        ValueType::Reference(_) | ValueType::MutableReference(_)
-                    ) {
-                        return Err(at(
-                            *span,
-                            "functions returning references cannot be used as function values",
-                        ));
+                    let ty = self.function_type(signature.params, signature.return_type);
+                    if self.type_contains_function(signature.return_type)? {
+                        let effect = self
+                            .function_capture_effects
+                            .get(&function_name)
+                            .cloned()
+                            .unwrap_or(CaptureEffect::all());
+                        self.expression_reference_origins.insert(
+                            (span.file, span.line, span.column),
+                            ReferenceProvenance::default().with_capture_effect(effect),
+                        );
                     }
-                    Ok(self.function_type(signature.params, signature.return_type))
+                    Ok(ty)
                 } else {
                     Err(at(*span, format!("undefined variable `{name}`")))
                 }
@@ -200,6 +256,13 @@ impl Checker {
                             AccessMode::Read,
                             *span,
                         )?;
+                        if self.type_contains_function(target_type)?
+                            && let Some(origin) =
+                                self.referenced_component_origin(&provenance, &projections)
+                        {
+                            self.expression_reference_origins
+                                .insert((span.file, span.line, span.column), origin);
+                        }
                         return Ok(target_type);
                     }
                     Some(ReferencePlaceAccess::Raw { target_type }) => {
@@ -230,7 +293,16 @@ impl Checker {
                     })?;
                 let field_type = field.ty.clone();
                 let field_span = field.span;
-                self.resolve_type(&field_type, field_span)
+                let resolved = self.resolve_type(&field_type, field_span)?;
+                if (self.type_has_references(resolved)? || self.type_contains_function(resolved)?)
+                    && let Some(origin) = self.reference_origin(value)?
+                {
+                    self.expression_reference_origins.insert(
+                        (span.file, span.line, span.column),
+                        origin.project(&OriginComponent::Field(name.clone())),
+                    );
+                }
+                Ok(resolved)
             }
             Expr::Struct {
                 name, fields, span, ..
@@ -290,13 +362,18 @@ impl Checker {
                             error
                         })?;
                     let expected = self.resolve_type(&field.ty, field.span)?;
-                    let actual = self.check_expr_expected(value, expected)?;
+                    let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                    self.allow_mutable_borrow_initializer = true;
+                    let checked = self.check_expr_expected(value, expected);
+                    self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                    let actual = checked?;
                     self.expect_type(
                         actual,
                         expected,
                         span_of_expr(value),
                         &format!("initializer for field `{field_name}`"),
                     )?;
+                    self.consume_plain_reference_for_storage(value, actual, span_of_expr(value))?;
                 }
                 if fields.len() != declaration.fields.len() {
                     let missing = declaration
@@ -311,6 +388,9 @@ impl Checker {
                         format!("struct `{name}` is missing field(s): {missing}"),
                     ));
                 }
+                let component_exprs: Vec<&Expr> =
+                    fields.iter().map(|(_, value, _)| value).collect();
+                self.reject_overlapping_checked_components(&component_exprs)?;
                 Ok(ValueType::Struct(struct_id))
             }
             Expr::Unary { op, value, span } => {
@@ -332,20 +412,34 @@ impl Checker {
                             "borrowing currently requires a named local binding",
                         ));
                     };
-                    let Some((scope_index, root_type)) = self.lookup_local_with_scope(name) else {
+                    let local = self.lookup_local_with_scope(name);
+                    let root_type = if let Some((_, root_type)) = local {
+                        root_type
+                    } else if let Some(global) = self.find_global_name(name) {
+                        let declaration = self.global_declarations[&global].clone();
+                        if declaration.module != self.module_context && !declaration.is_public {
+                            return Err(at(*span, format!("global `{name}` is private")));
+                        }
+                        if declaration.mutable {
+                            return Err(at(
+                                *span,
+                                "shared references cannot borrow mutable globals yet",
+                            ));
+                        }
+                        self.check_global(&global, *span)?
+                    } else {
                         return Err(at(*span, "only local bindings can be borrowed"));
                     };
-                    if !self.is_immutable_binding(name) && !self.allow_shared_borrow {
-                        return Err(at(*span, "only local bindings can be borrowed"));
-                    }
-                    if self
-                        .lambda_scope_boundaries
-                        .last()
-                        .is_some_and(|boundary| scope_index < *boundary)
+                    if let Some((scope_index, _)) = local
+                        && self
+                            .lambda_scope_boundaries
+                            .last()
+                            .is_some_and(|boundary| scope_index < *boundary)
                     {
                         return Err(at(*span, "closures cannot capture references"));
                     }
                     let target_type = self.check_place(value, root_type)?;
+                    self.ensure_place_available(value, *span)?;
                     if target_type == ValueType::Unit {
                         return Err(at(*span, "references cannot target `unit`"));
                     }
@@ -355,14 +449,16 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
-                    let borrow_place = self.borrow_place(value, *span)?;
-                    let candidates = self.mutably_borrowed_candidates(&borrow_place);
-                    if !candidates.is_empty() {
-                        self.nll.record_conflict(
-                            *span,
-                            ConflictKind::ImmutableBorrowBlocked,
-                            candidates,
-                        );
+                    if local.is_some() {
+                        let borrow_place = self.borrow_place(value, *span)?;
+                        let candidates = self.mutably_borrowed_candidates(&borrow_place);
+                        if !candidates.is_empty() {
+                            self.nll.record_conflict(
+                                *span,
+                                ConflictKind::ImmutableBorrowBlocked,
+                                candidates,
+                            );
+                        }
                     }
                     if matches!(
                         target_type,
@@ -379,7 +475,9 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
-                    if self.is_immutable_binding(name) {
+                    if let Some((scope_index, _)) = local
+                        && self.is_immutable_binding(name)
+                    {
                         self.record_lambda_capture(name, scope_index);
                     }
                     return Ok(self.reference_type(target_type));
@@ -424,6 +522,7 @@ impl Checker {
                         ));
                     }
                     let target_type = self.check_place(value, root_type)?;
+                    self.ensure_place_available(value, *span)?;
                     if target_type == ValueType::Unit {
                         return Err(at(*span, "references cannot target `unit`"));
                     }
@@ -466,6 +565,13 @@ impl Checker {
                             "references to values containing vectors are not supported",
                         ));
                     }
+                    if matches!(value.as_ref(), Expr::Variable(..))
+                        && let Some(origin) = self
+                            .reference_origins
+                            .get_mut(&(scope_index, name.to_owned()))
+                    {
+                        origin.vector_site = None;
+                    }
                     return Ok(self.mutable_reference_type(target_type));
                 }
                 if matches!(op, UnaryOp::RawBorrowConst | UnaryOp::RawBorrowMut) {
@@ -482,7 +588,8 @@ impl Checker {
                     );
                 }
                 if matches!(op, UnaryOp::Dereference) {
-                    let reference_type = self.check_expr(value, false)?;
+                    self.ensure_place_available(value, *span)?;
+                    let reference_type = self.check_expr_no_place_move(value, false)?;
                     let target = match reference_type {
                         ValueType::Reference(index) => self.reference_types[index],
                         ValueType::MutableReference(index) => self.mutable_reference_types[index],
@@ -539,14 +646,50 @@ impl Checker {
                     let rhs = self.nll.new_node();
                     self.nll.link_current(rhs);
                     self.nll.set_current(Some(rhs));
-                    Some(join)
+                    let skipped_bindings = self.reference_origins.clone();
+                    let conditional = self.begin_conditional();
+                    let skipped_moves = self.move_snapshot();
+                    Some((join, skipped_bindings, conditional, skipped_moves))
                 } else {
                     None
                 };
-                let right_type = self.check_expr(right, false)?;
-                if let Some(join) = short_circuit_join {
+                let conditional = short_circuit_join.is_some();
+                if conditional {
+                    if let Some((_, _, context, _)) = &short_circuit_join {
+                        // The skipped path is an empty branch: an assignment in
+                        // the right operand can never be definite.
+                        self.begin_conditional_branch(context);
+                        self.begin_conditional_branch(context);
+                    }
+                    self.conditional_depth += 1;
+                }
+                let right_result = self.check_expr(right, false);
+                if conditional {
+                    self.conditional_depth -= 1;
+                }
+                let right_type = right_result?;
+                if let Some((join, skipped_bindings, context, skipped_moves)) = short_circuit_join {
+                    let right_reachable = self.nll.current().is_some();
+                    let right_loans = self.end_conditional_branch(right_reachable);
+                    let right_bindings = self.reference_origins.clone();
+                    let right_moves = self.move_snapshot();
                     self.nll.link_current(join);
                     self.nll.set_current(Some(join));
+                    let mut branch_bindings = vec![skipped_bindings];
+                    if right_reachable {
+                        branch_bindings.push(right_bindings);
+                    }
+                    self.merge_reference_origins(branch_bindings);
+                    let mut branch_loans = Vec::new();
+                    if right_reachable {
+                        branch_loans.push(right_loans);
+                    }
+                    self.finish_conditional(context, branch_loans);
+                    let mut branch_moves = vec![skipped_moves];
+                    if right_reachable {
+                        branch_moves.push(right_moves);
+                    }
+                    self.merge_move_states(branch_moves);
                 }
                 if left_type != right_type {
                     return Err(at(
@@ -671,7 +814,71 @@ impl Checker {
                         span_of_expr(&args[1]),
                         "vector element",
                     )?;
+                    let origin = self.component_origin(&args[1])?;
+                    if !origin.sources.is_empty() {
+                        self.record_vector_push_origin(&args[0], origin, *span)?;
+                    }
                     return Ok(ValueType::Unit);
+                }
+                if !local_callee && name == "weak_new" {
+                    if args.len() != 1 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `weak_new` expects 1 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let value_type = self.check_expr(&args[0], false)?;
+                    if !matches!(value_type, ValueType::Vector(_) | ValueType::Str) {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "`weak_new` requires a managed vector or string value",
+                        ));
+                    }
+                    return Ok(self.weak_type(value_type));
+                }
+                if !local_callee && name == "weak_is_alive" {
+                    if args.len() != 1 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `weak_is_alive` expects 1 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let weak_type = self.check_expr(&args[0], false)?;
+                    if !matches!(weak_type, ValueType::Weak(_)) {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "`weak_is_alive` requires a `Weak<T>` value",
+                        ));
+                    }
+                    return Ok(ValueType::Bool);
+                }
+                if !local_callee && name == "weak_get" {
+                    if args.len() != 2 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `weak_get` expects 2 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let weak_type = self.check_expr(&args[0], false)?;
+                    let ValueType::Weak(index) = weak_type else {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "`weak_get` requires a `Weak<T>` value",
+                        ));
+                    };
+                    let target = self.weak_types[index];
+                    let fallback = self.check_expr_expected(&args[1], target)?;
+                    self.expect_type(fallback, target, span_of_expr(&args[1]), "weak fallback")?;
+                    return Ok(target);
                 }
                 if !local_callee && name == "__std_vec_truncate" {
                     if args.len() != 2 {
@@ -706,7 +913,8 @@ impl Checker {
                             format!("function `len` expects 1 argument(s), got {}", args.len()),
                         ));
                     }
-                    let array_type = self.check_expr(&args[0], false)?;
+                    self.ensure_place_available(&args[0], span_of_expr(&args[0]))?;
+                    let array_type = self.check_expr_no_place_move(&args[0], false)?;
                     if !matches!(array_type, ValueType::Array(_) | ValueType::Vector(_)) {
                         return Err(at(
                             span_of_expr(&args[0]),
@@ -726,11 +934,13 @@ impl Checker {
                     .flatten()
                     .and_then(|name| self.signatures.get(&name).cloned())
                 else {
-                    let callee = self.check_expr(&Expr::Variable(name.clone(), *span), false)?;
+                    let callee_expr = Expr::Variable(name.clone(), *span);
+                    let callee = self.check_expr(&callee_expr, false)?;
                     let ValueType::Function(function_id) = callee else {
                         return Err(at(*span, format!("unknown function `{name}`")));
                     };
-                    return self.check_function_value_call(function_id, args, *span);
+                    let callee_origin = self.reference_origin(&callee_expr)?;
+                    return self.check_function_value_call(function_id, args, *span, callee_origin);
                 };
                 let function_name = self
                     .find_function_name(name)
@@ -757,6 +967,7 @@ impl Checker {
                 self.push_loan_scope();
                 let checked_arguments: Result<(), Diagnostic> = (|| {
                     let mut origins = Vec::with_capacity(args.len());
+                    let mut actuals = Vec::with_capacity(args.len());
                     for (index, (arg, expected)) in args.iter().zip(&params).enumerate() {
                         if let Expr::Unary {
                             op: UnaryOp::BorrowMut,
@@ -798,9 +1009,16 @@ impl Checker {
                             origin.as_ref(),
                         )?;
                         origins.push(origin);
+                        actuals.push(actual);
                     }
-                    self.reject_overlapping_reference_arguments(args, &params, &origins)?;
-                    self.record_reference_argument_uses(&origins, &params);
+                    self.reject_overlapping_reference_arguments(args, &actuals, &origins)?;
+                    self.record_reference_argument_uses(&actuals, &origins);
+                    if name == "vec_push"
+                        && args.len() == 2
+                        && let Some(origin) = origins.get(1).cloned().flatten()
+                    {
+                        self.record_vector_push_origin(&args[0], origin, *span)?;
+                    }
                     Ok(())
                 })();
                 self.pop_loan_scope();
@@ -812,7 +1030,8 @@ impl Checker {
                 let ValueType::Function(function_id) = callee_type else {
                     return Err(at(*span, "called expression must have a function type"));
                 };
-                self.check_function_value_call(function_id, args, *span)
+                let callee_origin = self.reference_origin(callee)?;
+                self.check_function_value_call(function_id, args, *span, callee_origin)
             }
             Expr::Lambda {
                 params,
@@ -835,15 +1054,55 @@ impl Checker {
                     }
                     param_types.push(ty);
                 }
+                let return_lifetime = declared_reference_lifetime(return_type);
                 let return_type = self.resolve_type(return_type, *span)?;
-                if matches!(
-                    return_type,
-                    ValueType::Reference(_) | ValueType::MutableReference(_)
-                ) {
-                    return Err(at(*span, "functions and lambdas cannot return references"));
+                if matches!(return_lifetime.as_deref(), Some("static")) {
+                    return Err(at(
+                        *span,
+                        "lambdas cannot return references with the `'static` lifetime",
+                    ));
                 }
+                let return_kind = reference_kind(return_type);
+                let return_parameter_indices = if let Some(kind) = return_kind {
+                    let param_pairs: Vec<(&Type, ValueType)> = params
+                        .iter()
+                        .map(|param| &param.ty)
+                        .zip(param_types.iter().copied())
+                        .collect();
+                    let indices = self.reference_return_parameter_indices(
+                        &param_pairs,
+                        return_lifetime.as_deref(),
+                        kind,
+                    )?;
+                    if indices.is_empty() {
+                        let kind_name = match kind {
+                            BorrowKind::Shared => "shared-reference",
+                            BorrowKind::Mutable => "mutable-reference",
+                        };
+                        return Err(at(
+                            *span,
+                            match return_lifetime.as_deref() {
+                                Some(lifetime) if lifetime != "_" => format!(
+                                    "return lifetime `'{lifetime}` must appear on a {kind_name} parameter of the lambda"
+                                ),
+                                _ => format!(
+                                    "a lambda returning a {} reference requires a {kind_name} parameter",
+                                    if kind == BorrowKind::Shared {
+                                        "shared"
+                                    } else {
+                                        "mutable"
+                                    }
+                                ),
+                            },
+                        ));
+                    }
+                    indices
+                } else {
+                    Vec::new()
+                };
                 let boundary = self.scopes.len();
                 let borrow_snapshot = self.loans.clone();
+                let previous_capture_effect = std::mem::take(&mut self.current_capture_effect);
                 self.lambda_scope_boundaries.push(boundary);
                 self.lambda_capture_scopes.push(Vec::new());
                 self.lambda_capture_borrow_snapshots.push(borrow_snapshot);
@@ -860,6 +1119,7 @@ impl Checker {
                         .last_mut()
                         .unwrap()
                         .insert(param.name.clone(), *ty);
+                    self.initialize_move_binding(lambda_scope, &param.name, *ty)?;
                     if let Some(kind) = match ty {
                         ValueType::Reference(_) => Some(BorrowKind::Shared),
                         ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
@@ -872,22 +1132,60 @@ impl Checker {
                             .last_mut()
                             .unwrap()
                             .insert(param.name.clone());
+                    } else if self.type_has_references(*ty)? {
+                        let kind = if self.type_has_mutable_references(*ty)? {
+                            BorrowKind::Mutable
+                        } else {
+                            BorrowKind::Shared
+                        };
+                        let provenance = self.parameter_loan(index, None, kind);
+                        self.reference_origins
+                            .insert((lambda_scope, param.name.clone()), provenance);
+                    }
+                    if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
+                        && self.type_contains_function(*ty)?
+                    {
+                        let effect = CaptureEffect::all();
+                        if let Some(origin) = self
+                            .reference_origins
+                            .get_mut(&(lambda_scope, param.name.clone()))
+                        {
+                            origin.set_capture_effect(effect);
+                        } else {
+                            let provenance = self
+                                .parameter_loan(index, None, BorrowKind::Shared)
+                                .with_capture_effect(effect);
+                            self.reference_origins
+                                .insert((lambda_scope, param.name.clone()), provenance);
+                        }
                     }
                 }
                 let previous_return_type = self.current_return_type;
                 let previous_loops = std::mem::take(&mut self.loop_contexts);
+                let previous_return_lifetime = self.return_lifetime.take();
+                let previous_return_lifetime_elided = self.return_lifetime_elided;
+                let previous_return_parameter_indices =
+                    std::mem::take(&mut self.return_parameter_indices);
                 self.current_return_type = return_type;
+                self.return_lifetime_elided = return_kind.is_some();
+                self.return_parameter_indices = return_parameter_indices;
                 let saved_point = self.nll.current();
                 let _ = self.nll.new_entry();
                 let checked = self.check_block(body, return_type, true);
                 self.nll.set_current(saved_point);
+                let lambda_effect =
+                    std::mem::replace(&mut self.current_capture_effect, previous_capture_effect);
                 self.current_callable_id = previous_callable_id;
                 self.current_return_type = previous_return_type;
+                self.return_lifetime = previous_return_lifetime;
+                self.return_lifetime_elided = previous_return_lifetime_elided;
+                self.return_parameter_indices = previous_return_parameter_indices;
                 self.loop_contexts = previous_loops;
                 self.scopes.pop();
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
+                self.clear_move_scope(lambda_scope);
                 self.lambda_scope_boundaries.pop();
                 let captures = self.lambda_capture_scopes.pop().unwrap_or_default();
                 let borrow_snapshot = self
@@ -898,6 +1196,23 @@ impl Checker {
                     LambdaKey::new(&self.current_function_owner, *span),
                     captures.clone(),
                 );
+                let mut capture_origin = ReferenceProvenance::default();
+                for capture in &captures {
+                    let Some((scope, _)) = self.lookup_local_with_scope(&capture.name) else {
+                        continue;
+                    };
+                    let Some(origin) = self
+                        .reference_origins
+                        .get(&(scope, capture.name.clone()))
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    capture_origin.extend(origin);
+                }
+                capture_origin.set_capture_effect(lambda_effect);
+                self.expression_reference_origins
+                    .insert((span.file, span.line, span.column), capture_origin);
                 let returns = checked?;
                 self.validate_lambda_capture_borrows(&captures, &borrow_snapshot, *span)?;
                 if return_type != ValueType::Unit && !returns {
@@ -929,13 +1244,56 @@ impl Checker {
                     self.nll.link(fork, then_entry);
                     self.nll.link(fork, else_entry);
                 }
+                let snapshot = self.reference_origins.clone();
+                let conditional = self.begin_conditional();
+                let move_snapshot = self.move_snapshot();
+                self.conditional_depth += 1;
                 self.nll.set_current(Some(then_entry));
+                self.reference_origins = snapshot.clone();
+                self.begin_conditional_branch(&conditional);
+                self.restore_move_snapshot(&move_snapshot);
                 let (then_type, then_origin) = self.check_block_result(then_block, *span)?;
+                let then_reachable = self.nll.current().is_some();
+                let then_loans = self.end_conditional_branch(then_reachable);
+                let then_bindings = self.reference_origins.clone();
+                let then_moves = self.move_snapshot();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(else_entry));
+                self.reference_origins = snapshot.clone();
+                self.begin_conditional_branch(&conditional);
+                self.restore_move_snapshot(&move_snapshot);
                 let (else_type, else_origin) = self.check_block_result(else_block, *span)?;
+                let else_reachable = self.nll.current().is_some();
+                let else_loans = self.end_conditional_branch(else_reachable);
+                let else_bindings = self.reference_origins.clone();
+                let else_moves = self.move_snapshot();
                 self.nll.link_current(join);
                 self.nll.set_current(Some(join));
+                let mut branch_bindings = Vec::new();
+                if then_reachable {
+                    branch_bindings.push(then_bindings);
+                }
+                if else_reachable {
+                    branch_bindings.push(else_bindings);
+                }
+                self.merge_reference_origins(branch_bindings);
+                let mut branch_loans = Vec::new();
+                if then_reachable {
+                    branch_loans.push(then_loans);
+                }
+                if else_reachable {
+                    branch_loans.push(else_loans);
+                }
+                self.finish_conditional(conditional, branch_loans);
+                let mut branch_moves = Vec::new();
+                if then_reachable {
+                    branch_moves.push(then_moves);
+                }
+                if else_reachable {
+                    branch_moves.push(else_moves);
+                }
+                self.merge_move_states(branch_moves);
+                self.conditional_depth -= 1;
                 if then_type != else_type {
                     return Err(at(
                         *span,
@@ -990,12 +1348,21 @@ impl Checker {
                     (expected, Some(values)) if expected.len() == values.len() => {
                         for (expected, value) in expected.iter().zip(values) {
                             let expected = self.resolve_type(expected, variant.span)?;
-                            let actual = self.check_expr_expected(value, expected)?;
+                            let previous_borrow_permission = self.allow_mutable_borrow_initializer;
+                            self.allow_mutable_borrow_initializer = true;
+                            let checked = self.check_expr_expected(value, expected);
+                            self.allow_mutable_borrow_initializer = previous_borrow_permission;
+                            let actual = checked?;
                             self.expect_type(
                                 actual,
                                 expected,
                                 span_of_expr(value),
                                 "enum payload",
+                            )?;
+                            self.consume_plain_reference_for_storage(
+                                value,
+                                actual,
+                                span_of_expr(value),
                             )?;
                         }
                     }
@@ -1015,6 +1382,10 @@ impl Checker {
                             format!("variant `{enum_name}::{variant_name}` requires a payload"),
                         ));
                     }
+                }
+                if let Some(values) = payload {
+                    let component_exprs: Vec<&Expr> = values.iter().collect();
+                    self.reject_overlapping_checked_components(&component_exprs)?;
                 }
                 Ok(ValueType::Enum(enum_id))
             }
@@ -1119,17 +1490,31 @@ impl Checker {
                 }
                 self.nll.push_loop(entry, join);
                 self.nll.set_current(Some(entry));
+                let snapshot = self.reference_origins.clone();
                 self.loop_contexts.push(LoopContext {
                     value_loop: true,
                     result_type: None,
+                    break_origins: Vec::new(),
+                    continue_origins: Vec::new(),
+                    enclosing_scopes: self.scopes.len(),
+                    moves: ownership::LoopMoveContext {
+                        entry: self.move_snapshot(),
+                        breaks: Vec::new(),
+                        continues: Vec::new(),
+                    },
                 });
                 let body_result = self.check_block(body, self.current_return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
+                let body_reachable = self.nll.current().is_some();
+                let body_moves = body_reachable.then(|| self.move_snapshot());
                 self.nll.link_current(entry);
                 self.nll.pop_loop();
                 self.nll.set_current(Some(join));
                 body_result?;
-                context.result_type.ok_or_else(|| {
+                self.finish_loop_moves(&context.moves, body_moves.as_ref(), *span)?;
+                let result_type = context.result_type;
+                self.merge_loop_origins(context, snapshot, body_reachable);
+                result_type.ok_or_else(|| {
                     at(
                         *span,
                         "value-producing loop must contain a `break` with a value",
@@ -1144,6 +1529,7 @@ impl Checker {
         function_id: usize,
         args: &[Expr],
         span: Span,
+        callee_origin: Option<ReferenceProvenance>,
     ) -> Result<ValueType, Diagnostic> {
         let shape = self.function_shapes[function_id].clone();
         if args.len() != shape.params.len() {
@@ -1160,6 +1546,7 @@ impl Checker {
         self.push_loan_scope();
         let checked_arguments: Result<(), Diagnostic> = (|| {
             let mut origins = Vec::with_capacity(args.len());
+            let mut actuals = Vec::with_capacity(args.len());
             for (index, (arg, expected)) in args.iter().zip(&shape.params).enumerate() {
                 let previous_shared_borrow_permission = self.allow_shared_borrow;
                 if matches!(*expected, ValueType::Reference(_)) {
@@ -1177,31 +1564,297 @@ impl Checker {
                 let origin = self.reference_origin(arg)?;
                 self.reserve_reference_argument_for_type(arg, *expected, actual, origin.as_ref())?;
                 origins.push(origin);
+                actuals.push(actual);
             }
-            self.reject_overlapping_reference_arguments(args, &shape.params, &origins)?;
-            self.record_reference_argument_uses(&origins, &shape.params);
+            self.reject_overlapping_reference_arguments(args, &actuals, &origins)?;
+            self.record_reference_argument_uses(&actuals, &origins);
             Ok(())
         })();
         self.pop_loan_scope();
         checked_arguments?;
+        let callee_effect = callee_origin
+            .as_ref()
+            .and_then(|origin| origin.capture_effect.clone())
+            .unwrap_or_else(CaptureEffect::all);
+        if let Some(origin) = self.function_value_return_origin(
+            function_id,
+            args,
+            &callee_effect,
+            callee_origin.as_ref(),
+        )? {
+            self.expression_reference_origins
+                .insert((span.file, span.line, span.column), origin);
+        }
         Ok(shape.return_type)
+    }
+
+    /// Merge the caller places named by a known capture effect into a returned
+    /// function value. An unknown effect is handled as `All`.
+    pub(super) fn capture_call_origin(
+        &mut self,
+        effect: &CaptureEffect,
+        callee_origin: Option<&ReferenceProvenance>,
+        args: &[Expr],
+    ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
+        let mut origin = ReferenceProvenance::default();
+        if (effect.all || effect.environment)
+            && let Some(callee_origin) = callee_origin
+        {
+            origin.extend(callee_origin.clone());
+        }
+        let indices: Vec<usize> = if effect.all {
+            (0..args.len()).collect()
+        } else {
+            effect.parameters.clone()
+        };
+        for index in indices {
+            let Some(argument) = args.get(index) else {
+                continue;
+            };
+            let argument_origin = self.component_origin(argument)?;
+            origin.extend(argument_origin);
+        }
+        origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
+        origin.clear_owned_capability();
+        origin.vector_site = None;
+        if !origin.sources.is_empty() {
+            origin = origin.into_derived();
+        }
+        // The returned function value's own body is not summarized at this
+        // call site, so later indirect calls must assume it can capture any
+        // argument or its environment.
+        origin.set_capture_effect(CaptureEffect::all());
+        Ok(Some(origin))
+    }
+
+    /// Conservative origin of a reference returned by a function value.
+    ///
+    /// Function types erase lifetime names, so an indirect call treats every
+    /// argument whose parameter type carries a reference of the result's kind
+    /// as a possible origin. Aggregate returns mirror the direct-call rule used
+    /// when a signature has no declared return lifetime.
+    fn function_value_return_origin(
+        &mut self,
+        function_id: usize,
+        args: &[Expr],
+        callee_effect: &CaptureEffect,
+        callee_origin: Option<&ReferenceProvenance>,
+    ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
+        let shape = self.function_shapes[function_id].clone();
+        if let Some(kind) = reference_kind(shape.return_type) {
+            let mut origin: Option<ReferenceProvenance> = None;
+            for (argument, parameter) in args.iter().zip(&shape.params) {
+                let (shared, mutable) = self.type_reference_kinds(*parameter)?;
+                let eligible = match kind {
+                    BorrowKind::Shared => shared,
+                    BorrowKind::Mutable => mutable,
+                };
+                if !eligible {
+                    continue;
+                }
+                let argument_origin = self.component_origin(argument)?;
+                if let Some(origin) = &mut origin {
+                    origin.extend(argument_origin);
+                } else {
+                    origin = Some(argument_origin);
+                }
+            }
+            let Some(mut origin) = origin else {
+                return Ok(Some(ReferenceProvenance::unknown()));
+            };
+            if origin.sources.is_empty() {
+                return Ok(Some(ReferenceProvenance::unknown()));
+            }
+            // A callee can return a subplace of an argument, but the caller
+            // cannot recover that projection.
+            origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
+            origin.clear_owned_capability();
+            return Ok(Some(origin.into_derived()));
+        }
+        if !self.type_has_references(shape.return_type)? {
+            if self.type_contains_function(shape.return_type)? {
+                return self.capture_call_origin(callee_effect, callee_origin, args);
+            }
+            return Ok(None);
+        }
+        let return_affine = self.type_needs_move_tracking(shape.return_type)?;
+        let mut transferred = return_affine;
+        let mut origin: Option<ReferenceProvenance> = None;
+        for (argument, parameter) in args.iter().zip(&shape.params) {
+            let argument_origin = self.component_origin(argument)?;
+            if !argument_origin.sources.is_empty() {
+                let parameter_moves = self.type_needs_move_tracking(*parameter)?;
+                if !parameter_moves || !argument_origin.owned_capability {
+                    transferred = false;
+                }
+            }
+            if let Some(origin) = &mut origin {
+                origin.extend(argument_origin);
+            } else {
+                origin = Some(argument_origin);
+            }
+        }
+        Ok(origin
+            .filter(|origin| !origin.sources.is_empty())
+            .map(|origin| {
+                ReferenceProvenance {
+                    sources: origin.sources,
+                    owned_capability: transferred,
+                    ..ReferenceProvenance::default()
+                }
+                .into_derived()
+            }))
     }
 
     /// Record an invocation-time use for every reference argument after all
     /// arguments have been evaluated. This covers existing reference bindings,
     /// which do not need a temporary reservation while later arguments run but
     /// must still stay loaned until the call actually happens.
+    fn record_vector_push_origin(
+        &mut self,
+        vector: &Expr,
+        pushed: ReferenceProvenance,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(root) = Self::direct_local_place_root(vector) else {
+            return Err(at(
+                span,
+                "cannot push a reference-bearing value into an untracked vector",
+            ));
+        };
+        let Some((scope, ty)) = self.lookup_local_with_scope(root) else {
+            return Err(at(
+                span_of_expr(vector),
+                "cannot push a reference-bearing value into an untracked vector",
+            ));
+        };
+        let ValueType::Vector(_) = ty else {
+            return Err(at(
+                span_of_expr(vector),
+                "cannot push a reference-bearing value into a vector stored in an aggregate field",
+            ));
+        };
+        if scope == 0 {
+            return Err(at(
+                span,
+                "cannot push a reference-bearing value into a vector parameter",
+            ));
+        }
+        if pushed
+            .sources
+            .iter()
+            .any(|source| matches!(source, ReferenceSource::Unknown))
+        {
+            return Err(at(
+                span,
+                "cannot establish the origin of this vector element",
+            ));
+        }
+        let destinations = self.vector_alias_destinations(
+            matches!(vector, Expr::Variable(..)).then_some((scope, root)),
+            ty,
+        )?;
+        let mut checked_scopes = std::collections::HashSet::new();
+        for (scope, _) in &destinations {
+            if checked_scopes.insert(*scope) {
+                self.validate_assignment_origin(&pushed, *scope, span)?;
+            }
+        }
+        let bound = self.bind_assignment_reference(pushed, span)?;
+        self.record_vector_origins(&destinations, &bound);
+        Ok(())
+    }
+
+    /// Update any binding that could share the modified vector storage.
+    pub(super) fn record_vector_origin_aliases(
+        &mut self,
+        scope: usize,
+        root: &str,
+        ty: ValueType,
+        origin: &ReferenceProvenance,
+    ) -> Result<(), Diagnostic> {
+        let destinations = self.vector_alias_destinations(Some((scope, root)), ty)?;
+        self.record_vector_origins(&destinations, origin);
+        Ok(())
+    }
+
+    fn vector_alias_destinations(
+        &mut self,
+        receiver: Option<(usize, &str)>,
+        ty: ValueType,
+    ) -> Result<Vec<(usize, String)>, Diagnostic> {
+        // Inside a loop the next iteration can see a different handle than
+        // the one available during this single pass through the body.
+        let site = self
+            .loop_contexts
+            .is_empty()
+            .then_some(receiver)
+            .flatten()
+            .and_then(|(scope, root)| self.vector_site(scope, root));
+        let mut bindings = Vec::new();
+        for (scope, names) in self.scopes.iter().enumerate() {
+            for (name, binding_type) in names {
+                bindings.push((scope, name.clone(), *binding_type));
+            }
+        }
+        let mut aliases = Vec::new();
+        for (scope, name, binding_type) in bindings {
+            if site.is_some()
+                && let Some(other) = self.vector_site(scope, &name)
+                && site != Some(other)
+            {
+                continue;
+            }
+            if self.type_may_hold_vector(binding_type, ty, &mut std::collections::HashSet::new())? {
+                aliases.push((scope, name));
+            }
+        }
+        Ok(aliases)
+    }
+
+    fn vector_site(&self, scope: usize, name: &str) -> Option<OriginSite> {
+        self.reference_origins
+            .get(&(scope, name.to_owned()))?
+            .vector_site
+    }
+
+    fn record_vector_origins(
+        &mut self,
+        destinations: &[(usize, String)],
+        origin: &ReferenceProvenance,
+    ) {
+        for (scope, name) in destinations {
+            let key = (*scope, name.clone());
+            let mut combined = self
+                .reference_origins
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            combined.include_sources(origin.sources.iter().cloned());
+            if let Some(effect) = origin.capture_effect.clone() {
+                combined.capture_effect = Some(match combined.capture_effect.take() {
+                    Some(current) => current.merge(effect),
+                    None => effect,
+                });
+            }
+            if !origin.sources.is_empty() {
+                combined.components = None;
+            }
+            self.reference_origins.insert(key, combined.clone());
+            self.nll_record_reference_binding(*scope, name, &combined);
+        }
+    }
+
     fn record_reference_argument_uses(
         &mut self,
+        actuals: &[ValueType],
         origins: &[Option<ReferenceProvenance>],
-        params: &[ValueType],
     ) {
         let mut loans = Vec::new();
-        for (origin, expected) in origins.iter().zip(params) {
-            if !matches!(
-                expected,
-                ValueType::Reference(_) | ValueType::MutableReference(_)
-            ) {
+        for (origin, actual) in origins.iter().zip(actuals) {
+            if !self.type_has_references(*actual).unwrap_or(false)
+                && !self.type_contains_function(*actual).unwrap_or(false)
+            {
                 continue;
             }
             let Some(origin) = origin else {
@@ -1247,6 +1900,7 @@ impl Checker {
                 op: UnaryOp::Borrow | UnaryOp::BorrowMut,
                 ..
             } | Expr::Call { .. }
+                | Expr::CallValue { .. }
                 | Expr::If { .. }
                 | Expr::Match { .. }
         ) {

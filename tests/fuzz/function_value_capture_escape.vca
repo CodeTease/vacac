@@ -1,0 +1,19 @@
+// A closure capturing a block-local reference cannot escape through a vector.
+struct Holder {
+    callback: fn() -> i64,
+}
+
+fn wrap(value: &i64) -> Holder {
+    Holder { callback: fn() -> i64 { *value } }
+}
+
+fn main() -> i64 {
+    let holders: Vec<Holder> = vec_new();
+    let index = 0;
+    while index < 2 {
+        let value = index * 10;
+        vec_push(holders, wrap(&value));
+        index = index + 1;
+    }
+    0
+}
