@@ -432,11 +432,15 @@ static size_t base_hash(uintptr_t address) {
 static void base_place(Object *object) {
     size_t mask = base_capacity - 1;
     size_t slot = base_hash((uintptr_t)object->data) & mask;
-    while (base_index[slot] && base_index[slot] != BASE_TOMBSTONE) {
+    for (size_t probe = 0; probe < base_capacity; ++probe) {
+        if (!base_index[slot] || base_index[slot] == BASE_TOMBSTONE) {
+            base_index[slot] = object;
+            ++base_count;
+            return;
+        }
         slot = (slot + 1) & mask;
     }
-    base_index[slot] = object;
-    ++base_count;
+    gc_fatal("base_place", "GC metadata table is full");
 }
 
 static void base_rehash(size_t capacity) {
