@@ -1109,6 +1109,70 @@ fn precise_gc_adaptive_pacing_reduces_churn_collections() {
 }
 
 #[test]
+fn precise_gc_large_byte_budgets_keep_small_object_churn_minor() {
+    let source = r#"
+        fn sample(value: i64) -> i64 {
+            const items: Vec<i64> = vec_new();
+            vec_push(items, value);
+            vec_push(items, value ^ 85);
+            items[0] + items[1]
+        }
+
+        fn main() -> i64 {
+            let checksum = 0;
+            for index in 0..8000 {
+                checksum = checksum + sample(index);
+            }
+            if checksum == 0 { return 1; }
+            0
+        }
+    "#;
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-gc-large-budget-{level}");
+        let (dir, compile) =
+            run_compiler_with_args(source, &name, &["--gc=precise", level, "-o", "program"]);
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        let program = dir.join("program");
+        for (label, budget, nursery) in [
+            ("threshold", "1048576", "1048576"),
+            ("nursery", "4194304", "1048576"),
+        ] {
+            let run = run_with_gc_settings(
+                &program,
+                &[
+                    ("VACA_GC_THRESHOLD", budget),
+                    ("VACA_GC_NURSERY", nursery),
+                    ("VACA_GC_TRACE", "1"),
+                    ("VACA_GC_STATS", "1"),
+                ],
+            );
+            assert!(run.status.success(), "{level} {label}: {run:?}");
+            let stderr = String::from_utf8(run.stderr).unwrap();
+            let lines = trace_lines(&stderr);
+            assert!(!lines.is_empty(), "{level} {label}: {stderr}");
+            for line in &lines {
+                assert_trace_fields(line);
+                assert!(
+                    line.contains(" kind=minor "),
+                    "{level} {label}: high byte budget fell back to a major collection: {line}"
+                );
+            }
+            let summary = assert_gc_summary(&stderr);
+            let minors: u64 = trace_field(summary, "minor_collections=").parse().unwrap();
+            let majors: u64 = trace_field(summary, "major_collections=").parse().unwrap();
+            let promoted: u64 = trace_field(summary, "promoted_objects=").parse().unwrap();
+            assert!(minors > 0, "{level} {label}: expected minors: {summary}");
+            assert_eq!(majors, 0, "{level} {label}: unexpected majors: {summary}");
+            assert_eq!(
+                promoted, 0,
+                "{level} {label}: unexpected promotions: {summary}"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn precise_gc_soft_limit_triggers_early_collections() {
     let (dir, compile) = run_compiler_with_args(
         include_str!("gc/settings.vca"),

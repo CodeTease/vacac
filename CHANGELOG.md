@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The exact base-address table is built on demand, so scalar-only programs no
   longer pay for a base-table insertion and removal on every allocation and
   sweep.
+- Small-object churn now triggers a minor collection when the bounded minor
+  work limit is reached instead of switching to incremental major collections
+  when `VACA_GC_THRESHOLD` or `VACA_GC_NURSERY` is raised above that limit.
+  This avoids promoting and sweeping the dead nursery and avoids retaining
+  allocations made during the major cycle until the next major collection.
 
 ## [0.14.0] - 2026-12-20
 

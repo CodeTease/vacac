@@ -100,6 +100,7 @@ static const size_t size_classes[] = {
 #define SIZE_CLASS_COUNT (sizeof(size_classes) / sizeof(size_classes[0]))
 #define SIZE_CLASS_NONE SIZE_MAX
 #define SLAB_BYTES (32 * 1024)
+#define MINOR_WORK_LIMIT 4096
 
 typedef struct Slab {
     struct Slab *next;
@@ -1950,13 +1951,27 @@ static void collect_minor(CollectionReason reason, Object *protected,
     }
 }
 
+static size_t minor_generation_work(void) {
+    return young_count + remembered_count + dirty_count;
+}
+
 static int minor_work_is_bounded(void) {
     /* Large scan-expensive objects already bypass the nursery. Keep the minor
      * worklist, remembered set, dirty set, and weak-slot registry bounded as
      * well; every minor walks all weak slots, including old targets, so every
      * call site must gate collect_minor on this check. */
-    return young_count + remembered_count + dirty_count + weak_slot_count
-           <= 4096;
+    return minor_generation_work() + weak_slot_count <= MINOR_WORK_LIMIT;
+}
+
+/* Trigger a minor when bounded work reaches the limit, before a large byte
+ * budget can force the allocation path into a major collection. Require enough
+ * fresh generation work so a nearly full persistent weak-slot registry cannot
+ * make every allocation start another minor. */
+static int minor_work_limit_due(void) {
+    size_t generation = minor_generation_work();
+    size_t total = generation + weak_slot_count;
+    return generation >= MINOR_WORK_LIMIT / 2
+        && total >= MINOR_WORK_LIMIT && total <= MINOR_WORK_LIMIT;
 }
 
 /* Explicit collection is safe from generated code and native code that runs
@@ -2050,9 +2065,17 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
     }
     if (!stressed && phase == GC_IDLE) {
         if (generational) {
-            if (!large && young_objects && young_bytes
-                && (young_bytes >= nursery_budget
-                    || footprint > nursery_budget - young_bytes)) {
+            /* Do not let a large byte budget turn small-object churn into a
+             * synchronous major: trigger a minor when the bounded work limit
+             * is reached, while the minor can still run within that bound. */
+            int minor_due = 0;
+            if (!large && young_objects) {
+                int budget_due = young_bytes
+                    && (young_bytes >= nursery_budget
+                        || footprint > nursery_budget - young_bytes);
+                minor_due = minor_work_limit_due() || budget_due;
+            }
+            if (minor_due) {
                 if (minor_work_is_bounded()) {
                     collect_minor(GC_REASON_BUDGET, protected,
                                   protected_second);
