@@ -285,28 +285,33 @@ impl<'ctx> Codegen<'ctx> {
                 .ok_or("vector has no handle")?
                 .into_pointer_value();
             let element = value.value.ok_or("vector element has no value")?;
-            let slot = self.create_entry_alloca(element_type, "vec.push.element")?;
-            self.builder
-                .build_store(slot, element)
-                .map_err(|error| error.to_string())?;
-            let source = self
-                .builder
-                .build_pointer_cast(
-                    slot,
-                    self.context.ptr_type(AddressSpace::default()),
-                    "vec.push.source",
-                )
-                .map_err(|error| error.to_string())?;
             let size = self.vector_element_byte_size(element_type)?;
             let stride = self.vector_element_size(element_type)?;
             let runtime = self.vector_runtime("push")?;
-            self.builder
-                .build_call(
-                    runtime,
-                    &[header.into(), source.into(), stride.into(), size.into()],
-                    "vec.push",
-                )
-                .map_err(|error| error.to_string())?;
+            let scalar_element = !self.precise_gc || self.gc_scanner(element_type)?.is_none();
+            if scalar_element {
+                self.emit_scalar_vec_push(header, element, element_type, stride, size, runtime)?;
+            } else {
+                let slot = self.create_entry_alloca(element_type, "vec.push.element")?;
+                self.builder
+                    .build_store(slot, element)
+                    .map_err(|error| error.to_string())?;
+                let source = self
+                    .builder
+                    .build_pointer_cast(
+                        slot,
+                        self.context.ptr_type(AddressSpace::default()),
+                        "vec.push.source",
+                    )
+                    .map_err(|error| error.to_string())?;
+                self.builder
+                    .build_call(
+                        runtime,
+                        &[header.into(), source.into(), stride.into(), size.into()],
+                        "vec.push",
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
             return Ok(TypedValue {
                 value: None,
                 ty: ValueType::Unit,
@@ -453,5 +458,130 @@ impl<'ctx> Codegen<'ctx> {
             return Err("internal error: value call returned void".into());
         }
         Ok(TypedValue { value, ty: ret })
+    }
+
+    /// Inline the no-barrier append fast path for vector elements that contain
+    /// no managed pointers. Growth and the overflow checks stay in the runtime.
+    fn emit_scalar_vec_push(
+        &mut self,
+        header: PointerValue<'ctx>,
+        element: BasicValueEnum<'ctx>,
+        element_type: ValueType,
+        stride: IntValue<'ctx>,
+        size: IntValue<'ctx>,
+        runtime: FunctionValue<'ctx>,
+    ) -> Result<(), Diagnostic> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let i64_type = self.i64_type();
+        let header_type = self
+            .context
+            .struct_type(&[pointer.into(), i64_type.into(), i64_type.into()], false);
+        let length_ptr = self
+            .builder
+            .build_struct_gep(header_type, header, 1, "vec.push.length.ptr")
+            .map_err(|error| error.to_string())?;
+        let capacity_ptr = self
+            .builder
+            .build_struct_gep(header_type, header, 2, "vec.push.capacity.ptr")
+            .map_err(|error| error.to_string())?;
+        let length = self
+            .builder
+            .build_load(i64_type, length_ptr, "vec.push.length")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let capacity = self
+            .builder
+            .build_load(i64_type, capacity_ptr, "vec.push.capacity")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let has_capacity = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, length, capacity, "vec.push.has.capacity")
+            .map_err(|error| error.to_string())?;
+        let function = self.current_function.ok_or("vec_push outside function")?;
+        let fast_block = self.context.append_basic_block(function, "vec.push.fast");
+        let slow_block = self.context.append_basic_block(function, "vec.push.slow");
+        let done_block = self.context.append_basic_block(function, "vec.push.done");
+        self.builder
+            .build_conditional_branch(has_capacity, fast_block, slow_block)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(fast_block);
+        let data_ptr = self
+            .builder
+            .build_struct_gep(header_type, header, 0, "vec.push.data.ptr")
+            .map_err(|error| error.to_string())?;
+        let data = self
+            .builder
+            .build_load(pointer, data_ptr, "vec.push.data")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let llvm_element = self
+            .llvm_type(element_type)
+            .ok_or("vector element has no LLVM type")?;
+        let address = if llvm_element
+            .size_of()
+            .and_then(|size| size.get_zero_extended_constant())
+            == Some(0)
+        {
+            let offset = self
+                .builder
+                .build_int_mul(length, stride, "vec.push.element.offset")
+                .map_err(|error| error.to_string())?;
+            unsafe {
+                self.builder.build_gep(
+                    self.context.i8_type(),
+                    data,
+                    &[offset],
+                    "vec.push.element.address",
+                )
+            }
+            .map_err(|error| error.to_string())?
+        } else {
+            unsafe {
+                self.builder
+                    .build_gep(llvm_element, data, &[length], "vec.push.element.address")
+            }
+            .map_err(|error| error.to_string())?
+        };
+        let typed = self
+            .builder
+            .build_pointer_cast(address, pointer, "vec.push.element.ptr")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(typed, element)
+            .map_err(|error| error.to_string())?;
+        let next_length = self
+            .builder
+            .build_int_add(length, i64_type.const_int(1, false), "vec.push.next.length")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(length_ptr, next_length)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(done_block)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(slow_block);
+        let slot = self.create_entry_alloca(element_type, "vec.push.element")?;
+        self.builder
+            .build_store(slot, element)
+            .map_err(|error| error.to_string())?;
+        let source = self
+            .builder
+            .build_pointer_cast(slot, pointer, "vec.push.source")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_call(
+                runtime,
+                &[header.into(), source.into(), stride.into(), size.into()],
+                "vec.push",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(done_block)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(done_block);
+        Ok(())
     }
 }

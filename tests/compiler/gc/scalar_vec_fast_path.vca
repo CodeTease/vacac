@@ -1,0 +1,43 @@
+use std::gc::stats;
+use std::str::to_string;
+
+fn churn(rounds: i64) -> i64 {
+    let index = 0;
+    while index < rounds {
+        const text = "scalar:" + "scratch";
+        if text != "scalar:scratch" {
+            return 1;
+        }
+        index = index + 1;
+    }
+    0
+}
+
+fn main() -> i64 {
+    const values: Vec<i64> = vec_new();
+    for index in 0..128 {
+        vec_push(values, index * 3);
+    }
+    if churn(1000) != 0 { return 2; }
+    values[0] = 99;
+    for index in 128..256 {
+        vec_push(values, index * 3);
+    }
+    if churn(1000) != 0 { return 3; }
+
+    const texts: Vec<str> = vec_new();
+    for index in 0..16 {
+        vec_push(texts, "managed:" + to_string(index));
+    }
+    if churn(1000) != 0 { return 4; }
+    for index in 16..32 {
+        vec_push(texts, "managed:" + to_string(index));
+    }
+    if churn(1000) != 0 { return 5; }
+    if churn(1000) != 0 { return 6; }
+
+    if len(values) != 256 || values[0] != 99 || values[255] != 765 { return 7; }
+    if len(texts) != 32 || texts[0] != "managed:0" || texts[31] != "managed:31" { return 8; }
+    if stats().collections == 0 { return 9; }
+    0
+}

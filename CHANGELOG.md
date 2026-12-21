@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `vec_push` on scalar-element vectors now inlines the append fast path
+  instead of calling the runtime for every push. Managed-element vectors keep
+  the runtime barrier path, and growth still goes through the runtime.
 - LLVM optimization pipelines no longer verify the module after every pass.
   The module is still verified once after the pipeline, and `-O1`/`-O2`/`-O3`
   compile time is now roughly linear in input size instead of superlinear.

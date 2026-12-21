@@ -661,6 +661,10 @@ fn precise_generational_fixtures_reclaim_promote_and_barrier_old_to_young_edges(
             include_str!("gc/generational_large_object.vca"),
             "generational-large-object",
         ),
+        (
+            include_str!("gc/scalar_vec_fast_path.vca"),
+            "scalar-vec-fast-path",
+        ),
     ] {
         for level in ["-O0", "-O3"] {
             let (dir, compile) = run_compiler_with_args(
@@ -868,6 +872,71 @@ fn precise_generational_store_barriers_reach_heap_places_only() {
     assert_eq!(
         main.matches("call void @vaca_gc_slot_barrier").count(),
         0,
+        "{main}"
+    );
+}
+
+#[test]
+fn scalar_vec_push_emits_an_inline_fast_path() {
+    let source = r#"
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, 7);
+            vec_push(values, 9);
+            print_i64(values[0] + values[1]);
+            0
+        }
+    "#;
+    for (mode, runtime) in [
+        ("--gc=precise", "vaca_gc_vec_push"),
+        ("--gc=off", "vaca_vec_push"),
+    ] {
+        let name = format!("scalar-vec-push-ir-{}", mode.trim_start_matches("--gc="));
+        let (dir, compile) = run_compiler_with_args(
+            source,
+            &name,
+            &[mode, "-O0", "--emit-llvm", "module.ll", "--quiet"],
+        );
+        assert!(compile.status.success(), "{mode}: {compile:?}");
+        let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let main = function_ir(&ir, "define i64 @vaca_main(");
+        assert!(main.contains("vec.push.fast:"), "{mode}:\n{main}");
+        assert!(main.contains("vec.push.slow:"), "{mode}:\n{main}");
+        assert!(
+            main.contains("store i64 7, ptr %vec.push.element.address"),
+            "{mode}: scalar append store missing:\n{main}"
+        );
+        assert_eq!(
+            main.matches(&format!("call void @{runtime}(")).count(),
+            2,
+            "{mode}: slow path call count:\n{main}"
+        );
+    }
+}
+
+#[test]
+fn managed_vec_push_keeps_the_runtime_barrier_path() {
+    let (dir, compile) = run_compiler_with_args(
+        r#"
+            fn main() -> i64 {
+                let words: Vec<str> = vec_new();
+                vec_push(words, "first");
+                vec_push(words, "second");
+                len(words) - 2
+            }
+        "#,
+        "managed-vec-push-ir",
+        &["--gc=precise", "-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let main = function_ir(&ir, "define i64 @vaca_main(");
+    assert!(!main.contains("vec.push.fast"), "{main}");
+    assert_eq!(
+        main.matches("call void @vaca_gc_vec_push(").count(),
+        2,
         "{main}"
     );
 }
