@@ -1448,6 +1448,77 @@ fn unused_std_functions_and_runtime_are_not_emitted() {
 }
 
 #[test]
+fn std_i64_to_string_formats_boundaries() {
+    let cases = [
+        (0i64, "0"),
+        (1, "1"),
+        (-1, "-1"),
+        (9, "9"),
+        (-9, "-9"),
+        (10, "10"),
+        (-10, "-10"),
+        (99, "99"),
+        (100, "100"),
+        (-100, "-100"),
+        (999_999_999, "999999999"),
+        (1_000_000_000, "1000000000"),
+        (999_999_999_999_999_999, "999999999999999999"),
+        (1_000_000_000_000_000_000, "1000000000000000000"),
+        (i64::MAX, "9223372036854775807"),
+        (i64::MAX - 1, "9223372036854775806"),
+        (i64::MIN + 1, "-9223372036854775807"),
+        (i64::MIN, "-9223372036854775808"),
+        (-1_000_000_000_000_000_000, "-1000000000000000000"),
+        (-999_999_999_999_999_999, "-999999999999999999"),
+    ];
+    let mut source = String::from("use std::str::to_string;\nfn main() -> i64 {\n");
+    for (index, (value, expected)) in cases.into_iter().enumerate() {
+        let code = index + 1;
+        source.push_str(&format!(
+            "    if to_string({value}) != \"{expected}\" {{ return {code}; }}\n"
+        ));
+    }
+    source.push_str("    0\n}\n");
+
+    let result = compile_and_run(&source, "stdlib-i64-to-string-boundaries");
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn std_i64_to_string_does_not_use_snprintf() {
+    let (directory, result) = run_compiler_with_args(
+        "use std::str::to_string;\nfn main() -> i64 { if to_string(-42) != \"-42\" { return 1; } 0 }\n",
+        "stdlib-i64-to-string-ir",
+        &["-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let ir = std::fs::read_to_string(directory.join("module.ll")).unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    let body_start = ir
+        .lines()
+        .position(|line| line.starts_with("define ") && line.contains("@vaca_std_i64_to_str("))
+        .expect("missing vaca_std_i64_to_str");
+    let body = ir
+        .lines()
+        .skip(body_start)
+        .take_while(|line| *line != "}")
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!body.contains("@snprintf"), "{body}");
+    assert!(!body.contains("vaca_std_i64_format"), "{body}");
+    assert!(body.contains("udiv i64"), "{body}");
+}
+
+#[test]
 fn numeric_conversions_formatting_and_radix_helpers_work() {
     let result = compile_and_run(
         r#"

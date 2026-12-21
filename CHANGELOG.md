@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `std::str::to_string` for `i64` now formats decimal digits directly into an
+  exact-sized managed allocation instead of calling `snprintf` on a fixed
+  32-byte buffer. This removes libc formatting overhead and lets short integer
+  strings use a smaller GC size class; floating-point formatting still uses
+  `snprintf`.
 - `vec_push` on scalar-element vectors now inlines the append fast path
   instead of calling the runtime for every push. Managed-element vectors keep
   the runtime barrier path, and growth still goes through the runtime.

@@ -319,19 +319,208 @@ impl<'ctx> Codegen<'ctx> {
         );
         {
             let entry = self.context.append_basic_block(to_string, "entry");
+            let loop_block = self
+                .context
+                .append_basic_block(to_string, "i64.string.digit.loop");
+            let after_digits = self
+                .context
+                .append_basic_block(to_string, "i64.string.after.digits");
+            let sign_block = self
+                .context
+                .append_basic_block(to_string, "i64.string.sign");
+            let finish_sign = self
+                .context
+                .append_basic_block(to_string, "i64.string.finish.sign");
+            let copy_condition = self
+                .context
+                .append_basic_block(to_string, "i64.string.copy.condition");
+            let copy_body = self
+                .context
+                .append_basic_block(to_string, "i64.string.copy.body");
+            let terminate = self
+                .context
+                .append_basic_block(to_string, "i64.string.terminate");
+
             self.builder.position_at_end(entry);
-            // No managed input is live across this allocation. The new buffer
-            // is returned directly to the caller, whose temporary root keeps it
-            // alive while the runtime formatting call runs.
+            let value = to_string
+                .get_nth_param(0)
+                .ok_or("missing integer")?
+                .into_int_value();
+            let negative = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::SLT,
+                    value,
+                    i64_type.const_zero(),
+                    "i64.string.negative",
+                )
+                .map_err(|error| error.to_string())?;
+            // Unsigned wrap turns i64::MIN into 2^63 without overflowing.
+            let negated = self
+                .builder
+                .build_int_sub(i64_type.const_zero(), value, "i64.string.negated")
+                .map_err(|error| error.to_string())?;
+            let magnitude = self
+                .builder
+                .build_select(negative, negated, value, "i64.string.magnitude")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let digits_type = i8_type.array_type(20);
+            let digits = self
+                .builder
+                .build_alloca(digits_type, "i64.string.digits")
+                .map_err(|error| error.to_string())?;
+            let cursor_slot = self
+                .builder
+                .build_alloca(i64_type, "i64.string.cursor")
+                .map_err(|error| error.to_string())?;
+            let current_slot = self
+                .builder
+                .build_alloca(i64_type, "i64.string.current")
+                .map_err(|error| error.to_string())?;
+            let copy_slot = self
+                .builder
+                .build_alloca(i64_type, "i64.string.copy.index")
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(cursor_slot, i64_type.const_int(20, false))
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(current_slot, magnitude)
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_unconditional_branch(loop_block)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(loop_block);
+            let current = self
+                .builder
+                .build_load(i64_type, current_slot, "i64.string.current.value")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let ten = i64_type.const_int(10, false);
+            let quotient = self
+                .builder
+                .build_int_unsigned_div(current, ten, "i64.string.quotient")
+                .map_err(|error| error.to_string())?;
+            let remainder = self
+                .builder
+                .build_int_unsigned_rem(current, ten, "i64.string.remainder")
+                .map_err(|error| error.to_string())?;
+            let digit = self
+                .builder
+                .build_int_truncate(remainder, i8_type, "i64.string.digit")
+                .map_err(|error| error.to_string())?;
+            let ascii = self
+                .builder
+                .build_int_add(
+                    digit,
+                    i8_type.const_int(u64::from(b'0'), false),
+                    "i64.string.ascii",
+                )
+                .map_err(|error| error.to_string())?;
+            let cursor = self
+                .builder
+                .build_load(i64_type, cursor_slot, "i64.string.cursor.value")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let next_cursor = self
+                .builder
+                .build_int_sub(
+                    cursor,
+                    i64_type.const_int(1, false),
+                    "i64.string.next.cursor",
+                )
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(cursor_slot, next_cursor)
+                .map_err(|error| error.to_string())?;
+            let digit_address = unsafe {
+                self.builder
+                    .build_gep(i8_type, digits, &[next_cursor], "i64.string.digit.address")
+            }
+            .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(digit_address, ascii)
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(current_slot, quotient)
+                .map_err(|error| error.to_string())?;
+            let more_digits = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    quotient,
+                    i64_type.const_zero(),
+                    "i64.string.more.digits",
+                )
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_conditional_branch(more_digits, loop_block, after_digits)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(after_digits);
+            self.builder
+                .build_conditional_branch(negative, sign_block, finish_sign)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(sign_block);
+            let cursor = self
+                .builder
+                .build_load(i64_type, cursor_slot, "i64.string.sign.cursor.value")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let sign_cursor = self
+                .builder
+                .build_int_sub(
+                    cursor,
+                    i64_type.const_int(1, false),
+                    "i64.string.sign.cursor",
+                )
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(cursor_slot, sign_cursor)
+                .map_err(|error| error.to_string())?;
+            let sign_address = unsafe {
+                self.builder
+                    .build_gep(i8_type, digits, &[sign_cursor], "i64.string.sign.address")
+            }
+            .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(sign_address, i8_type.const_int(u64::from(b'-'), false))
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_unconditional_branch(finish_sign)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(finish_sign);
+            let start = self
+                .builder
+                .build_load(i64_type, cursor_slot, "i64.string.start")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let length = self
+                .builder
+                .build_int_sub(i64_type.const_int(20, false), start, "i64.string.length")
+                .map_err(|error| error.to_string())?;
+            let allocation_size = self
+                .builder
+                .build_int_add(
+                    length,
+                    i64_type.const_int(1, false),
+                    "i64.string.allocation.size",
+                )
+                .map_err(|error| error.to_string())?;
+            // No managed input is live across this allocation. The formatted
+            // digits are in a stack buffer, and the newly allocated string is
+            // returned directly to the caller, whose temporary root keeps it
+            // alive until the call completes.
             let allocate = self.byte_allocator()?;
-            let buffer = self
+            let result = self
                 .builder
                 .build_call(
                     allocate,
-                    &[
-                        pointer.const_null().into(),
-                        i64_type.const_int(32, false).into(),
-                    ],
+                    &[pointer.const_null().into(), allocation_size.into()],
                     "i64.string.buffer",
                 )
                 .map_err(|error| error.to_string())?
@@ -339,35 +528,84 @@ impl<'ctx> Codegen<'ctx> {
                 .basic()
                 .ok_or("allocator returned void")?
                 .into_pointer_value();
-            let format = self
-                .builder
-                .build_global_string_ptr("%lld", "vaca_std_i64_format")
-                .map_err(|error| error.to_string())?
-                .as_pointer_value();
-            let snprintf = self.module.get_function("snprintf").unwrap_or_else(|| {
-                self.module.add_function(
-                    "snprintf",
-                    self.context
-                        .i32_type()
-                        .fn_type(&[pointer.into(), i64_type.into(), pointer.into()], true),
-                    None,
-                )
-            });
-            let value = to_string.get_nth_param(0).ok_or("missing integer")?;
             self.builder
-                .build_call(
-                    snprintf,
-                    &[
-                        buffer.into(),
-                        i64_type.const_int(32, false).into(),
-                        format.into(),
-                        value.into(),
-                    ],
-                    "i64.string.format",
+                .build_store(copy_slot, i64_type.const_zero())
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_unconditional_branch(copy_condition)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(copy_condition);
+            let copy_index = self
+                .builder
+                .build_load(i64_type, copy_slot, "i64.string.copy.index.value")
+                .map_err(|error| error.to_string())?
+                .into_int_value();
+            let copy_done = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::SGE,
+                    copy_index,
+                    length,
+                    "i64.string.copy.done",
                 )
                 .map_err(|error| error.to_string())?;
             self.builder
-                .build_return(Some(&buffer))
+                .build_conditional_branch(copy_done, terminate, copy_body)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(copy_body);
+            let source_index = self
+                .builder
+                .build_int_add(start, copy_index, "i64.string.copy.source.index")
+                .map_err(|error| error.to_string())?;
+            let source = unsafe {
+                self.builder
+                    .build_gep(i8_type, digits, &[source_index], "i64.string.copy.source")
+            }
+            .map_err(|error| error.to_string())?;
+            let byte = self
+                .builder
+                .build_load(i8_type, source, "i64.string.copy.byte")
+                .map_err(|error| error.to_string())?;
+            let destination = unsafe {
+                self.builder.build_gep(
+                    i8_type,
+                    result,
+                    &[copy_index],
+                    "i64.string.copy.destination",
+                )
+            }
+            .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(destination, byte)
+                .map_err(|error| error.to_string())?;
+            let next_copy_index = self
+                .builder
+                .build_int_add(
+                    copy_index,
+                    i64_type.const_int(1, false),
+                    "i64.string.copy.next",
+                )
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(copy_slot, next_copy_index)
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_unconditional_branch(copy_condition)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(terminate);
+            let terminator = unsafe {
+                self.builder
+                    .build_gep(i8_type, result, &[length], "i64.string.terminator")
+            }
+            .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(terminator, i8_type.const_zero())
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_return(Some(&result))
                 .map_err(|error| error.to_string())?;
         }
         self.functions.insert("__std_i64_to_str".into(), to_string);
@@ -376,10 +614,15 @@ impl<'ctx> Codegen<'ctx> {
             (vec![ValueType::I64], ValueType::Str),
         );
 
-        let snprintf = self
-            .module
-            .get_function("snprintf")
-            .ok_or("missing snprintf runtime declaration")?;
+        let snprintf = self.module.get_function("snprintf").unwrap_or_else(|| {
+            self.module.add_function(
+                "snprintf",
+                self.context
+                    .i32_type()
+                    .fn_type(&[pointer.into(), i64_type.into(), pointer.into()], true),
+                None,
+            )
+        });
         let f64_type = self.context.f64_type();
         let f32_type = self.context.f32_type();
         for (name, format, is_f32) in [
