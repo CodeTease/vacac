@@ -86,8 +86,8 @@ summary's `objects_at_exit` counts the live set immediately before that drain.
 The drain happens before libc runs C `atexit` handlers, and a pin prevents
 collection only while Vaca is running, not final teardown.
 Standard-library byte buffers, such as those used by `read_line`,
-`read_to_string`, `slice`, and `to_string`, keep their old allocation rooted
-while growing, so long lines and files remain valid across forced collections.
+`read_to_string`, and `slice`, keep their old allocation rooted while growing,
+so long lines and files remain valid across forced collections.
 
 Small managed objects are rounded up to 16-byte-aligned size classes and carved
 from 32 KiB slabs; released slots return to per-class free lists and are reused
