@@ -1,27 +1,61 @@
 use super::super::*;
 
 impl<'ctx> Codegen<'ctx> {
+    pub(in crate::codegen) fn strlen_function(&self) -> FunctionValue<'ctx> {
+        let pointer_type = self.context.ptr_type(AddressSpace::default());
+        let size_type = self.i64_type();
+        self.module.get_function("strlen").unwrap_or_else(|| {
+            self.module.add_function(
+                "strlen",
+                size_type.fn_type(&[pointer_type.into()], false),
+                None,
+            )
+        })
+    }
+
+    pub(in crate::codegen) fn memcpy_function(&self) -> FunctionValue<'ctx> {
+        let pointer_type = self.context.ptr_type(AddressSpace::default());
+        let size_type = self.i64_type();
+        self.module.get_function("memcpy").unwrap_or_else(|| {
+            self.module.add_function(
+                "memcpy",
+                pointer_type.fn_type(
+                    &[pointer_type.into(), pointer_type.into(), size_type.into()],
+                    false,
+                ),
+                None,
+            )
+        })
+    }
+
+    pub(in crate::codegen) fn ensure_string_concat_builtin(&mut self) -> Result<(), Diagnostic> {
+        if self.module.get_function("vaca_str_concat").is_some() {
+            return Ok(());
+        }
+        let saved = self.builder.get_insert_block();
+        let result = self.emit_string_concat_builtin();
+        if let Some(block) = saved {
+            self.builder.position_at_end(block);
+        }
+        result
+    }
+
+    pub(in crate::codegen) fn string_concat_function(
+        &mut self,
+    ) -> Result<FunctionValue<'ctx>, Diagnostic> {
+        self.ensure_string_concat_builtin()?;
+        self.module
+            .get_function("vaca_str_concat")
+            .ok_or_else(|| "missing string concatenation runtime function".into())
+    }
+
     pub(in crate::codegen) fn emit_string_concat_builtin(&mut self) -> Result<(), Diagnostic> {
         let pointer_type = self.context.ptr_type(AddressSpace::default());
         let size_type = self.i64_type();
-        let string_length = self.module.add_function(
-            "strlen",
-            size_type.fn_type(&[pointer_type.into()], false),
-            None,
-        );
+        let string_length = self.strlen_function();
         let allocate = self.byte_allocator()?;
-        let copy = self.module.add_function(
-            "memcpy",
-            pointer_type.fn_type(
-                &[pointer_type.into(), pointer_type.into(), size_type.into()],
-                false,
-            ),
-            None,
-        );
-        let exit = self
-            .module
-            .get_function(self.runtime_exit_name())
-            .ok_or("missing runtime exit declaration")?;
+        let copy = self.memcpy_function();
+        let exit = self.runtime_exit_function();
         let function = self.module.add_function(
             "vaca_str_concat",
             pointer_type.fn_type(&[pointer_type.into(), pointer_type.into()], false),
@@ -232,10 +266,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(failure);
-        let exit = self
-            .module
-            .get_function(self.runtime_exit_name())
-            .ok_or("missing runtime exit declaration")?;
+        let exit = self.runtime_exit_function();
         self.builder
             .build_call(
                 exit,

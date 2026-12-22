@@ -2,7 +2,7 @@ use super::super::*;
 
 impl<'ctx> Codegen<'ctx> {
     pub(in crate::codegen) fn vector_runtime(
-        &self,
+        &mut self,
         operation: &str,
     ) -> Result<FunctionValue<'ctx>, Diagnostic> {
         let prefix = if self.precise_gc {
@@ -11,6 +11,14 @@ impl<'ctx> Codegen<'ctx> {
             "vaca_vec"
         };
         let symbol = format!("{prefix}_{operation}");
+        if !self.precise_gc && self.module.get_function(&symbol).is_none() {
+            let saved = self.builder.get_insert_block();
+            let result = self.emit_vector_runtime();
+            if let Some(block) = saved {
+                self.builder.position_at_end(block);
+            }
+            result?;
+        }
         self.module
             .get_function(&symbol)
             .ok_or_else(|| format!("missing vector runtime function `{symbol}`").into())
@@ -20,14 +28,8 @@ impl<'ctx> Codegen<'ctx> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i64_type = self.i64_type();
         let i8_type = self.context.i8_type();
-        let allocate = self
-            .module
-            .get_function("vaca_alloc")
-            .ok_or("missing allocator runtime function")?;
-        let exit = self
-            .module
-            .get_function("exit")
-            .ok_or("missing exit function")?;
+        let allocate = self.byte_allocator()?;
+        let exit = self.runtime_exit_function();
         let header_type = self
             .context
             .struct_type(&[pointer.into(), i64_type.into(), i64_type.into()], false);
@@ -383,13 +385,7 @@ impl<'ctx> Codegen<'ctx> {
                 .build_gep(i8_type, current_data, &[offset], "vec.element.address")
         }
         .map_err(|e| e.to_string())?;
-        let memcpy = self.module.get_function("memcpy").unwrap_or_else(|| {
-            self.module.add_function(
-                "memcpy",
-                pointer.fn_type(&[pointer.into(), pointer.into(), i64_type.into()], false),
-                None,
-            )
-        });
+        let memcpy = self.memcpy_function();
         if element_size.get_zero_extended_constant() != Some(0) {
             self.builder
                 .build_call(

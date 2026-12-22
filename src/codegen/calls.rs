@@ -403,6 +403,7 @@ impl<'ctx> Codegen<'ctx> {
                 ty: ValueType::I64,
             });
         }
+        self.ensure_builtin(name)?;
         let Some(function_name) = self.resolve_function_name(name) else {
             let callee = self.emit_expression(&Expr::Variable(name.to_owned(), span))?;
             return self.emit_indirect_call(callee, args, span);

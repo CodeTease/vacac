@@ -8,9 +8,9 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<(Module<'ctx>, bool), Diagnostic> {
         let mut codegen = Self::new(context, "vaca");
         codegen.precise_gc = precise_gc;
+        codegen.record_program_symbols(program);
         if precise_gc {
             codegen.reject_runtime_libc_collisions(
-                program,
                 &[
                     "calloc",
                     "clock_gettime",
@@ -40,45 +40,9 @@ impl<'ctx> Codegen<'ctx> {
                 error
             }
         })?;
-        let uses_std_module = |module: &str| {
-            program
-                .functions
-                .iter()
-                .any(|function| function.module == module)
-        };
-        codegen.emit_print_builtins()?;
-        codegen.emit_read_i64_builtin()?;
-        if !precise_gc {
-            codegen.emit_allocator_builtin()?;
-        }
-        codegen.emit_string_concat_builtin()?;
-        if uses_std_module("std::str") {
-            codegen.emit_std_string_builtins(program)?;
-        }
-        if uses_std_module("std::math") {
-            codegen.emit_std_math_builtins(program)?;
-        }
-        if uses_std_module("std::env") || uses_std_module("std::process") {
-            codegen.emit_std_process_builtins(program)?;
-        }
-        if uses_std_module("std::io") {
-            codegen.emit_std_io_builtins(program)?;
-        }
-        if uses_std_module("std::fs") {
-            codegen.emit_std_fs_builtins(program)?;
-        }
-        if uses_std_module("std::time") {
-            codegen.emit_std_time_builtins(program)?;
-        }
-        if uses_std_module("std::random") {
-            codegen.emit_std_random_builtins(program)?;
-        }
-        if uses_std_module("std::gc") {
-            codegen.emit_std_gc_builtins()?;
-        }
-        if !precise_gc {
-            codegen.emit_vector_runtime()?;
-        }
+        // Builtins and standard-library helper bodies are emitted lazily by
+        // `ensure_builtin` at the first call site, so unused helpers never
+        // enter the module.
         codegen.define_globals(program)?;
         for function in &program.functions {
             codegen.module_context = function.module.clone();
@@ -163,6 +127,8 @@ impl<'ctx> Codegen<'ctx> {
             next_adapter_id: 0,
             c_string_wrappers: HashMap::new(),
             extern_string_functions: HashMap::new(),
+            function_symbols: HashMap::new(),
+            extern_symbols: HashMap::new(),
             precise_gc: false,
             gc_frame: gc::GcFrame::default(),
             gc_scanners: HashMap::new(),
@@ -734,6 +700,7 @@ impl<'ctx> Codegen<'ctx> {
     /// string results get their NULL-checking wrapper only when referenced, so
     /// an unused declaration does not create a link dependency.
     pub(super) fn call_target(&mut self, name: &str) -> Result<FunctionValue<'ctx>, Diagnostic> {
+        self.ensure_builtin(name)?;
         if self.extern_string_functions.contains_key(name)
             && !self.c_string_wrappers.contains_key(name)
         {
@@ -1424,6 +1391,21 @@ impl<'ctx> Codegen<'ctx> {
             self.signatures.insert(name.into(), (params, result));
         }
         Ok(())
+    }
+}
+
+impl<'ctx> Codegen<'ctx> {
+    pub(super) fn record_program_symbols(&mut self, program: &Program) {
+        for function in &program.functions {
+            self.function_symbols
+                .entry(function.name.clone())
+                .or_insert(function.span);
+        }
+        for function in &program.extern_functions {
+            self.extern_symbols
+                .entry(function.link_name.clone())
+                .or_insert(function.span);
+        }
     }
 }
 

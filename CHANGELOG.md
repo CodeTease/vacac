@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Builtin and standard-library helper bodies, the non-precise allocator and
+  vector runtime, and runtime exit declarations are now emitted on demand at
+  the first call site instead of by module presence. Programs that do not use
+  a helper no longer carry its IR or object code: a minimal `main` emits only
+  `vaca_main` and the C entry wrapper, and programs using one `std::str`
+  helper no longer pull in every string helper.
 - The precise collector now uses a direct lookup table for small-object size
   classes and passes the computed layout into destruction, eliminating repeated
   size-class binary searches during allocation and sweep.
