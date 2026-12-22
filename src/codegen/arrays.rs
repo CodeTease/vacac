@@ -422,10 +422,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_conditional_branch(invalid, failure, valid)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(failure);
-        let exit = self
-            .module
-            .get_function(self.runtime_exit_name())
-            .ok_or("missing runtime exit declaration")?;
+        let exit = self.runtime_exit_function();
         self.builder
             .build_call(
                 exit,
@@ -471,10 +468,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_conditional_branch(invalid, failure, valid)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(failure);
-        let exit = self
-            .module
-            .get_function(self.runtime_exit_name())
-            .ok_or("missing runtime exit declaration")?;
+        let exit = self.runtime_exit_function();
         self.builder
             .build_call(
                 exit,

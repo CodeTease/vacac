@@ -1,16 +1,30 @@
 use super::super::*;
 
 impl<'ctx> Codegen<'ctx> {
-    pub(in crate::codegen) fn emit_print_builtins(&mut self) -> Result<(), Diagnostic> {
+    fn printf_function(&self) -> FunctionValue<'ctx> {
         let i8_ptr = self.context.ptr_type(AddressSpace::default());
+        if let Some(printf) = self.module.get_function("printf") {
+            return printf;
+        }
         let printf_type = self.context.i32_type().fn_type(&[i8_ptr.into()], true);
-        let printf = self.module.add_function("printf", printf_type, None);
-        self.emit_printf_wrapper(printf, "print_i64", ValueType::I64, "%lld\n")?;
-        self.emit_printf_wrapper(printf, "print_f32", ValueType::F32, "%.9g\n")?;
-        self.emit_printf_wrapper(printf, "print_f64", ValueType::F64, "%.17g\n")?;
-        self.emit_printf_wrapper(printf, "print", ValueType::Str, "%s")?;
-        self.emit_printf_wrapper(printf, "println", ValueType::Str, "%s\n")?;
-        Ok(())
+        self.module.add_function("printf", printf_type, None)
+    }
+
+    pub(in crate::codegen) fn emit_print_builtin(&mut self, name: &str) -> Result<(), Diagnostic> {
+        if self.functions.contains_key(name) {
+            return Ok(());
+        }
+        let printf = self.printf_function();
+        match name {
+            "print_i64" => self.emit_printf_wrapper(printf, name, ValueType::I64, "%lld\n"),
+            "print_f32" => self.emit_printf_wrapper(printf, name, ValueType::F32, "%.9g\n"),
+            "print_f64" => self.emit_printf_wrapper(printf, name, ValueType::F64, "%.17g\n"),
+            "print" => self.emit_printf_wrapper(printf, name, ValueType::Str, "%s"),
+            "println" => self.emit_printf_wrapper(printf, name, ValueType::Str, "%s\n"),
+            _ => Err(Diagnostic::new(format!(
+                "unknown print builtin `{name}` in code generation"
+            ))),
+        }
     }
 
     pub(in crate::codegen) fn emit_printf_wrapper(

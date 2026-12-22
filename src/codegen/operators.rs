@@ -64,10 +64,7 @@ impl<'ctx> Codegen<'ctx> {
                 .value
                 .ok_or("right operand has no value")?
                 .into_pointer_value();
-            let concat = self
-                .module
-                .get_function("vaca_str_concat")
-                .ok_or("missing string concatenation runtime function")?;
+            let concat = self.string_concat_function()?;
             let result = self
                 .builder
                 .build_call(concat, &[lhs.into(), rhs.into()], "str.concat")
@@ -351,10 +348,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(failure);
-        let exit = self
-            .module
-            .get_function(self.runtime_exit_name())
-            .ok_or("internal error: missing runtime exit declaration")?;
+        let exit = self.runtime_exit_function();
         self.builder
             .build_call(
                 exit,
@@ -417,10 +411,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(failure);
-        let exit = self
-            .module
-            .get_function(self.runtime_exit_name())
-            .ok_or("internal error: missing runtime exit declaration")?;
+        let exit = self.runtime_exit_function();
         self.builder
             .build_call(
                 exit,
@@ -466,10 +457,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(failure);
-        let exit = self
-            .module
-            .get_function(self.runtime_exit_name())
-            .ok_or("internal error: missing runtime exit declaration")?;
+        let exit = self.runtime_exit_function();
         self.builder
             .build_call(
                 exit,

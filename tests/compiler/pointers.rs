@@ -110,7 +110,8 @@ fn raw_pointer_equality_emits_direct_pointer_comparisons() {
     let ir = fs::read_to_string(directory.join("program.ll")).unwrap();
     let _ = std::fs::remove_dir_all(directory);
     assert!(
-        ir.contains("icmp eq ptr") && ir.contains("ptr null"),
+        ir.lines()
+            .any(|line| line.contains("icmp eq ptr") && line.contains("null")),
         "pointer equality must use direct pointer comparison:\n{ir}"
     );
 }

@@ -1448,6 +1448,97 @@ fn unused_std_functions_and_runtime_are_not_emitted() {
 }
 
 #[test]
+fn builtins_are_emitted_on_demand() {
+    for mode in ["precise", "off"] {
+        let (directory, result) = run_compiler_with_args(
+            "fn main() -> i64 { 0 }",
+            &format!("stdlib-on-demand-minimal-{mode}"),
+            &[
+                &format!("--gc={mode}"),
+                "-O0",
+                "--emit-llvm",
+                "minimal.ll",
+                "--quiet",
+            ],
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let ir = std::fs::read_to_string(directory.join("minimal.ll")).unwrap();
+        let _ = std::fs::remove_dir_all(directory);
+        let definitions = ir
+            .lines()
+            .filter(|line| line.starts_with("define "))
+            .collect::<Vec<_>>();
+        assert_eq!(definitions.len(), 2, "{ir}");
+        assert!(definitions[0].contains("@vaca_main("), "{ir}");
+        assert!(definitions[1].contains("@main("), "{ir}");
+        for absent in [
+            "print_i64",
+            "print_f32",
+            "print_f64",
+            "println",
+            "read_i64",
+            "vaca_str_concat",
+            "vaca_std_",
+        ] {
+            assert!(!ir.contains(absent), "unexpected {absent} in {ir}");
+        }
+    }
+
+    let source = r#"
+        use std::str::{str_len, to_string};
+        fn main() -> i64 {
+            print_i64(str_len(to_string(-42)));
+            0
+        }
+    "#;
+    for mode in ["precise", "off"] {
+        let (directory, result) = run_compiler_with_args(
+            source,
+            &format!("stdlib-on-demand-selective-{mode}"),
+            &[
+                &format!("--gc={mode}"),
+                "-O0",
+                "--emit-llvm",
+                "module.ll",
+                "--quiet",
+            ],
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let ir = std::fs::read_to_string(directory.join("module.ll")).unwrap();
+        let _ = std::fs::remove_dir_all(directory);
+        for present in [
+            "define void @print_i64(",
+            "define ptr @vaca_std_i64_to_str(",
+        ] {
+            assert!(ir.contains(present), "missing {present} in {ir}");
+        }
+        for absent in [
+            "vaca_std_str_find",
+            "vaca_std_str_slice",
+            "vaca_std_f64_to_str",
+            "vaca_std_f32_to_str",
+            "vaca_std_str_ascii_upper",
+            "vaca_std_str_ascii_lower",
+            "vaca_std_str_reverse",
+            "vaca_str_concat",
+            "read_i64",
+            "vaca_std_fs_",
+            "vaca_std_sqrt_",
+        ] {
+            assert!(!ir.contains(absent), "unexpected {absent} in {ir}");
+        }
+    }
+}
+
+#[test]
 fn std_i64_to_string_formats_boundaries() {
     let cases = [
         (0i64, "0"),

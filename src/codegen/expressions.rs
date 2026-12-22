@@ -221,6 +221,7 @@ impl<'ctx> Codegen<'ctx> {
                         ty,
                     });
                 }
+                self.ensure_builtin(name)?;
                 if let Some(function_name) = self.resolve_function_name(name) {
                     if self
                         .function_visibility

@@ -1,18 +1,20 @@
 use super::super::*;
 
 impl<'ctx> Codegen<'ctx> {
+    pub(in crate::codegen) fn getchar_function(&self) -> FunctionValue<'ctx> {
+        let i32_type = self.context.i32_type();
+        self.module.get_function("getchar").unwrap_or_else(|| {
+            self.module
+                .add_function("getchar", i32_type.fn_type(&[], false), None)
+        })
+    }
+
     pub(in crate::codegen) fn emit_read_i64_builtin(&mut self) -> Result<(), Diagnostic> {
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
         let bool_type = self.bool_type();
-        let getchar = self
-            .module
-            .add_function("getchar", i32_type.fn_type(&[], false), None);
-        let exit = self.module.add_function(
-            self.runtime_exit_name(),
-            self.context.void_type().fn_type(&[i32_type.into()], false),
-            None,
-        );
+        let getchar = self.getchar_function();
+        let exit = self.runtime_exit_function();
         let function = self
             .module
             .add_function("read_i64", i64_type.fn_type(&[], false), None);

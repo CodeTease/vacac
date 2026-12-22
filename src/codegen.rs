@@ -210,6 +210,10 @@ struct Codegen<'ctx> {
     next_adapter_id: usize,
     c_string_wrappers: HashMap<String, FunctionValue<'ctx>>,
     extern_string_functions: HashMap<String, ExternFunction>,
+    /// Names declared by the Vaca program, used for lazy C-library collision
+    /// checks when a standard-library helper is emitted on demand.
+    function_symbols: HashMap<String, Span>,
+    extern_symbols: HashMap<String, Span>,
     precise_gc: bool,
     gc_frame: gc::GcFrame<'ctx>,
     gc_scanners: HashMap<ValueType, Option<FunctionValue<'ctx>>>,
