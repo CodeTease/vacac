@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The precise collector now uses a direct lookup table for small-object size
+  classes and passes the computed layout into destruction, eliminating repeated
+  size-class binary searches during allocation and sweep.
 - `std::str::to_string` for `i64` now formats decimal digits directly into an
   exact-sized managed allocation instead of calling `snprintf` on a fixed
   32-byte buffer. This removes libc formatting overhead and lets short integer

@@ -99,6 +99,51 @@ static const size_t size_classes[] = {
 };
 #define SIZE_CLASS_COUNT (sizeof(size_classes) / sizeof(size_classes[0]))
 #define SIZE_CLASS_NONE SIZE_MAX
+#define SIZE_CLASS_MAX 4096
+#define SIZE_CLASS_GRANULARITY 16
+#define SIZE_CLASS_TABLE_NONE 255
+#define SIZE_CLASS_TABLE_COUNT (SIZE_CLASS_MAX / SIZE_CLASS_GRANULARITY + 1)
+/* Direct lookup for nearly all allocations, indexed by a footprint rounded up
+ * to the 16-byte granularity shared by every class in size_classes[]. Keep the
+ * entries in sync with that table; larger footprints use the binary search. */
+static const unsigned char size_class_table[SIZE_CLASS_TABLE_COUNT] = {
+    /* up to    0.. 240 bytes */
+    0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 5, 6, 6, 7, 7, 8,
+    /* up to  256.. 496 bytes */
+    8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12,
+    /* up to  512.. 752 bytes */
+    12, 13, 13, 13, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14,
+    /* up to  768..1008 bytes */
+    14, 15, 15, 15, 15, 15, 15, 15, 15, 16, 16, 16, 16, 16, 16, 16,
+    /* up to 1024..1264 bytes */
+    16, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17,
+    /* up to 1280..1520 bytes */
+    17, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18,
+    /* up to 1536..1776 bytes */
+    18, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19,
+    /* up to 1792..2032 bytes */
+    19, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20,
+    /* up to 2048..2288 bytes */
+    20, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21,
+    /* up to 2304..2544 bytes */
+    21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21,
+    /* up to 2560..2800 bytes */
+    21, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22,
+    /* up to 2816..3056 bytes */
+    22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22,
+    /* up to 3072..3312 bytes */
+    22, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23,
+    /* up to 3328..3568 bytes */
+    23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23,
+    /* up to 3584..3824 bytes */
+    23, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24,
+    /* up to 3840..4080 bytes */
+    24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24,
+    /* up to 4096..4096 bytes */
+    24,
+};
+_Static_assert(SIZE_CLASS_TABLE_COUNT == 257,
+               "size-class lookup table must cover 0..4096 bytes");
 #define SLAB_BYTES (32 * 1024)
 #define MINOR_WORK_LIMIT 4096
 
@@ -356,8 +401,7 @@ static _Noreturn void heap_limit_exceeded(size_t requested) {
     vaca_gc_exit(1);
 }
 
-/* Round a total object footprint (header plus payload) up to a size class. */
-static size_t size_class_index(size_t bytes) {
+static size_t size_class_index_large(size_t bytes) {
     size_t low = 0, high = SIZE_CLASS_COUNT;
     while (low < high) {
         size_t middle = low + (high - low) / 2;
@@ -370,10 +414,30 @@ static size_t size_class_index(size_t bytes) {
     return low < SIZE_CLASS_COUNT ? low : SIZE_CLASS_NONE;
 }
 
-static size_t object_footprint(const Object *object) {
+/* Round a total object footprint (header plus payload) up to a size class. */
+static inline size_t size_class_index(size_t bytes) {
+    if (bytes <= SIZE_CLASS_MAX) {
+        unsigned char entry = size_class_table[
+            (bytes + SIZE_CLASS_GRANULARITY - 1) / SIZE_CLASS_GRANULARITY];
+        return entry == SIZE_CLASS_TABLE_NONE ? SIZE_CLASS_NONE : entry;
+    }
+    return size_class_index_large(bytes);
+}
+
+typedef struct {
+    size_t footprint;
+    size_t class_index;
+} ObjectLayout;
+
+static ObjectLayout object_layout(const Object *object) {
     size_t bytes = offsetof(Object, data) + object->size;
     size_t class_index = size_class_index(bytes);
-    return class_index == SIZE_CLASS_NONE ? bytes : size_classes[class_index];
+    ObjectLayout layout = {
+        .footprint = class_index == SIZE_CLASS_NONE
+            ? bytes : size_classes[class_index],
+        .class_index = class_index,
+    };
+    return layout;
 }
 
 static void note_heap_range(const void *start, size_t bytes) {
@@ -771,14 +835,13 @@ static void weak_slots_clear_targets(int major) {
     }
 }
 
-static void destroy(Object *object) {
+static void destroy(Object *object, ObjectLayout layout) {
     if (object->pins_and_flags & OBJECT_WEAK_SLOT) {
         /* The slot itself is unreachable. */
         weak_slot_remove((WeakSlot *)object->data);
         --weak_slot_count;
     }
-    size_t footprint = object_footprint(object);
-    live_bytes -= footprint;
+    live_bytes -= layout.footprint;
     --object_count;
     ++reclaimed;
     base_remove(object);
@@ -786,13 +849,11 @@ static void destroy(Object *object) {
         address_root = address_erase(address_root, object);
     }
     object->pins_and_flags = 0;
-    size_t bytes = offsetof(Object, data) + object->size;
-    size_t class_index = size_class_index(bytes);
-    if (class_index == SIZE_CLASS_NONE) {
+    if (layout.class_index == SIZE_CLASS_NONE) {
         free(object);
     } else {
-        object->next = free_lists[class_index];
-        free_lists[class_index] = object;
+        object->next = free_lists[layout.class_index];
+        free_lists[layout.class_index] = object;
     }
 }
 
@@ -800,7 +861,7 @@ static void finish_list(Object **list) {
     while (*list) {
         Object *object = *list;
         *list = object->next;
-        destroy(object);
+        destroy(object, object_layout(object));
     }
 }
 
@@ -1517,9 +1578,9 @@ static void promote_all_young(void) {
     Object *object = young_objects;
     while (object) {
         Object *next = object->next;
-        size_t footprint = object_footprint(object);
+        ObjectLayout layout = object_layout(object);
         link_old_object(object);
-        old_bytes += footprint;
+        old_bytes += layout.footprint;
         ++old_count;
         ++promoted_objects;
         object = next;
@@ -1760,11 +1821,11 @@ static void major_sweep_slice(size_t budget, int complete) {
             object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
             link_old_object(object);
         } else {
-            size_t footprint = object_footprint(object);
-            old_bytes -= footprint;
-            major_freed_bytes += footprint;
+            ObjectLayout layout = object_layout(object);
+            old_bytes -= layout.footprint;
+            major_freed_bytes += layout.footprint;
             --old_count;
-            destroy(object);
+            destroy(object, layout);
         }
         ++work;
     }
@@ -1902,17 +1963,17 @@ static void collect_minor(CollectionReason reason, Object *protected,
     Object *object = young_objects;
     while (object) {
         Object *next = object->next;
-        size_t footprint = object_footprint(object);
+        ObjectLayout layout = object_layout(object);
         if (object->pins_and_flags & OBJECT_MARKED) {
             object->pins_and_flags &= ~(OBJECT_MARKED | OBJECT_GRAY);
             link_old_object(object);
-            old_bytes += footprint;
+            old_bytes += layout.footprint;
             ++old_count;
             ++promoted_objects;
         } else {
-            young_bytes -= footprint;
+            young_bytes -= layout.footprint;
             --young_count;
-            destroy(object);
+            destroy(object, layout);
         }
         object = next;
     }
