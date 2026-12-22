@@ -253,6 +253,10 @@ def validate_bookkeeping(optimization, case, stats, trace):
 
 
 def collector_flags(collector):
+    if collector == "default":
+        # BASE_ENV already removes inherited VACA_GC_* variables, so an empty
+        # override leaves the compiled program on its product defaults.
+        return {}
     if collector == "legacy":
         return {"VACA_GC_GENERATIONAL": "0", "VACA_GC_INCREMENTAL": "0"}
     return {
@@ -269,7 +273,7 @@ def collector_settings(collector):
     }
 
 
-def measure_case(compiler, output, optimization, case, warmup, runs, collector="legacy"):
+def measure_case(compiler, output, optimization, case, warmup, runs, collector="default"):
     stdin_data = (MIXED_INPUT if case == "mixed" else DEFAULT_INPUT).read_bytes()
     expected = f"{EXPECTED[case]}\n".encode()
     executable = output / f"{optimization}-{case}-precise"
@@ -505,9 +509,9 @@ def main(argv=None):
     )
     parser.add_argument(
         "--collector",
-        choices=("legacy", "generational", "incremental"),
-        default="legacy",
-        help="precise collector mode to measure (default: legacy)",
+        choices=("default", "legacy", "generational", "incremental"),
+        default="default",
+        help="precise collector mode to measure (default: compiler product settings)",
     )
     parser.add_argument("--baseline", type=Path, help="fail when metrics regress past a saved baseline")
     parser.add_argument("--save-baseline", type=Path, help="write the flattened metrics to this path")

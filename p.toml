@@ -128,10 +128,16 @@ cmds = ["scripts/test-gc-sanitizers.sh"]
 # --- Benchmarks -------------------------------------------------------------
 
 [runner.bench]
-description = "Quick precise-GC benchmark smoke matrix at -O0 and -O3"
+description = "Quick precise-GC benchmark smoke matrix at -O0 and -O3 (default collector)"
 timeout = 3600
 deps = ["build"]
 cmds = ["python3 bench/run.py target/release/vacac target/bench/quick --quick --opt O0 --opt O3"]
+
+[runner.bench-legacy]
+description = "Quick legacy full-major collector smoke benchmark (churn, mixed)"
+timeout = 1800
+deps = ["build"]
+cmds = ["python3 bench/run.py target/release/vacac target/bench/legacy --quick --collector legacy --case churn --case mixed"]
 
 [runner.bench-generational]
 description = "Quick generational-collector smoke benchmark (churn, mixed)"
@@ -179,6 +185,7 @@ timeout = 10800
 deps = [
     "test-precise",
     "bench",
+    "bench-legacy",
     "bench-generational",
     "bench-incremental",
     "examples-precise",
