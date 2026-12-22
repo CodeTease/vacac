@@ -16,21 +16,26 @@ python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench
 ```
 
 The default matrix measures every case at `-O0` and `-O3` with
-`--gc=precise --collector legacy`, which explicitly selects the full-major
-fallback. Use `--opt` or `--case` to narrow it, and `--quick` for a single
-warmup plus three measured runs:
+`--gc=precise --collector default`, which leaves `VACA_GC_*` unset so the
+workload runs with the compiler's product collector defaults (currently the
+generational nursery and incremental major cycles). Use `--opt` or `--case` to
+narrow it, and `--quick` for a single warmup plus three measured runs:
 
 ```sh
 python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --quick --opt O0 --opt O3
 python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --case churn --case mixed
+python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench-legacy --collector legacy
 python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench-gen --collector generational
 python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench-inc --collector incremental
 ```
 
-`--collector legacy` keeps the historical full-major collector; `generational`
-enables the nursery, and `incremental` enables both the nursery and sliced major
-cycles. Results record the collector in their `mode` key, so save and compare
-baselines from the same mode.
+`--collector default` follows the compiler defaults; `legacy` explicitly selects
+the historical full-major collector; `generational` enables the nursery with
+stop-the-world majors; and `incremental` enables both the nursery and sliced
+major cycles. Results record the collector in their `mode` key (`precise` for
+`legacy`, `precise-default` for the default, and `precise-<collector>` for the
+explicit generational and incremental modes), so save and compare baselines from
+the same mode.
 
 Each case is compiled and run once with `VACA_GC_STATS=1` and
 `VACA_GC_TRACE=1` to validate bookkeeping and to read the pause distribution.

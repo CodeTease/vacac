@@ -56,6 +56,9 @@ enum OutputMode {
     },
     Run,
     Check,
+    /// Internal benchmark mode: run the front end and sema without LLVM
+    /// module construction or verification.
+    CheckFrontend,
     EmitLlvm(PathBuf),
 }
 
@@ -190,6 +193,10 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
                     set_mode(&mut mode, OutputMode::Check, json)?;
                     continue;
                 }
+                Some("--check-frontend") => {
+                    set_mode(&mut mode, OutputMode::CheckFrontend, json)?;
+                    continue;
+                }
                 Some("--run") => {
                     set_mode(&mut mode, OutputMode::Run, json)?;
                     continue;
@@ -259,18 +266,28 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
     if !program_args.is_empty() && !matches!(mode, Some(OutputMode::Run)) {
         fail!("program arguments after `--` require --run");
     }
+    let check_frontend = matches!(mode, Some(OutputMode::CheckFrontend));
     let mode = match mode {
-        Some(OutputMode::Check) => {
+        Some(OutputMode::Check) | Some(OutputMode::CheckFrontend) => {
+            let flag = if check_frontend {
+                "--check-frontend"
+            } else {
+                "--check"
+            };
             if !link_objects.is_empty() || !link_search.is_empty() || !link_libs.is_empty() {
-                fail!("linker inputs cannot be used with --check");
+                fail!("linker inputs cannot be used with {flag}");
             }
             if output_was_set || object_was_set {
-                fail!("-o and --emit-obj cannot be used with --check");
+                fail!("-o and --emit-obj cannot be used with {flag}");
             }
             if optimization_level.is_some() {
-                fail!("optimization levels cannot be used with --check");
+                fail!("optimization levels cannot be used with {flag}");
             }
-            OutputMode::Check
+            if check_frontend {
+                OutputMode::CheckFrontend
+            } else {
+                OutputMode::Check
+            }
         }
         Some(OutputMode::EmitLlvm(path)) => {
             if !link_objects.is_empty() || !link_search.is_empty() || !link_libs.is_empty() {
@@ -327,7 +344,7 @@ fn set_mode(
     if mode.is_some() {
         return Err(ParseError::new(
             json,
-            "output mode options may be specified only once; --check, --run, and --emit-llvm are mutually exclusive",
+            "output mode options may be specified only once; --check, --check-frontend, --run, and --emit-llvm are mutually exclusive",
         ));
     }
     *mode = Some(new_mode);
@@ -400,7 +417,7 @@ fn reject_output_collisions(
             outputs.push(("object file", object));
         }
         OutputMode::EmitLlvm(path) => outputs.push(("LLVM IR", path.clone())),
-        OutputMode::Run | OutputMode::Check => {}
+        OutputMode::Run | OutputMode::Check | OutputMode::CheckFrontend => {}
     }
     for (kind, output) in &outputs {
         for source in &program.sources {
@@ -477,6 +494,11 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
             codegen::check(&program, precise_gc).map_err(|e| {
                 backend_diagnostic(&program, &source_path, "code generation failed", e)
             })?;
+            if !quiet {
+                println!("checked {}", source_path.display());
+            }
+        }
+        OutputMode::CheckFrontend => {
             if !quiet {
                 println!("checked {}", source_path.display());
             }

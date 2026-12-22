@@ -258,6 +258,52 @@ fn check_mode_runs_frontend_without_creating_build_artifacts() {
 }
 
 #[test]
+fn frontend_check_mode_skips_llvm_codegen() {
+    // `calloc` is accepted by sema but rejected while building the LLVM module
+    // because the precise GC runtime depends on the C library symbol. Passing
+    // this source under --check-frontend proves that codegen was skipped.
+    let source = "fn calloc(value: i64) -> i64 { value }\nfn main() -> i64 { calloc(0) }\n";
+    let (dir, result) = run_compiler_with_args(
+        source,
+        "check-frontend-mode",
+        &["--check-frontend", "--gc=precise"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("checked"));
+    assert!(!dir.join("a.out").exists());
+    assert!(!dir.join("a.o").exists());
+    let _ = fs::remove_dir_all(dir);
+
+    let (dir, result) = run_compiler_with_args(
+        source,
+        "check-frontend-mode-codegen-error",
+        &["--check", "--gc=precise"],
+    );
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("conflicts with a C library function used by the precise GC runtime")
+    );
+    let _ = fs::remove_dir_all(dir);
+
+    let (dir, result) = run_compiler_with_args(
+        "fn main() -> i64 { 0 }\n",
+        "check-frontend-mode-conflict",
+        &["--check-frontend", "-O0"],
+    );
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("optimization levels cannot be used with --check-frontend")
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn emit_llvm_writes_a_verified_llvm_ir_module() {
     let (dir, result) = run_compiler_with_args(
         "fn main() -> i64 { 0 }\n",

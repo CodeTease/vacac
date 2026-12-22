@@ -81,7 +81,7 @@ python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench
 python3 bench/run.py target/release/vacac /tmp/vaca-gc-bench --quick --opt O0 --opt O3
 ```
 
-A run can be saved with `--save-baseline` and compared later with `--baseline`; see [`bench/README.md`](../bench/README.md) for the workloads, metric definitions, and regression tolerances. The precise-GC CI job runs the quick matrix as a smoke test.
+By default the harness uses `--collector default`, leaving `VACA_GC_*` unset so it measures the compiler's product collector settings; `--collector legacy`, `generational`, and `incremental` select explicit modes. A run can be saved with `--save-baseline` and compared later with `--baseline`; see [`bench/README.md`](../bench/README.md) for the workloads, metric definitions, and regression tolerances. The precise-GC CI job runs the quick matrix as a smoke test.
 
 ## CodSpeed benchmarks
 

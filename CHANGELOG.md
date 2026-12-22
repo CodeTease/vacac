@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The GC benchmark harness now defaults to `--collector default`, which leaves
+  `VACA_GC_*` unset so measurements use the compiler's product collector
+  settings, and keeps `legacy`, `generational`, and `incremental` available as
+  explicit modes. CodSpeed now also tracks a `compile-O3/medium` build and a
+  `check-frontend/large` run using the internal `--check-frontend` mode, which
+  stops after sema without building or verifying LLVM IR.
 - Builtin and standard-library helper bodies, the non-precise allocator and
   vector runtime, and runtime exit declarations are now emitted on demand at
   the first call site instead of by module presence. Programs that do not use
