@@ -256,6 +256,65 @@ fn precise_native_pin_retains_a_managed_string_across_collections() {
 }
 
 #[test]
+fn precise_inline_vectors_avoid_their_first_buffer_allocation() {
+    for level in ["-O0", "-O3"] {
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/inline_vectors.vca"),
+            &format!("precise-inline-vectors-{level}"),
+            &["--gc=precise", level, "-o", "program"],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        let run = run_with_gc_settings(&dir.join("program"), &[]);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(run.status.success(), "{level}: {run:?}");
+    }
+}
+
+#[test]
+fn inline_vectors_work_without_precise_gc() {
+    for level in ["-O0", "-O3"] {
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/legacy_vectors.vca"),
+            &format!("inline-vectors-legacy-{level}"),
+            &["--gc=off", level, "-o", "program"],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        let run = run_with_gc_settings(&dir.join("program"), &[]);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(run.status.success(), "{level}: {run:?}");
+    }
+}
+
+#[test]
+fn precise_native_pin_retains_inline_vector_storage_across_growth() {
+    let (helper_directory, object) = build_native_pin_helper();
+    for level in ["-O0", "-O3"] {
+        let (dir, compile) = run_compiler_with_args(
+            include_str!("gc/ffi_pin_inline.vca"),
+            &format!("precise-native-pin-inline-{level}"),
+            &[
+                "--gc=precise",
+                level,
+                "--link-object",
+                object.to_str().unwrap(),
+                "-o",
+                "program",
+            ],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        for settings in [
+            &[("VACA_GC_STRESS", "1")][..],
+            &[("VACA_GC_SLICE_OBJECTS", "1"), ("VACA_GC_VERIFY", "1")][..],
+        ] {
+            let run = run_with_gc_settings(&dir.join("program"), settings);
+            assert!(run.status.success(), "{level} {settings:?}: {run:?}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    fs::remove_dir_all(helper_directory).unwrap();
+}
+
+#[test]
 fn precise_native_callback_reentry_keeps_pinned_allocations_alive() {
     let (helper_directory, object) =
         build_native_helper("pin-callback", include_str!("gc/ffi_pin_callback_helper.c"));
@@ -1439,7 +1498,7 @@ fn precise_gc_trace_reports_each_collection_and_keeps_the_exit_summary() {
         &program,
         &[
             ("VACA_GC_TRACE", "1"),
-            ("VACA_GC_MAX_HEAP", "4000"),
+            ("VACA_GC_MAX_HEAP", "3000"),
             ("VACA_GC_GENERATIONAL", "0"),
             ("VACA_GC_INCREMENTAL", "0"),
         ],

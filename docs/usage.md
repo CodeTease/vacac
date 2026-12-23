@@ -102,9 +102,11 @@ native `malloc` memory, and arbitrary raw pointers are not scanned. A typed
 string or raw pointer into a managed allocation keeps the containing allocation
 alive; that lookup covers both base and interior addresses. Pin an address with
 `vaca_gc_pin` before native code retains it past the call, and unpin it when the
-native reference is no longer needed. Vectors are non-moving until growth
-replaces their buffer, so a saved element pointer remains valid only while that
-buffer is current.
+native reference is no longer needed. Small vectors store their first elements
+inline in the vector header. Growth under an active inline pin retains and
+traces those detached inline elements until the last such pin is released, but
+a saved element pointer still does not follow the vector into its new heap
+buffer and must be reacquired after growth.
 
 ### Current scanner limits
 

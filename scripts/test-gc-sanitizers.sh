@@ -51,6 +51,7 @@ declare -A helper_source=(
     [ffi_pin_callback]=ffi_pin_callback_helper.c
     [ffi_pin_churn]=ffi_pin_helper.c
     [ffi_pin_index]=ffi_pin_helper.c
+    [ffi_pin_inline]=ffi_pin_helper.c
     [ffi_roots]=ffi_root_helper.c
     [ffi_write_barrier]=ffi_write_barrier_helper.c
     [mixed_workload]=mixed_workload_helper.c

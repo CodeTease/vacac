@@ -30,12 +30,22 @@ impl<'ctx> Codegen<'ctx> {
         let i8_type = self.context.i8_type();
         let allocate = self.byte_allocator()?;
         let exit = self.runtime_exit_function();
-        let header_type = self
-            .context
-            .struct_type(&[pointer.into(), i64_type.into(), i64_type.into()], false);
-        let vec_new = self
-            .module
-            .add_function("vaca_vec_new", pointer.fn_type(&[], false), None);
+        let inline_bytes = i8_type.array_type(32);
+        let header_type = self.context.struct_type(
+            &[
+                pointer.into(),
+                i64_type.into(),
+                i64_type.into(),
+                i64_type.into(),
+                inline_bytes.into(),
+            ],
+            false,
+        );
+        let vec_new = self.module.add_function(
+            "vaca_vec_new",
+            pointer.fn_type(&[i64_type.into()], false),
+            None,
+        );
         let entry = self.context.append_basic_block(vec_new, "entry");
         let init = self.context.append_basic_block(vec_new, "initialize");
         self.builder.position_at_end(entry);
@@ -68,14 +78,93 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_struct_gep(header_type, header, 2, "vec.capacity.field")
             .map_err(|e| e.to_string())?;
+        let stride_field = self
+            .builder
+            .build_struct_gep(header_type, header, 3, "vec.stride.field")
+            .map_err(|e| e.to_string())?;
+        let inline_field = self
+            .builder
+            .build_struct_gep(header_type, header, 4, "vec.inline.field")
+            .map_err(|e| e.to_string())?;
+        let inline_pointer = self
+            .builder
+            .build_pointer_cast(inline_field, pointer, "vec.inline.pointer")
+            .map_err(|e| e.to_string())?;
+        let stride = vec_new
+            .get_nth_param(0)
+            .ok_or("missing vector element stride")?
+            .into_int_value();
+        let nonzero = self
+            .builder
+            .build_int_compare(
+                IntPredicate::UGT,
+                stride,
+                i64_type.const_zero(),
+                "vec.stride.nonzero",
+            )
+            .map_err(|e| e.to_string())?;
+        let small = self
+            .builder
+            .build_int_compare(
+                IntPredicate::ULE,
+                stride,
+                i64_type.const_int(32, false),
+                "vec.stride.inline",
+            )
+            .map_err(|e| e.to_string())?;
+        let inline_storage = self
+            .builder
+            .build_and(nonzero, small, "vec.use.inline")
+            .map_err(|e| e.to_string())?;
+        let safe_stride = self
+            .builder
+            .build_select(
+                nonzero,
+                stride,
+                i64_type.const_int(1, false),
+                "vec.safe.stride",
+            )
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let inline_capacity = self
+            .builder
+            .build_int_unsigned_div(
+                i64_type.const_int(32, false),
+                safe_stride,
+                "vec.inline.capacity",
+            )
+            .map_err(|e| e.to_string())?;
+        let capacity = self
+            .builder
+            .build_select(
+                inline_storage,
+                inline_capacity,
+                i64_type.const_zero(),
+                "vec.initial.capacity",
+            )
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let data = self
+            .builder
+            .build_select(
+                inline_storage,
+                inline_pointer,
+                pointer.const_null(),
+                "vec.initial.data",
+            )
+            .map_err(|e| e.to_string())?
+            .into_pointer_value();
         self.builder
-            .build_store(data_field, pointer.const_null())
+            .build_store(data_field, data)
             .map_err(|e| e.to_string())?;
         self.builder
             .build_store(length_field, i64_type.const_zero())
             .map_err(|e| e.to_string())?;
         self.builder
-            .build_store(capacity_field, i64_type.const_zero())
+            .build_store(capacity_field, capacity)
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(stride_field, stride)
             .map_err(|e| e.to_string())?;
         self.builder
             .build_return(Some(&header))
@@ -233,11 +322,42 @@ impl<'ctx> Codegen<'ctx> {
             .build_load(pointer, data_ptr, "vec.old.data")
             .map_err(|e| e.to_string())?
             .into_pointer_value();
+        let inline_field = self
+            .builder
+            .build_struct_gep(header_type, header, 4, "vec.inline.field")
+            .map_err(|e| e.to_string())?;
+        let inline_pointer = self
+            .builder
+            .build_pointer_cast(inline_field, pointer, "vec.inline.pointer")
+            .map_err(|e| e.to_string())?;
+        let old_inline = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                self.builder
+                    .build_ptr_to_int(old_data, i64_type, "vec.old.inline.address")
+                    .map_err(|e| e.to_string())?,
+                self.builder
+                    .build_ptr_to_int(inline_pointer, i64_type, "vec.inline.address")
+                    .map_err(|e| e.to_string())?,
+                "vec.old.inline",
+            )
+            .map_err(|e| e.to_string())?;
+        let allocation_previous = self
+            .builder
+            .build_select(
+                old_inline,
+                pointer.const_null(),
+                old_data,
+                "vec.allocation.previous",
+            )
+            .map_err(|e| e.to_string())?
+            .into_pointer_value();
         let new_data = self
             .builder
             .build_call(
                 allocate,
-                &[old_data.into(), allocation_size.into()],
+                &[allocation_previous.into(), allocation_size.into()],
                 "vec.allocation",
             )
             .map_err(|e| e.to_string())?
@@ -245,6 +365,28 @@ impl<'ctx> Codegen<'ctx> {
             .basic()
             .ok_or("allocator returned void")?
             .into_pointer_value();
+        let copy_inline = self.context.append_basic_block(push, "vec.copy.inline");
+        let resized = self.context.append_basic_block(push, "vec.resized");
+        self.builder
+            .build_conditional_branch(old_inline, copy_inline, resized)
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(copy_inline);
+        let inline_bytes = self
+            .builder
+            .build_int_mul(len, safe_element_size, "vec.inline.bytes")
+            .map_err(|e| e.to_string())?;
+        let memcpy = self.memcpy_function();
+        self.builder
+            .build_call(
+                memcpy,
+                &[new_data.into(), old_data.into(), inline_bytes.into()],
+                "vec.copy.inline",
+            )
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unconditional_branch(resized)
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(resized);
         self.builder
             .build_store(data_ptr, new_data)
             .map_err(|e| e.to_string())?;

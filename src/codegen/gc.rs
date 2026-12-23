@@ -34,7 +34,10 @@ impl<'ctx> Codegen<'ctx> {
                 "vaca_gc_bytes",
                 ptr.fn_type(&[ptr.into(), int.into()], false),
             ),
-            ("vaca_gc_vec_new", ptr.fn_type(&[ptr.into()], false)),
+            (
+                "vaca_gc_vec_new",
+                ptr.fn_type(&[ptr.into(), int.into()], false),
+            ),
             (
                 "vaca_gc_vec_push",
                 void.fn_type(&[ptr.into(), ptr.into(), int.into(), int.into()], false),
