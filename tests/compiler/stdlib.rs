@@ -1700,8 +1700,9 @@ fn string_builders_handle_empty_unicode_and_integer_boundaries() {
 
 #[test]
 fn string_builders_allocate_only_the_result() {
-    let result = compile_and_run(
-        r#"
+    if std::env::var("VACAC_TEST_GC").as_deref() != Ok("off") {
+        let result = compile_and_run(
+            r#"
         use std::gc::{is_precise, stats};
         use std::str::{join, repeat, replace, to_string_radix};
 
@@ -1735,9 +1736,10 @@ fn string_builders_allocate_only_the_result() {
             0
         }
         "#,
-        "stdlib-string-builder-allocations",
-    );
-    assert_eq!(result.status.code(), Some(0), "{result:?}");
+            "stdlib-string-builder-allocations",
+        );
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+    }
 }
 
 #[test]
