@@ -4,6 +4,9 @@ use std::vec::vec_clear;
 extern "C" fn native_pin_slot(slot: *const str) -> unit;
 extern "C" fn native_pinned_slot_text() -> str;
 extern "C" fn native_unpin_slot() -> unit;
+extern "C" fn native_pin_slot_at(slot: *const str, index: i64) -> unit;
+extern "C" fn native_pinned_slot_text_at(index: i64) -> str;
+extern "C" fn native_unpin_slot_at(index: i64) -> unit;
 
 fn main() -> i64 {
     collect();
@@ -51,5 +54,43 @@ fn main() -> i64 {
     native_unpin_slot();
     collect();
     if weak_is_alive(truncated_weak) { return 7; }
+
+    let cleared = "cleared:" + "inline";
+    const cleared_weak = weak_new(cleared);
+    const clear_values: Vec<str> = vec_new();
+    vec_push(clear_values, cleared);
+    cleared = "";
+    vec_clear(clear_values);
+    collect();
+    if weak_is_alive(cleared_weak) { return 8; }
+
+    let first = "multiple:" + "first";
+    let second = "multiple:" + "second";
+    const first_weak = weak_new(first);
+    const second_weak = weak_new(second);
+    const multiple: Vec<str> = vec_new();
+    vec_push(multiple, "head:" + "inline");
+    vec_push(multiple, first);
+    vec_push(multiple, second);
+    native_pin_slot_at(&raw const multiple[1], 0);
+    native_pin_slot_at(&raw const multiple[2], 1);
+    first = "";
+    second = "";
+    vec_push(multiple, "tail:" + "inline");
+    vec_push(multiple, "grown:" + "inline");
+    if len(multiple) != 5 || multiple[4] != "grown:inline" { return 9; }
+    vec_clear(multiple);
+    collect();
+    if !weak_is_alive(first_weak) { return 10; }
+    if !weak_is_alive(second_weak) { return 11; }
+    if native_pinned_slot_text_at(0) != "multiple:first" { return 12; }
+    if native_pinned_slot_text_at(1) != "multiple:second" { return 13; }
+    native_unpin_slot_at(0);
+    collect();
+    if !weak_is_alive(second_weak) { return 14; }
+    if native_pinned_slot_text_at(1) != "multiple:second" { return 15; }
+    native_unpin_slot_at(1);
+    collect();
+    if weak_is_alive(first_weak) || weak_is_alive(second_weak) { return 16; }
     0
 }

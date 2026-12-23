@@ -1,4 +1,5 @@
 use std::gc::{collect, stats};
+use std::vec::{vec_clear, vec_pop};
 
 struct Wide {
     a: i64,
@@ -83,5 +84,16 @@ fn main() -> i64 {
     const small: Vec<i64> = vec_new();
     if stats().live_bytes - small_before != 112 { return 20; }
     if len(small) != 0 { return 21; }
+
+    const stack: Vec<i64> = vec_new();
+    vec_push(stack, 11);
+    vec_push(stack, 22);
+    const popped = match vec_pop(stack) {
+        Some(value) => { value },
+        None => { 0 },
+    };
+    if popped != 22 || len(stack) != 1 || stack[0] != 11 { return 22; }
+    vec_clear(stack);
+    if len(stack) != 0 { return 23; }
     0
 }
