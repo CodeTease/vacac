@@ -36,7 +36,8 @@ struct vaca_gc_root {
 };
 
 /* The mark bit shares the pin word so the header stays 48 bytes: list link,
- * scanner, payload size, element count, element stride, and pins/flags. */
+ * scanner, payload size, element count (inline-vector pin metadata for vector
+ * headers), element stride, and pins/flags. */
 typedef struct Object {
     struct Object *next;
     Scanner scan;
@@ -75,6 +76,16 @@ static size_t object_pin_count(const Object *object) {
 #define VECTOR_INLINE_CAPACITY(stride) \
     ((stride) && (stride) <= VECTOR_INLINE_BYTES \
          ? VECTOR_INLINE_BYTES / (stride) : 0)
+/* Vector headers reuse Object.count for inline-pin metadata: the low byte
+ * holds the frozen inline slot count and the remaining bits hold the number
+ * of native pins into the inline generation. */
+#define VECTOR_FROZEN_BITS 8
+#define VECTOR_FROZEN_MASK (((size_t)1 << VECTOR_FROZEN_BITS) - 1)
+#define VECTOR_PIN_UNIT ((size_t)1 << VECTOR_FROZEN_BITS)
+#define VECTOR_PIN_MAX (SIZE_MAX / VECTOR_PIN_UNIT)
+
+_Static_assert(VECTOR_INLINE_BYTES <= VECTOR_FROZEN_MASK,
+               "frozen inline slot count must fit in its metadata field");
 
 /* The first three fields are also read directly by generated LLVM code.
  * The owning Object's stride field holds the vector element stride. */
@@ -85,16 +96,16 @@ typedef struct {
 } Vector;
 
 /* Only vectors whose elements fit inline carry this extension. Wide-element
- * vectors allocate just the base Vector header. `inline_pins` keeps a
- * detached inline generation alive when native code pins an element across
- * growth or truncation. */
+ * vectors allocate just the base Vector header. The owning Object's count
+ * field keeps a detached inline generation alive when native code pins an
+ * element across growth or truncation. */
 typedef struct {
     Vector base;
     _Alignas(max_align_t) unsigned char inline_data[VECTOR_INLINE_BYTES];
-    size_t inline_pins;
-    uint64_t inline_frozen;
 } InlineVector;
 
+_Static_assert(sizeof(InlineVector) == sizeof(Vector) + VECTOR_INLINE_BYTES,
+               "inline vector header must not carry additional metadata");
 _Static_assert(offsetof(InlineVector, inline_data) % _Alignof(max_align_t) == 0,
                "inline vector storage must preserve maximum alignment");
 
@@ -1295,6 +1306,31 @@ static uint64_t vector_stride(const Vector *vector) {
     return (uint64_t)header(vector)->stride;
 }
 
+static uint64_t vector_inline_frozen(const Object *object) {
+    return (uint64_t)(object->count & VECTOR_FROZEN_MASK);
+}
+
+static size_t vector_inline_pins(const Object *object) {
+    return object->count >> VECTOR_FROZEN_BITS;
+}
+
+static void vector_set_inline_frozen(Object *object, uint64_t frozen) {
+    assert(frozen <= VECTOR_INLINE_BYTES);
+    object->count = (object->count & ~VECTOR_FROZEN_MASK) | (size_t)frozen;
+}
+
+static void vector_add_inline_pin(Object *object) {
+    if (vector_inline_pins(object) == VECTOR_PIN_MAX) {
+        gc_fatal("pin", "inline vector pin count overflow");
+    }
+    object->count += VECTOR_PIN_UNIT;
+}
+
+static void vector_remove_inline_pin(Object *object) {
+    assert(vector_inline_pins(object));
+    object->count -= VECTOR_PIN_UNIT;
+}
+
 static int vector_uses_inline_storage(const Vector *vector) {
     const Object *object = header(vector);
     if (!VECTOR_INLINE_CAPACITY(object->stride)) {
@@ -1338,17 +1374,14 @@ void vaca_gc_pin(const void *pointer) {
         }
         object->pins_and_flags += OBJECT_PIN_UNIT;
         if (vector_pointer_is_inline(object, pointer)) {
-            InlineVector *vector = (InlineVector *)object->data;
+            const InlineVector *vector = (const InlineVector *)object->data;
             /* A pointer into an inline generation is valid either while it is
              * current or while a detached snapshot is already retained. A
              * stale pointer after the snapshot was cleared gets only the
              * usual allocation pin. */
             if (vector->base.data == vector->inline_data
-                || vector->inline_frozen) {
-                if (vector->inline_pins == SIZE_MAX) {
-                    gc_fatal("pin", "inline vector pin count overflow");
-                }
-                ++vector->inline_pins;
+                || vector_inline_frozen(object)) {
+                vector_add_inline_pin(object);
             }
         }
     }
@@ -1360,14 +1393,16 @@ void vaca_gc_unpin(const void *pointer) {
         assert(object_pin_count(object));
         if (vector_pointer_is_inline(object, pointer)) {
             InlineVector *vector = (InlineVector *)object->data;
-            if (vector->inline_pins) {
-                --vector->inline_pins;
-                if (!vector->inline_pins && vector->inline_frozen) {
-                    uint64_t keep = vector->base.data == vector->inline_data
-                        ? vector->base.length : 0;
-                    vector_clear_inline(vector, object->stride, keep,
-                                        vector->inline_frozen);
-                    vector->inline_frozen = 0;
+            if (vector_inline_pins(object)) {
+                vector_remove_inline_pin(object);
+                if (!vector_inline_pins(object)) {
+                    uint64_t frozen = vector_inline_frozen(object);
+                    if (frozen) {
+                        uint64_t keep = vector->base.data == vector->inline_data
+                            ? vector->base.length : 0;
+                        vector_clear_inline(vector, object->stride, keep, frozen);
+                        vector_set_inline_frozen(object, 0);
+                    }
                 }
             }
         }
@@ -1601,10 +1636,17 @@ static void adapt_pacing(size_t live_before, size_t freed_bytes,
 }
 
 static void scan_object(Object *object) {
-    if (object->scan) {
-        for (size_t i = 0; i < object->count; ++i) {
-            object->scan(object->data + i * object->stride);
-        }
+    if (!object->scan) {
+        return;
+    }
+    if (object->pins_and_flags & OBJECT_VECTOR) {
+        /* Vector headers store inline-pin metadata in count instead of a
+         * scanner element count. The header scanner walks the vector once. */
+        object->scan(object->data);
+        return;
+    }
+    for (size_t i = 0; i < object->count; ++i) {
+        object->scan(object->data + i * object->stride);
     }
 }
 
@@ -2408,10 +2450,11 @@ static void scan_vector(const void *address) {
     const Object *object = header(vector);
     const InlineVector *inline_vector = VECTOR_INLINE_CAPACITY(object->stride)
         ? (const InlineVector *)vector : NULL;
+    uint64_t frozen = inline_vector ? vector_inline_frozen(object) : 0;
     if (inline_vector && vector->data == inline_vector->inline_data) {
         uint64_t count = vector->length;
-        if (inline_vector->inline_frozen > count) {
-            count = inline_vector->inline_frozen;
+        if (frozen > count) {
+            count = frozen;
         }
         scan_inline_vector(inline_vector, count);
         return;
@@ -2419,8 +2462,8 @@ static void scan_vector(const void *address) {
     if (vector->data) {
         vaca_gc_mark(vector->data);
     }
-    if (inline_vector && inline_vector->inline_frozen) {
-        scan_inline_vector(inline_vector, inline_vector->inline_frozen);
+    if (inline_vector && frozen) {
+        scan_inline_vector(inline_vector, frozen);
     }
 }
 
@@ -2446,6 +2489,7 @@ Vector *vaca_gc_vec_new(Scanner element, uint64_t stride) {
     Object *object = allocate(header_size, scan_vector, NULL, NULL,
                               OBJECT_VECTOR);
     object->stride = (size_t)stride;
+    object->count = 0;
     if (capacity) {
         InlineVector *vector = (InlineVector *)object->data;
         *vector = (InlineVector){
@@ -2493,16 +2537,16 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
             }
         }
         if (inline_storage) {
-            if (inline_vector->inline_pins) {
+            if (vector_inline_pins(handle)) {
                 /* Native code still holds an address in this inline
                  * generation. Treat it like a detached pinned buffer until
                  * the last inline pin is released. */
-                if (inline_vector->inline_frozen < vector->length) {
-                    inline_vector->inline_frozen = vector->length;
+                if (vector_inline_frozen(handle) < vector->length) {
+                    vector_set_inline_frozen(handle, vector->length);
                 }
                 if (generational && vector->scan_element
                     && (handle->pins_and_flags & OBJECT_OLD)) {
-                    uint64_t frozen = inline_vector->inline_frozen;
+                    uint64_t frozen = vector_inline_frozen(handle);
                     for (uint64_t i = 0; i < frozen; ++i) {
                         remember_slot(inline_vector->inline_data + i * stride,
                                       vector->scan_element);
@@ -2511,7 +2555,7 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
             } else {
                 memset(inline_vector->inline_data, 0,
                        sizeof(inline_vector->inline_data));
-                inline_vector->inline_frozen = 0;
+                vector_set_inline_frozen(handle, 0);
             }
         }
         vector->data = buffer->data;
@@ -2542,17 +2586,17 @@ void vaca_gc_vec_truncate(Vector *vector, uint64_t length) {
     if (vector_uses_inline_storage(vector)) {
         InlineVector *inline_vector = (InlineVector *)vector;
         if (length < vector->length) {
-            if (inline_vector->inline_pins) {
+            if (vector_inline_pins(handle)) {
                 /* A native pin may still read a truncated inline slot. Keep
                  * the pre-truncation generation traced until the last pin is
                  * released instead of clearing slots under the pointer. */
-                if (inline_vector->inline_frozen < vector->length) {
-                    inline_vector->inline_frozen = vector->length;
+                if (vector_inline_frozen(handle) < vector->length) {
+                    vector_set_inline_frozen(handle, vector->length);
                 }
             } else {
                 vector_clear_inline(inline_vector, handle->stride, length,
                                     vector->length);
-                inline_vector->inline_frozen = 0;
+                vector_set_inline_frozen(handle, 0);
             }
         }
     } else if (vector->data) {

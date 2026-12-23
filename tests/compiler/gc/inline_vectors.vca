@@ -78,5 +78,10 @@ fn main() -> i64 {
     vec_push(medium32, Medium32 { a: 13, b: 14, c: 15, d: 16 });
     if stats().growths - medium32_growths != 1 { return 16; }
     if len(medium32) != 4 || medium32[3].d != 16 { return 17; }
+
+    const small_before = stats().live_bytes;
+    const small: Vec<i64> = vec_new();
+    if stats().live_bytes - small_before != 112 { return 20; }
+    if len(small) != 0 { return 21; }
     0
 }
