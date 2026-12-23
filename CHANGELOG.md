@@ -21,9 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The GC benchmark harness now defaults to `--collector default`, which leaves
   `VACA_GC_*` unset so measurements use the compiler's product collector
   settings, and keeps `legacy`, `generational`, and `incremental` available as
-  explicit modes. CodSpeed now also tracks a `compile-O3/medium` build and a
+  explicit modes. CodSpeed now also tracks a `compile-O3/medium` build, a
   `check-frontend/large` run using the internal `--check-frontend` mode, which
-  stops after sema without building or verifying LLVM IR.
+  stops after sema without building or verifying LLVM IR, and a `vectors`
+  runtime workload covering 24- and 32-byte element vectors and managed pushes.
 - Builtin and standard-library helper bodies, the non-precise allocator and
   vector runtime, and runtime exit declarations are now emitted on demand at
   the first call site instead of by module presence. Programs that do not use
@@ -38,9 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   32-byte buffer. This removes libc formatting overhead and lets short integer
   strings use a smaller GC size class; floating-point formatting still uses
   `snprintf`.
-- `vec_push` on scalar-element vectors now inlines the append fast path
-  instead of calling the runtime for every push. Managed-element vectors keep
-  the runtime barrier path, and growth still goes through the runtime.
+- Vectors store up to 32 bytes of elements inline in their header, avoiding
+  the first separate element-buffer allocation. Wide-element vectors allocate
+  only the base header, and the first heap growth keeps the historical
+  four-element minimum. Inline vector headers pack pin metadata into the
+  existing object header, and scalar vectors skip clearing abandoned inline
+  slots. Both precise and `--gc=off` runtimes use the inline layout.
+- `vec_push` now inlines the no-growth append fast path for scalar and managed
+  elements. Scalar appends store directly; managed appends store directly and
+  commit write barriers and buffer element counts through a runtime helper.
+  Growth and overflow checks still go through the runtime.
 - LLVM optimization pipelines no longer verify the module after every pass.
   The module is still verified once after the pipeline, and `-O1`/`-O2`/`-O3`
   compile time is now roughly linear in input size instead of superlinear.

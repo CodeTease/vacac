@@ -110,10 +110,15 @@ allocation safepoints, resuming large vector-buffer scans at element
 boundaries. Setting either variable to `0` selects the legacy path. Write
 barriers are emitted from `src/codegen/places.rs` and closure initialization;
 vector push/growth barriers live in the runtime. Vectors store up to 32 bytes of
-elements inline in their header; runtime scanners and barriers use the header
-as owner for inline storage. Growth under an active native pin retains a
-detached inline generation until unpin. Both GC modes implement the same
-inline layout, while `--gc=off` omits scanners and pin retention. `src/codegen/gc.rs` generates
+elements inline in their header; wider elements allocate only the base vector header.
+Runtime scanners and barriers use the header as owner for inline storage.
+Growth or truncation under an active native pin retains a detached inline
+generation until the last pin is released. Inline pin metadata reuses the
+vector header's `Object.count` field, so `scan_object` scans vector headers once
+via `OBJECT_VECTOR`. Both GC modes implement the same inline layout, while
+`--gc=off` omits scanners and pin retention. Scalar and managed `vec_push` calls
+inline the no-growth path; managed appends commit barriers and buffer counts
+through `vaca_gc_vec_push_commit`. `src/codegen/gc.rs` generates
 the typed scanners and root metadata that the C runtime walks, and
 `runtime/vaca_gc.h` exposes pins, native root scopes, and the native write
 barrier. Standard-library growable byte buffers push a native root slot for the
