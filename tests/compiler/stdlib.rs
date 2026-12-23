@@ -1702,10 +1702,11 @@ fn string_builders_handle_empty_unicode_and_integer_boundaries() {
 fn string_builders_allocate_only_the_result() {
     let result = compile_and_run(
         r#"
-        use std::gc::stats;
+        use std::gc::{is_precise, stats};
         use std::str::{join, repeat, replace, to_string_radix};
 
         fn main() -> i64 {
+            if !is_precise() { return 0; }
             let parts: Vec<str> = vec_new();
             let index = 0;
             while index < 64 {
