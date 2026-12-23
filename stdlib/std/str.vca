@@ -155,26 +155,28 @@ pub fn to_string_radix(value: i64, radix: i64) -> Option<str> {
     let digits = "0123456789abcdefghijklmnopqrstuvwxyz";
     let negative = value < 0;
     let number = if negative { value } else { -value };
-    let pieces: Vec<str> = vec_new();
+    let digit_count = 0;
+    let remaining = number;
+    while remaining != 0 {
+        digit_count = digit_count + 1;
+        remaining = remaining / radix;
+    }
+    let total = digit_count;
+    if negative {
+        total = total + 1;
+    }
+    let result = __std_str_alloc(total);
+    let position = total;
     while number != 0 {
         let digit = -(number % radix);
-        let piece = match slice(digits, digit, digit + 1) {
-            Some(value) => { value },
-            None => { "" },
-        };
-        if str_len(piece) == 0 {
-            return None;
-        }
-        vec_push(pieces, piece);
+        position = position - 1;
+        __std_str_copy(result, position, total, digits, digit, 36, 1);
         number = number / radix;
     }
-    let result = "";
-    let index = len(pieces) - 1;
-    while index >= 0 {
-        result = result + pieces[index];
-        index = index - 1;
+    if negative {
+        __std_str_copy(result, 0, total, "-", 0, 1, 1);
     }
-    if negative { Some("-" + result) } else { Some(result) }
+    Some(result)
 }
 
 pub fn is_empty(value: str) -> bool {
@@ -285,13 +287,33 @@ pub fn split_whitespace(value: str) -> Vec<str> {
 }
 
 pub fn join(parts: Vec<str>, separator: str) -> str {
-    let result = "";
+    let part_count = len(parts);
+    if part_count == 0 {
+        return "";
+    }
+    let separator_length = str_len(separator);
+    let total = 0;
     let index = 0;
-    for part in parts {
+    while index < part_count {
         if index > 0 {
-            result = result + separator;
+            total = total + separator_length;
         }
-        result = result + part;
+        let part = parts[index];
+        total = total + str_len(part);
+        index = index + 1;
+    }
+    let result = __std_str_alloc(total);
+    let cursor = 0;
+    index = 0;
+    while index < part_count {
+        if index > 0 && separator_length > 0 {
+            __std_str_copy(result, cursor, total, separator, 0, separator_length, separator_length);
+            cursor = cursor + separator_length;
+        }
+        let part = parts[index];
+        let part_length = str_len(part);
+        __std_str_copy(result, cursor, total, part, 0, part_length, part_length);
+        cursor = cursor + part_length;
         index = index + 1;
     }
     result
@@ -303,25 +325,41 @@ pub fn replace(value: str, from: str, to: str) -> str {
         return value;
     }
     let length = str_len(value);
-    let result = "";
-    let start = 0;
+    let to_length = str_len(to);
+    let scan = 0;
+    let total = 0;
     while true {
-        let found = match find(value, from, start) {
-            Some(index) => { index },
-            None => { -1 },
-        };
+        let found = __std_str_find(value, from, scan);
         if found < 0 {
-            match slice(value, start, length) {
-                Some(tail) => { result = result + tail; () },
-                None => { () },
-            };
             break;
         }
-        match slice(value, start, found) {
-            Some(before) => { result = result + before + to; () },
-            None => { result = result + to; () },
-        };
-        start = found + from_length;
+        total = total + (found - scan);
+        total = total + to_length;
+        scan = found + from_length;
+    }
+    total = total + (length - scan);
+    let result = __std_str_alloc(total);
+    let cursor = 0;
+    scan = 0;
+    while true {
+        let found = __std_str_find(value, from, scan);
+        if found < 0 {
+            break;
+        }
+        let gap = found - scan;
+        if gap > 0 {
+            __std_str_copy(result, cursor, total, value, scan, length, gap);
+            cursor = cursor + gap;
+        }
+        if to_length > 0 {
+            __std_str_copy(result, cursor, total, to, 0, to_length, to_length);
+            cursor = cursor + to_length;
+        }
+        scan = found + from_length;
+    }
+    let tail = length - scan;
+    if tail > 0 {
+        __std_str_copy(result, cursor, total, value, scan, length, tail);
     }
     result
 }
@@ -371,13 +409,20 @@ pub fn repeat(value: str, count: i64) -> Option<str> {
     if count < 0 {
         return None;
     }
-    if count == 0 || str_len(value) == 0 {
+    let value_length = str_len(value);
+    if count == 0 || value_length == 0 {
         return Some("");
     }
-    let result = "";
+    if value_length > 9223372036854775806 / count {
+        return None;
+    }
+    let total = value_length * count;
+    let result = __std_str_alloc(total);
+    let cursor = 0;
     let index = 0;
     while index < count {
-        result = result + value;
+        __std_str_copy(result, cursor, total, value, 0, value_length, value_length);
+        cursor = cursor + value_length;
         index = index + 1;
     }
     Some(result)
