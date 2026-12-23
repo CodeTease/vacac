@@ -1,0 +1,28 @@
+struct Wide {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+}
+
+fn main() -> i64 {
+    const values: Vec<i64> = vec_new();
+    for i in 0..9 {
+        vec_push(values, i);
+    }
+    if len(values) != 9 || values[8] != 8 { return 1; }
+
+    const texts: Vec<str> = vec_new();
+    for i in 0..6 {
+        vec_push(texts, "legacy:" + "vector");
+    }
+    if len(texts) != 6 || texts[5] != "legacy:vector" { return 2; }
+
+    const wide: Vec<Wide> = vec_new();
+    for i in 0..6 {
+        vec_push(wide, Wide { a: i, b: i + 1, c: i + 2, d: i + 3, e: i + 4 });
+    }
+    if len(wide) != 6 || wide[5].e != 9 { return 3; }
+    0
+}

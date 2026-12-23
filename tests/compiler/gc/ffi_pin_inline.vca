@@ -1,0 +1,55 @@
+use std::gc::collect;
+use std::vec::vec_clear;
+
+extern "C" fn native_pin_slot(slot: *const str) -> unit;
+extern "C" fn native_pinned_slot_text() -> str;
+extern "C" fn native_unpin_slot() -> unit;
+
+fn main() -> i64 {
+    collect();
+
+    let text = "pinned:" + "inline";
+    const weak = weak_new(text);
+    let values: Vec<str> = vec_new();
+    vec_push(values, text);
+    native_pin_slot(&raw const values[0]);
+    text = "";
+    for i in 0..4 {
+        vec_push(values, "inline:" + "filler");
+    }
+    vec_clear(values);
+    collect();
+    if !weak_is_alive(weak) { return 1; }
+    if native_pinned_slot_text() != "pinned:inline" { return 2; }
+    native_unpin_slot();
+    collect();
+    if weak_is_alive(weak) { return 3; }
+
+    let dropped = "discarded:" + "inline";
+    const dropped_weak = weak_new(dropped);
+    const other: Vec<str> = vec_new();
+    vec_push(other, dropped);
+    dropped = "";
+    for i in 0..4 {
+        vec_push(other, "discard:" + "filler");
+    }
+    vec_clear(other);
+    collect();
+    if weak_is_alive(dropped_weak) { return 4; }
+
+    let truncated = "truncated:" + "inline";
+    const truncated_weak = weak_new(truncated);
+    const pinned: Vec<str> = vec_new();
+    vec_push(pinned, "head:" + "inline");
+    vec_push(pinned, truncated);
+    native_pin_slot(&raw const pinned[1]);
+    truncated = "";
+    vec_clear(pinned);
+    collect();
+    if !weak_is_alive(truncated_weak) { return 5; }
+    if native_pinned_slot_text() != "truncated:inline" { return 6; }
+    native_unpin_slot();
+    collect();
+    if weak_is_alive(truncated_weak) { return 7; }
+    0
+}

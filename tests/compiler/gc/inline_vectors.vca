@@ -1,0 +1,48 @@
+use std::gc::{collect, stats};
+
+struct Wide {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+}
+
+fn main() -> i64 {
+    collect();
+
+    const before = stats().allocations;
+    const values: Vec<i64> = vec_new();
+    for i in 0..4 {
+        vec_push(values, i);
+    }
+    if stats().allocations - before != 1 { return 1; }
+    if len(values) != 4 { return 2; }
+
+    const growths = stats().growths;
+    vec_push(values, 4);
+    if stats().growths != growths + 1 { return 3; }
+    if len(values) != 5 { return 4; }
+    if values[0] != 0 || values[4] != 4 { return 5; }
+
+    const managed_before = stats().allocations;
+    const texts: Vec<str> = vec_new();
+    for i in 0..4 {
+        vec_push(texts, "inline");
+    }
+    if stats().allocations - managed_before != 1 { return 6; }
+    vec_push(texts, "inline");
+    if stats().allocations - managed_before != 2 { return 7; }
+    if len(texts) != 5 { return 8; }
+
+    const wide_before = stats().live_bytes;
+    const wide: Vec<Wide> = vec_new();
+    if stats().live_bytes - wide_before > 80 { return 12; }
+    for i in 0..6 {
+        vec_push(wide, Wide { a: i, b: i + 1, c: i + 2, d: i + 3, e: i + 4 });
+    }
+    if len(wide) != 6 { return 9; }
+    if wide[5].a != 5 || wide[5].e != 9 { return 10; }
+    if wide[0].a != 0 || wide[4].d != 7 { return 11; }
+    0
+}

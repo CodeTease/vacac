@@ -109,7 +109,11 @@ worklist is a reusable metadata buffer rather than an intrusive object field.
 allocation safepoints, resuming large vector-buffer scans at element
 boundaries. Setting either variable to `0` selects the legacy path. Write
 barriers are emitted from `src/codegen/places.rs` and closure initialization;
-vector push/growth barriers live in the runtime. `src/codegen/gc.rs` generates
+vector push/growth barriers live in the runtime. Vectors store up to 32 bytes of
+elements inline in their header; runtime scanners and barriers use the header
+as owner for inline storage. Growth under an active native pin retains a
+detached inline generation until unpin. Both GC modes implement the same
+inline layout, while `--gc=off` omits scanners and pin retention. `src/codegen/gc.rs` generates
 the typed scanners and root metadata that the C runtime walks, and
 `runtime/vaca_gc.h` exposes pins, native root scopes, and the native write
 barrier. Standard-library growable byte buffers push a native root slot for the

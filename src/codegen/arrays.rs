@@ -81,14 +81,15 @@ impl<'ctx> Codegen<'ctx> {
                     format!("`vec_new` expects 0 arguments, got {}", args.len()),
                 ));
             }
-            let _element_size = self
-                .vector_element_byte_size(ValueType::from(self.vector_shapes[vector_id].element))?;
-            let args = if self.precise_gc {
-                let scanner = self.gc_scanner(self.vector_shapes[vector_id].element.into())?;
+            let element_type = ValueType::from(self.vector_shapes[vector_id].element);
+            let stride = self.vector_element_size(element_type)?;
+            let mut args = if self.precise_gc {
+                let scanner = self.gc_scanner(element_type)?;
                 vec![self.gc_scanner_pointer(scanner).into()]
             } else {
                 Vec::new()
             };
+            args.push(stride.into());
             let function = self.vector_runtime("new")?;
             let value = self
                 .builder
