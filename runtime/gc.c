@@ -1295,13 +1295,14 @@ static int vector_pointer_is_inline(const Object *object, const void *pointer) {
     return address >= start && address - start < sizeof(vector->inline_data);
 }
 
-static void vector_clear_inline(Vector *vector, uint64_t count) {
-    if (!count || !vector->stride) {
+static void vector_clear_inline(Vector *vector, uint64_t start, uint64_t end) {
+    if (end <= start || !vector->stride) {
         return;
     }
     uint64_t capacity = VECTOR_INLINE_CAPACITY(vector->stride);
-    assert(count <= capacity);
-    memset(vector->inline_data, 0, (size_t)(count * vector->stride));
+    assert(end <= capacity);
+    memset(vector->inline_data + start * vector->stride, 0,
+           (size_t)((end - start) * vector->stride));
 }
 
 void vaca_gc_pin(const void *pointer) {
@@ -1339,9 +1340,10 @@ void vaca_gc_unpin(const void *pointer) {
             Vector *vector = (Vector *)object->data;
             if (vector->inline_pins) {
                 --vector->inline_pins;
-                if (!vector->inline_pins && vector->data != vector->inline_data
-                    && vector->inline_frozen) {
-                    vector_clear_inline(vector, vector->inline_frozen);
+                if (!vector->inline_pins && vector->inline_frozen) {
+                    uint64_t keep = vector->data == vector->inline_data
+                        ? vector->length : 0;
+                    vector_clear_inline(vector, keep, vector->inline_frozen);
                     vector->inline_frozen = 0;
                 }
             }
@@ -2378,7 +2380,11 @@ static void scan_inline_vector(const Vector *vector, uint64_t count) {
 static void scan_vector(const void *address) {
     const Vector *vector = address;
     if (vector->data == vector->inline_data) {
-        scan_inline_vector(vector, vector->length);
+        uint64_t count = vector->length;
+        if (vector->inline_frozen > count) {
+            count = vector->inline_frozen;
+        }
+        scan_inline_vector(vector, count);
         return;
     }
     if (vector->data) {
@@ -2439,7 +2445,9 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
                 /* Native code still holds an address in this inline
                  * generation. Treat it like a detached pinned buffer until
                  * the last inline pin is released. */
-                vector->inline_frozen = vector->length;
+                if (vector->inline_frozen < vector->length) {
+                    vector->inline_frozen = vector->length;
+                }
                 if (generational && vector->scan_element
                     && (handle->pins_and_flags & OBJECT_OLD)) {
                     for (uint64_t i = 0; i < vector->length; ++i) {
@@ -2477,9 +2485,18 @@ void vaca_gc_vec_truncate(Vector *vector, uint64_t length) {
         gc_fatal("vec_truncate", "vector truncation length is invalid");
     }
     if (vector->data == vector->inline_data) {
-        if (!vector->inline_pins && length < vector->length && vector->stride) {
-            memset(vector->inline_data + length * vector->stride, 0,
-                   (size_t)((vector->length - length) * vector->stride));
+        if (length < vector->length) {
+            if (vector->inline_pins) {
+                /* A native pin may still read a truncated inline slot. Keep
+                 * the pre-truncation generation traced until the last pin is
+                 * released instead of clearing slots under the pointer. */
+                if (vector->inline_frozen < vector->length) {
+                    vector->inline_frozen = vector->length;
+                }
+            } else {
+                vector_clear_inline(vector, length, vector->length);
+                vector->inline_frozen = 0;
+            }
         }
     } else if (vector->data) {
         header(vector->data)->count = (size_t)length;

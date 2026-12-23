@@ -36,5 +36,20 @@ fn main() -> i64 {
     vec_clear(other);
     collect();
     if weak_is_alive(dropped_weak) { return 4; }
+
+    let truncated = "truncated:" + "inline";
+    const truncated_weak = weak_new(truncated);
+    const pinned: Vec<str> = vec_new();
+    vec_push(pinned, "head:" + "inline");
+    vec_push(pinned, truncated);
+    native_pin_slot(&raw const pinned[1]);
+    truncated = "";
+    vec_clear(pinned);
+    collect();
+    if !weak_is_alive(truncated_weak) { return 5; }
+    if native_pinned_slot_text() != "truncated:inline" { return 6; }
+    native_unpin_slot();
+    collect();
+    if weak_is_alive(truncated_weak) { return 7; }
     0
 }
