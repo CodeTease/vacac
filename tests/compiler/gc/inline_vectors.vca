@@ -8,6 +8,19 @@ struct Wide {
     e: i64,
 }
 
+struct Medium24 {
+    a: i64,
+    b: i64,
+    c: i64,
+}
+
+struct Medium32 {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+}
+
 fn main() -> i64 {
     collect();
 
@@ -44,5 +57,23 @@ fn main() -> i64 {
     if len(wide) != 6 { return 9; }
     if wide[5].a != 5 || wide[5].e != 9 { return 10; }
     if wide[0].a != 0 || wide[4].d != 7 { return 11; }
+
+    const medium24_growths = stats().growths;
+    const medium24: Vec<Medium24> = vec_new();
+    vec_push(medium24, Medium24 { a: 1, b: 2, c: 3 });
+    vec_push(medium24, Medium24 { a: 4, b: 5, c: 6 });
+    if stats().growths - medium24_growths != 1 { return 13; }
+    vec_push(medium24, Medium24 { a: 7, b: 8, c: 9 });
+    if stats().growths - medium24_growths != 1 { return 14; }
+    if len(medium24) != 3 || medium24[2].c != 9 { return 15; }
+
+    const medium32_growths = stats().growths;
+    const medium32: Vec<Medium32> = vec_new();
+    vec_push(medium32, Medium32 { a: 1, b: 2, c: 3, d: 4 });
+    vec_push(medium32, Medium32 { a: 5, b: 6, c: 7, d: 8 });
+    vec_push(medium32, Medium32 { a: 9, b: 10, c: 11, d: 12 });
+    vec_push(medium32, Medium32 { a: 13, b: 14, c: 15, d: 16 });
+    if stats().growths - medium32_growths != 1 { return 16; }
+    if len(medium32) != 4 || medium32[3].d != 16 { return 17; }
     0
 }

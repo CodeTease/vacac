@@ -2455,7 +2455,7 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
     Object *old_buffer = inline_storage || !vector->data
         ? NULL : header(vector->data);
     if (vector->length == vector->capacity) {
-        uint64_t capacity = vector->capacity ? vector->capacity * 2 : 4;
+        uint64_t capacity = vector->capacity < 4 ? 4 : vector->capacity * 2;
         uint64_t width = stride ? stride : 1;
         if (capacity < vector->capacity || capacity > SIZE_MAX / width) {
             gc_fatal("vec_push", "vector capacity overflow");
