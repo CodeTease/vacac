@@ -2424,6 +2424,22 @@ static void scan_vector(const void *address) {
     }
 }
 
+void vaca_gc_vec_push_commit(Vector *vector, const void *slot, Scanner scan,
+                             uint64_t length) {
+    if (!vector || !vector->data) {
+        gc_fatal("vec_push_commit", "vector has no backing storage");
+    }
+    int inline_after = vector_uses_inline_storage(vector);
+    Object *owner = inline_after ? header(vector) : header(vector->data);
+    if (scan) {
+        barrier_owner(owner, slot, scan);
+    }
+    vector->length = length;
+    if (!inline_after) {
+        header(vector->data)->count = (size_t)length;
+    }
+}
+
 Vector *vaca_gc_vec_new(Scanner element, uint64_t stride) {
     uint64_t capacity = VECTOR_INLINE_CAPACITY(stride);
     size_t header_size = capacity ? sizeof(InlineVector) : sizeof(Vector);

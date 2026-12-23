@@ -975,7 +975,7 @@ fn scalar_vec_push_emits_an_inline_fast_path() {
 }
 
 #[test]
-fn managed_vec_push_keeps_the_runtime_barrier_path() {
+fn managed_vec_push_emits_a_barrier_commit_fast_path() {
     let (dir, compile) = run_compiler_with_args(
         r#"
             fn main() -> i64 {
@@ -992,11 +992,22 @@ fn managed_vec_push_keeps_the_runtime_barrier_path() {
     let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
     fs::remove_dir_all(dir).unwrap();
     let main = function_ir(&ir, "define i64 @vaca_main(");
-    assert!(!main.contains("vec.push.fast"), "{main}");
+    assert!(main.contains("vec.push.fast:"), "{main}");
+    assert!(main.contains("vec.push.slow:"), "{main}");
+    assert_eq!(
+        main.matches("call void @vaca_gc_vec_push_commit(").count(),
+        2,
+        "{main}"
+    );
     assert_eq!(
         main.matches("call void @vaca_gc_vec_push(").count(),
         2,
         "{main}"
+    );
+    let fast = &main[main.find("vec.push.fast:").unwrap()..main.find("vec.push.slow:").unwrap()];
+    assert!(
+        !fast.contains("vec.push.source"),
+        "managed fast path should not pass the element through a stack slot:\n{fast}"
     );
 }
 

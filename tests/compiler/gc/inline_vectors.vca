@@ -47,6 +47,9 @@ fn main() -> i64 {
     vec_push(texts, "inline");
     if stats().allocations - managed_before != 2 { return 7; }
     if len(texts) != 5 { return 8; }
+    vec_push(texts, "inline");
+    if stats().allocations - managed_before != 2 { return 18; }
+    if len(texts) != 6 || texts[5] != "inline" { return 19; }
 
     const wide_before = stats().live_bytes;
     const wide: Vec<Wide> = vec_new();
