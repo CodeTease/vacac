@@ -298,6 +298,207 @@ impl<'ctx> Codegen<'ctx> {
                 ),
             );
         }
+        if name == "__std_str_alloc" {
+            let allocate_string = self.module.add_function(
+                "vaca_std_str_alloc",
+                pointer.fn_type(&[i64_type.into()], false),
+                None,
+            );
+            let entry = self
+                .context
+                .append_basic_block(allocate_string, "str.alloc.entry");
+            let invalid_size = self
+                .context
+                .append_basic_block(allocate_string, "str.alloc.size.error");
+            let allocate = self
+                .context
+                .append_basic_block(allocate_string, "str.alloc.allocate");
+            self.builder.position_at_end(entry);
+            let length = allocate_string
+                .get_nth_param(0)
+                .ok_or("missing string allocation length")?
+                .into_int_value();
+            let maximum_payload = i64_type.const_int(i64::MAX as u64 - 1, false);
+            let negative = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::SLT,
+                    length,
+                    i64_type.const_zero(),
+                    "str.alloc.negative",
+                )
+                .map_err(|error| error.to_string())?;
+            let too_long = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::SGT,
+                    length,
+                    maximum_payload,
+                    "str.alloc.too.long",
+                )
+                .map_err(|error| error.to_string())?;
+            let size_overflow = self
+                .builder
+                .build_or(negative, too_long, "str.alloc.size.overflow")
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_conditional_branch(size_overflow, invalid_size, allocate)
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(invalid_size);
+            let exit = self.runtime_exit_function();
+            self.builder
+                .build_call(
+                    exit,
+                    &[self.context.i32_type().const_int(1, false).into()],
+                    "str.alloc.size.exit",
+                )
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_unreachable()
+                .map_err(|error| error.to_string())?;
+
+            self.builder.position_at_end(allocate);
+            let allocation_size = self
+                .builder
+                .build_int_add(length, i64_type.const_int(1, false), "str.alloc.size")
+                .map_err(|error| error.to_string())?;
+            let allocator = self.byte_allocator()?;
+            let result = self
+                .builder
+                .build_call(
+                    allocator,
+                    &[pointer.const_null().into(), allocation_size.into()],
+                    "str.alloc.result",
+                )
+                .map_err(|error| error.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("str allocator returned void")?
+                .into_pointer_value();
+            let terminator = unsafe {
+                self.builder
+                    .build_gep(i8_type, result, &[length], "str.alloc.terminator")
+            }
+            .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(terminator, i8_type.const_zero())
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_return(Some(&result))
+                .map_err(|error| error.to_string())?;
+
+            self.functions
+                .insert("__std_str_alloc".into(), allocate_string);
+            self.signatures.insert(
+                "__std_str_alloc".into(),
+                (vec![ValueType::I64], ValueType::Str),
+            );
+        }
+        if name == "__std_str_copy" {
+            let copy_range = self.module.add_function(
+                "vaca_std_str_copy",
+                self.context.void_type().fn_type(
+                    &[
+                        pointer.into(),
+                        i64_type.into(),
+                        i64_type.into(),
+                        pointer.into(),
+                        i64_type.into(),
+                        i64_type.into(),
+                        i64_type.into(),
+                    ],
+                    false,
+                ),
+                None,
+            );
+            let entry = self
+                .context
+                .append_basic_block(copy_range, "str.copy.entry");
+            self.builder.position_at_end(entry);
+            let destination = copy_range
+                .get_nth_param(0)
+                .ok_or("missing string copy destination")?
+                .into_pointer_value();
+            let destination_offset = copy_range
+                .get_nth_param(1)
+                .ok_or("missing string copy destination offset")?
+                .into_int_value();
+            let destination_length = copy_range
+                .get_nth_param(2)
+                .ok_or("missing string copy destination length")?
+                .into_int_value();
+            let source = copy_range
+                .get_nth_param(3)
+                .ok_or("missing string copy source")?
+                .into_pointer_value();
+            let source_offset = copy_range
+                .get_nth_param(4)
+                .ok_or("missing string copy source offset")?
+                .into_int_value();
+            let source_length = copy_range
+                .get_nth_param(5)
+                .ok_or("missing string copy source length")?
+                .into_int_value();
+            let count = copy_range
+                .get_nth_param(6)
+                .ok_or("missing string copy count")?
+                .into_int_value();
+            let previous_function = self.current_function.replace(copy_range);
+            let destination_checked =
+                self.emit_dynamic_range_bounds_check(destination_offset, count, destination_length);
+            let source_checked = destination_checked.and_then(|()| {
+                self.emit_dynamic_range_bounds_check(source_offset, count, source_length)
+            });
+            self.current_function = previous_function;
+            source_checked?;
+            let destination_pointer = unsafe {
+                self.builder.build_gep(
+                    i8_type,
+                    destination,
+                    &[destination_offset],
+                    "str.copy.destination",
+                )
+            }
+            .map_err(|error| error.to_string())?;
+            let source_pointer = unsafe {
+                self.builder
+                    .build_gep(i8_type, source, &[source_offset], "str.copy.source")
+            }
+            .map_err(|error| error.to_string())?;
+            let copy = self.memcpy_function();
+            self.builder
+                .build_call(
+                    copy,
+                    &[
+                        destination_pointer.into(),
+                        source_pointer.into(),
+                        count.into(),
+                    ],
+                    "str.copy.bytes",
+                )
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_return(None)
+                .map_err(|error| error.to_string())?;
+
+            self.functions.insert("__std_str_copy".into(), copy_range);
+            self.signatures.insert(
+                "__std_str_copy".into(),
+                (
+                    vec![
+                        ValueType::Str,
+                        ValueType::I64,
+                        ValueType::I64,
+                        ValueType::Str,
+                        ValueType::I64,
+                        ValueType::I64,
+                        ValueType::I64,
+                    ],
+                    ValueType::Unit,
+                ),
+            );
+        }
         if name == "__std_i64_to_str" {
             let to_string = self.module.add_function(
                 "vaca_std_i64_to_str",

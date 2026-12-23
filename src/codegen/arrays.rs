@@ -483,4 +483,70 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.position_at_end(valid);
         Ok(())
     }
+
+    /// Check that `[offset, offset + count)` fits inside a byte sequence of
+    /// `length` bytes without forming `offset + count` when either may be near
+    /// the integer limits.
+    pub(super) fn emit_dynamic_range_bounds_check(
+        &mut self,
+        offset: IntValue<'ctx>,
+        count: IntValue<'ctx>,
+        length: IntValue<'ctx>,
+    ) -> Result<(), Diagnostic> {
+        let zero = self.i64_type().const_zero();
+        let negative_offset = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, offset, zero, "range.offset.negative")
+            .map_err(|error| error.to_string())?;
+        let negative_count = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, count, zero, "range.count.negative")
+            .map_err(|error| error.to_string())?;
+        let offset_too_large = self
+            .builder
+            .build_int_compare(IntPredicate::SGT, offset, length, "range.offset.too.large")
+            .map_err(|error| error.to_string())?;
+        let remaining = self
+            .builder
+            .build_int_sub(length, offset, "range.remaining")
+            .map_err(|error| error.to_string())?;
+        let count_exceeds = self
+            .builder
+            .build_int_compare(IntPredicate::SGT, count, remaining, "range.count.too.large")
+            .map_err(|error| error.to_string())?;
+        let negative = self
+            .builder
+            .build_or(negative_offset, negative_count, "range.negative")
+            .map_err(|error| error.to_string())?;
+        let outside = self
+            .builder
+            .build_or(offset_too_large, count_exceeds, "range.outside")
+            .map_err(|error| error.to_string())?;
+        let invalid = self
+            .builder
+            .build_or(negative, outside, "range.invalid")
+            .map_err(|error| error.to_string())?;
+        let function = self
+            .current_function
+            .ok_or("range bounds check outside function")?;
+        let failure = self.context.append_basic_block(function, "range.error");
+        let valid = self.context.append_basic_block(function, "range.valid");
+        self.builder
+            .build_conditional_branch(invalid, failure, valid)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(failure);
+        let exit = self.runtime_exit_function();
+        self.builder
+            .build_call(
+                exit,
+                &[self.context.i32_type().const_int(1, false).into()],
+                "range.exit",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(valid);
+        Ok(())
+    }
 }
