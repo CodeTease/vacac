@@ -1,0 +1,30 @@
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+version: 1
+site:
+  title: Vaca documentation
+  structure:
+    - type: section
+      key: section-using-vaca
+      title: Using Vaca
+      path: using-vaca
+      default: true
+      children:
+        - type: space
+          key: space-docs
+          title: Using Vaca
+          path: docs
+          default: true
+          content:
+            directory: ./
+    - type: section
+      key: section-language-reference
+      title: Language reference
+      path: language-reference
+      children:
+        - type: space
+          key: space-language
+          title: Language reference
+          path: language
+          default: true
+          content:
+            directory: ./language
