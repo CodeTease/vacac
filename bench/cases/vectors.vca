@@ -1,0 +1,44 @@
+use std::str::{str_len, to_string};
+
+struct Small24 {
+    a: i64,
+    b: i64,
+    c: i64,
+}
+
+struct Small32 {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+}
+
+struct Cell {
+    text: str,
+}
+
+fn round(value: i64) -> i64 {
+    const first: Vec<Small24> = vec_new();
+    for i in 0..3 {
+        vec_push(first, Small24 { a: value + i, b: value ^ i, c: value - i });
+    }
+    const second: Vec<Small32> = vec_new();
+    for i in 0..3 {
+        vec_push(second, Small32 { a: value + i, b: value - i, c: value ^ i, d: value + i * 2 });
+    }
+    const cells: Vec<Cell> = vec_new();
+    for i in 0..3 {
+        vec_push(cells, Cell { text: "cell:" + to_string((value + i) & 255) });
+    }
+    first[2].c + second[2].d + str_len(cells[2].text)
+}
+
+fn main() -> i64 {
+    const seed = read_i64();
+    let checksum = 0;
+    for i in 0..50000 {
+        checksum = (checksum + round((i + seed) & 65535)) & 65535;
+    }
+    print_i64(checksum);
+    0
+}

@@ -248,9 +248,14 @@ impl<'ctx> Codegen<'ctx> {
             .build_conditional_branch(enough, append, grow)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(grow);
-        let is_empty = self
+        let below_minimum = self
             .builder
-            .build_int_compare(IntPredicate::EQ, cap, i64_type.const_zero(), "vec.empty")
+            .build_int_compare(
+                IntPredicate::ULT,
+                cap,
+                i64_type.const_int(4, false),
+                "vec.below.minimum",
+            )
             .map_err(|e| e.to_string())?;
         let doubled = self
             .builder
@@ -259,7 +264,7 @@ impl<'ctx> Codegen<'ctx> {
         let new_cap = self
             .builder
             .build_select(
-                is_empty,
+                below_minimum,
                 i64_type.const_int(4, false),
                 doubled,
                 "vec.new.capacity",

@@ -176,12 +176,13 @@ survivors in place; an incremental major marks and sweeps in bounded slices
 between allocations.
 
 Pinning keeps the containing managed allocation and its traced contents alive.
-For a vector element it pins the current backing storage. Small vectors keep
-their first elements inline in the vector header; if growth moves such a vector
-to a heap buffer while an inline element is pinned, the old inline generation
-remains identical and traced until its last pin is released. A saved pointer
-never follows the vector into its new buffer, so reacquire element addresses
-after growth.
+For a vector element it pins the current backing storage. Small vectors whose
+elements are at most 32 bytes keep their first elements inline in the vector
+header; wider elements use the base header. If growth moves such a vector to a
+heap buffer or truncation drops slots while an inline element is pinned, the
+old inline generation remains identical and traced until the last inline pin is
+released. A saved pointer never follows the vector into its new buffer, so
+reacquire element addresses after growth.
 The collector recognizes both base and interior managed addresses. It traces
 strings, vectors, closure environments, and managed values nested in structs,
 tuples, fixed arrays, and active enum payloads. It does not scan native storage

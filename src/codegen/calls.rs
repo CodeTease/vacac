@@ -288,30 +288,20 @@ impl<'ctx> Codegen<'ctx> {
             let size = self.vector_element_byte_size(element_type)?;
             let stride = self.vector_element_size(element_type)?;
             let runtime = self.vector_runtime("push")?;
-            let scalar_element = !self.precise_gc || self.gc_scanner(element_type)?.is_none();
-            if scalar_element {
-                self.emit_scalar_vec_push(header, element, element_type, stride, size, runtime)?;
+            let scanner = if self.precise_gc {
+                self.gc_scanner(element_type)?
             } else {
-                let slot = self.create_entry_alloca(element_type, "vec.push.element")?;
-                self.builder
-                    .build_store(slot, element)
-                    .map_err(|error| error.to_string())?;
-                let source = self
-                    .builder
-                    .build_pointer_cast(
-                        slot,
-                        self.context.ptr_type(AddressSpace::default()),
-                        "vec.push.source",
-                    )
-                    .map_err(|error| error.to_string())?;
-                self.builder
-                    .build_call(
-                        runtime,
-                        &[header.into(), source.into(), stride.into(), size.into()],
-                        "vec.push",
-                    )
-                    .map_err(|error| error.to_string())?;
-            }
+                None
+            };
+            self.emit_vec_push(
+                header,
+                element,
+                element_type,
+                stride,
+                size,
+                runtime,
+                scanner,
+            )?;
             return Ok(TypedValue {
                 value: None,
                 ty: ValueType::Unit,
@@ -461,9 +451,10 @@ impl<'ctx> Codegen<'ctx> {
         Ok(TypedValue { value, ty: ret })
     }
 
-    /// Inline the no-barrier append fast path for vector elements that contain
-    /// no managed pointers. Growth and the overflow checks stay in the runtime.
-    fn emit_scalar_vec_push(
+    /// Inline the no-growth append fast path. Scalar elements store directly;
+    /// managed elements commit their write barrier and buffer count through the
+    /// runtime helper. Growth and overflow checks stay in the runtime.
+    fn emit_vec_push(
         &mut self,
         header: PointerValue<'ctx>,
         element: BasicValueEnum<'ctx>,
@@ -471,6 +462,7 @@ impl<'ctx> Codegen<'ctx> {
         stride: IntValue<'ctx>,
         size: IntValue<'ctx>,
         runtime: FunctionValue<'ctx>,
+        scanner: Option<FunctionValue<'ctx>>,
     ) -> Result<(), Diagnostic> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i64_type = self.i64_type();
@@ -556,9 +548,24 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_int_add(length, i64_type.const_int(1, false), "vec.push.next.length")
             .map_err(|error| error.to_string())?;
-        self.builder
-            .build_store(length_ptr, next_length)
-            .map_err(|error| error.to_string())?;
+        if let Some(scanner) = scanner {
+            self.builder
+                .build_call(
+                    self.gc_runtime("vaca_gc_vec_push_commit"),
+                    &[
+                        header.into(),
+                        typed.into(),
+                        scanner.as_global_value().as_pointer_value().into(),
+                        next_length.into(),
+                    ],
+                    "vec.push.commit",
+                )
+                .map_err(|error| error.to_string())?;
+        } else {
+            self.builder
+                .build_store(length_ptr, next_length)
+                .map_err(|error| error.to_string())?;
+        }
         self.builder
             .build_unconditional_branch(done_block)
             .map_err(|error| error.to_string())?;

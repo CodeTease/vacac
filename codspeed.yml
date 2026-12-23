@@ -52,3 +52,6 @@ benchmarks:
 
   - name: run/mixed
     exec: sh -c 'target/codspeed/cases/mixed < bench/mixed-input.txt'
+
+  - name: run/vectors
+    exec: sh -c 'target/codspeed/cases/vectors < bench/input.txt'

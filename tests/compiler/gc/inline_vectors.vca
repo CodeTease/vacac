@@ -1,4 +1,5 @@
 use std::gc::{collect, stats};
+use std::vec::{vec_clear, vec_pop};
 
 struct Wide {
     a: i64,
@@ -6,6 +7,19 @@ struct Wide {
     c: i64,
     d: i64,
     e: i64,
+}
+
+struct Medium24 {
+    a: i64,
+    b: i64,
+    c: i64,
+}
+
+struct Medium32 {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
 }
 
 fn main() -> i64 {
@@ -34,6 +48,9 @@ fn main() -> i64 {
     vec_push(texts, "inline");
     if stats().allocations - managed_before != 2 { return 7; }
     if len(texts) != 5 { return 8; }
+    vec_push(texts, "inline");
+    if stats().allocations - managed_before != 2 { return 18; }
+    if len(texts) != 6 || texts[5] != "inline" { return 19; }
 
     const wide_before = stats().live_bytes;
     const wide: Vec<Wide> = vec_new();
@@ -44,5 +61,39 @@ fn main() -> i64 {
     if len(wide) != 6 { return 9; }
     if wide[5].a != 5 || wide[5].e != 9 { return 10; }
     if wide[0].a != 0 || wide[4].d != 7 { return 11; }
+
+    const medium24_growths = stats().growths;
+    const medium24: Vec<Medium24> = vec_new();
+    vec_push(medium24, Medium24 { a: 1, b: 2, c: 3 });
+    vec_push(medium24, Medium24 { a: 4, b: 5, c: 6 });
+    if stats().growths - medium24_growths != 1 { return 13; }
+    vec_push(medium24, Medium24 { a: 7, b: 8, c: 9 });
+    if stats().growths - medium24_growths != 1 { return 14; }
+    if len(medium24) != 3 || medium24[2].c != 9 { return 15; }
+
+    const medium32_growths = stats().growths;
+    const medium32: Vec<Medium32> = vec_new();
+    vec_push(medium32, Medium32 { a: 1, b: 2, c: 3, d: 4 });
+    vec_push(medium32, Medium32 { a: 5, b: 6, c: 7, d: 8 });
+    vec_push(medium32, Medium32 { a: 9, b: 10, c: 11, d: 12 });
+    vec_push(medium32, Medium32 { a: 13, b: 14, c: 15, d: 16 });
+    if stats().growths - medium32_growths != 1 { return 16; }
+    if len(medium32) != 4 || medium32[3].d != 16 { return 17; }
+
+    const small_before = stats().live_bytes;
+    const small: Vec<i64> = vec_new();
+    if stats().live_bytes - small_before != 112 { return 20; }
+    if len(small) != 0 { return 21; }
+
+    const stack: Vec<i64> = vec_new();
+    vec_push(stack, 11);
+    vec_push(stack, 22);
+    const popped = match vec_pop(stack) {
+        Some(value) => { value },
+        None => { 0 },
+    };
+    if popped != 22 || len(stack) != 1 || stack[0] != 11 { return 22; }
+    vec_clear(stack);
+    if len(stack) != 0 { return 23; }
     0
 }
