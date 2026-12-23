@@ -53,10 +53,12 @@ output directory.
 | `graph` | Four hundred linked lists of 4,096 nodes, half with a back edge, plus a retained survivor. |
 | `compute` | A one-million-element vector grows to 8 MiB and is scanned 128 times. |
 | `mixed` | 120,000 rounds allocate strings, arrays, closures, and enum payloads, then retain a slice in a global. |
+| `vectors` | 50,000 rounds build 24- and 32-byte element vectors plus managed cell vectors. |
 
 The first four cases and their expected checksums match the earlier
 `research/mm-bench` workloads. `mixed` exercises strings, closures, enum
-payloads, and a mutable global.
+payloads, and a mutable global. `vectors` keeps inline-growth and managed-push
+behavior visible in the runtime benchmarks.
 
 ## Metrics
 
