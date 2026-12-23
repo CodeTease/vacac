@@ -68,6 +68,26 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         IntrinsicType::I64,
     ),
     fixed(
+        "__std_str_alloc",
+        "std::str",
+        &[IntrinsicType::I64],
+        IntrinsicType::Str,
+    ),
+    fixed(
+        "__std_str_copy",
+        "std::str",
+        &[
+            IntrinsicType::Str,
+            IntrinsicType::I64,
+            IntrinsicType::I64,
+            IntrinsicType::Str,
+            IntrinsicType::I64,
+            IntrinsicType::I64,
+            IntrinsicType::I64,
+        ],
+        IntrinsicType::Unit,
+    ),
+    fixed(
         "__std_i64_to_str",
         "std::str",
         &[IntrinsicType::I64],

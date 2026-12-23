@@ -31,6 +31,8 @@ fn builtin_kind(name: &str) -> Option<LazyBuiltin> {
         | "__std_str_byte"
         | "__std_str_slice"
         | "__std_str_find"
+        | "__std_str_alloc"
+        | "__std_str_copy"
         | "__std_i64_to_str"
         | "__std_f64_to_str"
         | "__std_f32_to_str"

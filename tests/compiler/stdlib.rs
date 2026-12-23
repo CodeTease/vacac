@@ -1646,6 +1646,103 @@ fn numeric_conversions_formatting_and_radix_helpers_work() {
 }
 
 #[test]
+fn string_builders_handle_empty_unicode_and_integer_boundaries() {
+    let result = compile_and_run(
+        r#"
+        use std::str::{join, repeat, replace, to_string_radix};
+
+        fn main() -> i64 {
+            let empty: Vec<str> = vec_new();
+            if join(empty, ",") != "" { return 1; }
+            let parts: Vec<str> = vec_new();
+            vec_push(parts, "a");
+            vec_push(parts, "");
+            vec_push(parts, "é");
+            if join(parts, ", ") != "a, , é" { return 2; }
+            let adjacent: Vec<str> = vec_new();
+            vec_push(adjacent, "a");
+            vec_push(adjacent, "b");
+            if join(adjacent, "") != "ab" { return 3; }
+            if replace("abcabc", "bc", "X") != "aXaX" { return 4; }
+            if replace("abc", "z", "x") != "abc" { return 5; }
+            if replace("abc", "", "x") != "abc" { return 6; }
+            if replace("a-b-a", "a", "") != "-b-" { return 7; }
+            if replace("aaaa", "aa", "b") != "bb" { return 8; }
+            if replace("hé-é", "é", "x") != "hx-x" { return 9; }
+            if replace("", "a", "b") != "" { return 10; }
+            let zero: Option<str> = repeat("ab", 0);
+            let empty_value: Option<str> = repeat("", 5);
+            let repeated: Option<str> = repeat("é", 2);
+            if match zero { Some(v) => { v != "" }, None => { true } } { return 11; }
+            if match empty_value { Some(v) => { v != "" }, None => { true } } { return 12; }
+            if match repeated { Some(v) => { v != "éé" }, None => { true } } { return 13; }
+            if match repeat("x", -1) { Some(_) => { true }, None => { false } } { return 14; }
+            if match repeat("ab", 9223372036854775807) { Some(_) => { true }, None => { false } } { return 15; }
+            let decimal_zero = match to_string_radix(0, 10) { Some(v) => { v }, None => { "" } };
+            if decimal_zero != "0" { return 16; }
+            let binary = match to_string_radix(10, 2) { Some(v) => { v }, None => { "" } };
+            if binary != "1010" { return 17; }
+            let digits = match to_string_radix(35, 36) { Some(v) => { v }, None => { "" } };
+            if digits != "z" { return 18; }
+            let hexadecimal = match to_string_radix(255, 16) { Some(v) => { v }, None => { "" } };
+            if hexadecimal != "ff" { return 19; }
+            let minimum = match to_string_radix(-9223372036854775808, 16) { Some(v) => { v }, None => { "" } };
+            if minimum != "-8000000000000000" { return 20; }
+            if match to_string_radix(1, 1) { Some(_) => { true }, None => { false } } { return 21; }
+            if match to_string_radix(1, 37) { Some(_) => { true }, None => { false } } { return 22; }
+            0
+        }
+        "#,
+        "stdlib-string-builders",
+    );
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+}
+
+#[test]
+fn string_builders_allocate_only_the_result() {
+    if std::env::var("VACAC_TEST_GC").as_deref() != Ok("off") {
+        let result = compile_and_run(
+            r#"
+        use std::gc::{is_precise, stats};
+        use std::str::{join, repeat, replace, to_string_radix};
+
+        fn main() -> i64 {
+            if !is_precise() { return 0; }
+            let parts: Vec<str> = vec_new();
+            let index = 0;
+            while index < 64 {
+                vec_push(parts, "segment");
+                index = index + 1;
+            }
+            let start = stats().allocations;
+            let joined = join(parts, ", ");
+            if stats().allocations != start + 1 { return 1; }
+            if joined == "" { return 2; }
+
+            let before_replace = stats().allocations;
+            let replaced = replace("abababababababababab", "ab", "xyz");
+            if stats().allocations != before_replace + 1 { return 3; }
+            if replaced == "" { return 4; }
+
+            let before_repeat = stats().allocations;
+            let repeated: Option<str> = repeat("abc", 100);
+            if stats().allocations != before_repeat + 1 { return 5; }
+            if match repeated { Some(value) => { value == "" }, None => { true } } { return 6; }
+
+            let before_radix = stats().allocations;
+            let radix = to_string_radix(-9223372036854775808, 2);
+            if stats().allocations != before_radix + 1 { return 7; }
+            if match radix { Some(value) => { value == "" }, None => { true } } { return 8; }
+            0
+        }
+        "#,
+            "stdlib-string-builder-allocations",
+        );
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+    }
+}
+
+#[test]
 fn strict_float_to_integer_conversion_traps_out_of_range_and_nan() {
     for (expression, label) in [
         ("to_i64(1.0e300)", "overflow"),
