@@ -2553,8 +2553,10 @@ void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint
                     }
                 }
             } else {
-                memset(inline_vector->inline_data, 0,
-                       sizeof(inline_vector->inline_data));
+                if (vector->scan_element) {
+                    memset(inline_vector->inline_data, 0,
+                           sizeof(inline_vector->inline_data));
+                }
                 vector_set_inline_frozen(handle, 0);
             }
         }
@@ -2594,8 +2596,10 @@ void vaca_gc_vec_truncate(Vector *vector, uint64_t length) {
                     vector_set_inline_frozen(handle, vector->length);
                 }
             } else {
-                vector_clear_inline(inline_vector, handle->stride, length,
-                                    vector->length);
+                if (vector->scan_element) {
+                    vector_clear_inline(inline_vector, handle->stride, length,
+                                        vector->length);
+                }
                 vector_set_inline_frozen(handle, 0);
             }
         }
