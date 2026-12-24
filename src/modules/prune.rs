@@ -288,6 +288,7 @@ pub(super) fn prune_unreachable_std(program: &mut Program) {
             reachable_functions: vec![false; program.functions.len()],
             reachable_globals: vec![false; program.globals.len()],
             pending: Vec::new(),
+            module: String::new(),
             unresolved_dispatch: false,
         };
         for (index, function) in program.functions.iter().enumerate() {
@@ -304,9 +305,11 @@ pub(super) fn prune_unreachable_std(program: &mut Program) {
         while let Some(work) = refs.pending.pop() {
             match work {
                 Work::Function(index) => {
+                    refs.module = program.functions[index].module.clone();
                     walk_block(&program.functions[index].body, &mut |name| refs.visit(name));
                 }
                 Work::Global(index) => {
+                    refs.module = program.globals[index].module.clone();
                     walk_expr(&program.globals[index].value, &mut |name| refs.visit(name));
                 }
             }
@@ -343,6 +346,9 @@ struct ConcreteReferences<'program, 'map> {
     reachable_functions: Vec<bool>,
     reachable_globals: Vec<bool>,
     pending: Vec<Work>,
+    /// Module owning the function or global currently being walked. Names that
+    /// resolve within that module can remain bare after name resolution.
+    module: String,
     unresolved_dispatch: bool,
 }
 
@@ -350,17 +356,19 @@ impl ConcreteReferences<'_, '_> {
     fn visit(&mut self, name: NameRef<'_>) {
         match name {
             NameRef::Function(name) => {
-                if let Some(&index) = self.functions.get(name)
-                    && !self.reachable_functions[index]
-                {
+                let Some(index) = find_reference(self.functions, &self.module, name) else {
+                    return;
+                };
+                if !self.reachable_functions[index] {
                     self.reachable_functions[index] = true;
                     self.pending.push(Work::Function(index));
                 }
             }
             NameRef::Global(name) => {
-                if let Some(&index) = self.globals.get(name)
-                    && !self.reachable_globals[index]
-                {
+                let Some(index) = find_reference(self.globals, &self.module, name) else {
+                    return;
+                };
+                if !self.reachable_globals[index] {
                     self.reachable_globals[index] = true;
                     self.pending.push(Work::Global(index));
                 }
@@ -370,6 +378,21 @@ impl ConcreteReferences<'_, '_> {
             NameRef::Trait(_) => self.unresolved_dispatch = true,
         }
     }
+}
+
+/// Resolve a reference from a standard-library body against its owning module
+/// as well as literally. Same-module function and global references are left
+/// bare by name resolution.
+fn find_reference(declarations: &HashMap<&str, usize>, module: &str, name: &str) -> Option<usize> {
+    let name = name.strip_prefix("::").unwrap_or(name);
+    if let Some(&index) = declarations.get(name) {
+        return Some(index);
+    }
+    if !name.contains("::") && is_std_module(module) {
+        let qualified = format!("{module}::{name}");
+        return declarations.get(qualified.as_str()).copied();
+    }
+    None
 }
 
 struct References {
