@@ -375,6 +375,9 @@ impl<'ctx> Codegen<'ctx> {
     /// function never observes a safepoint, so its slots need not escape into
     /// a frame that would inhibit promotion of its locals.
     pub(super) fn emit_pending_gc_frames(&mut self) -> Result<(), Diagnostic> {
+        if !self.precise_gc || self.pending_gc_frames.is_empty() {
+            return Ok(());
+        }
         let effects = super::gc_effect::GcEffects::analyze(&self.module);
         let pending = std::mem::take(&mut self.pending_gc_frames);
         for frame in pending {
