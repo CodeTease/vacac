@@ -216,6 +216,7 @@ struct Codegen<'ctx> {
     extern_symbols: HashMap<String, Span>,
     precise_gc: bool,
     gc_frame: gc::GcFrame<'ctx>,
+    pending_gc_frames: Vec<gc::PendingGcFrame<'ctx>>,
     gc_scanners: HashMap<ValueType, Option<FunctionValue<'ctx>>>,
     gc_pointer_scanner: Option<FunctionValue<'ctx>>,
     next_gc_scanner_id: usize,

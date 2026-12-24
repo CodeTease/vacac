@@ -9,6 +9,11 @@ pub(super) struct RootDepth {
     temps: usize,
 }
 
+pub(super) struct PendingGcFrame<'ctx> {
+    function: FunctionValue<'ctx>,
+    slots: Vec<RootSlot<'ctx>>,
+}
+
 #[derive(Default)]
 pub(super) struct GcFrame<'ctx> {
     slots: Vec<RootSlot<'ctx>>,
@@ -351,16 +356,33 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    // Build the frame after lowering, so every slot can be initialized before
+    // Collect the frame after lowering, so every slot can be initialized before
     // publishing the frame. Handle explicit, implicit and `?` returns alike.
+    // Materialization is deferred until all generated bodies are known.
     pub(super) fn finish_gc_frame(
         &mut self,
         function: FunctionValue<'ctx>,
     ) -> Result<(), Diagnostic> {
         let slots = std::mem::take(&mut self.gc_frame).slots;
-        if slots.is_empty() {
-            return Ok(());
+        if !slots.is_empty() {
+            self.pending_gc_frames
+                .push(PendingGcFrame { function, slots });
         }
+        Ok(())
+    }
+
+    /// Materialize every pending frame unconditionally. This is the baseline
+    /// for the effect analysis that can elide frames from GC-inert functions.
+    pub(super) fn emit_pending_gc_frames(&mut self) -> Result<(), Diagnostic> {
+        let pending = std::mem::take(&mut self.pending_gc_frames);
+        for frame in pending {
+            self.emit_gc_frame(frame)?;
+        }
+        Ok(())
+    }
+
+    fn emit_gc_frame(&mut self, frame: PendingGcFrame<'ctx>) -> Result<(), Diagnostic> {
+        let PendingGcFrame { function, slots } = frame;
         let ptr = self.context.ptr_type(AddressSpace::default());
         let int = self.i64_type();
         let root = self.context.struct_type(&[ptr.into(), ptr.into()], false);

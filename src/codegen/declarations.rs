@@ -56,6 +56,7 @@ impl<'ctx> Codegen<'ctx> {
             })?;
         }
         codegen.emit_c_main_wrapper(program)?;
+        codegen.emit_pending_gc_frames()?;
         codegen
             .module
             .verify()
@@ -131,6 +132,7 @@ impl<'ctx> Codegen<'ctx> {
             extern_symbols: HashMap::new(),
             precise_gc: false,
             gc_frame: gc::GcFrame::default(),
+            pending_gc_frames: Vec::new(),
             gc_scanners: HashMap::new(),
             gc_pointer_scanner: None,
             next_gc_scanner_id: 0,
