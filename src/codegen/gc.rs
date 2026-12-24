@@ -371,12 +371,16 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    /// Materialize every pending frame unconditionally. This is the baseline
-    /// for the effect analysis that can elide frames from GC-inert functions.
+    /// Publish roots only for functions that can reach a collection. An inert
+    /// function never observes a safepoint, so its slots need not escape into
+    /// a frame that would inhibit promotion of its locals.
     pub(super) fn emit_pending_gc_frames(&mut self) -> Result<(), Diagnostic> {
+        let effects = super::gc_effect::GcEffects::analyze(&self.module);
         let pending = std::mem::take(&mut self.pending_gc_frames);
         for frame in pending {
-            self.emit_gc_frame(frame)?;
+            if effects.may_collect(frame.function) {
+                self.emit_gc_frame(frame)?;
+            }
         }
         Ok(())
     }

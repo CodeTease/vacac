@@ -262,6 +262,7 @@ mod equality;
 mod expression_helpers;
 mod expressions;
 mod gc;
+mod gc_effect;
 mod globals;
 mod loops;
 mod matching;
