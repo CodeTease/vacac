@@ -1470,11 +1470,110 @@ fn unused_std_impl_specializations_are_pruned() {
     let _ = std::fs::remove_dir_all(directory);
 
     assert!(
-        ir.contains(r#"define i1 @"std::cmp::Eq for i64::eq""#),
+        ir.contains(r#"define internal i1 @"std::cmp::Eq for i64::eq""#),
         "{ir}"
     );
     assert!(!ir.contains(r#""std::cmp::Eq for bool::eq""#), "{ir}");
     assert!(!ir.contains(r#""std::cmp::Eq for str::eq""#), "{ir}");
+}
+
+#[test]
+fn compiler_owned_functions_are_internal_but_user_symbols_stay_external() {
+    let source = r#"
+        use std::cmp::Eq;
+        use std::str::{str_len, to_string};
+
+        fn helper(value: i64) -> i64 {
+            value + 1
+        }
+
+        fn main() -> i64 {
+            print_i64(str_len(to_string(helper(-42))));
+            if <i64 as Eq>::eq(1, 1) { 0 } else { 1 }
+        }
+    "#;
+    for mode in ["precise", "off"] {
+        let (directory, result) = run_compiler_with_args(
+            source,
+            &format!("stdlib-internal-linkage-{mode}"),
+            &[
+                &format!("--gc={mode}"),
+                "-O0",
+                "--emit-llvm",
+                "module.ll",
+                "--quiet",
+            ],
+        );
+        assert!(
+            result.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let ir = std::fs::read_to_string(directory.join("module.ll")).unwrap();
+        let _ = std::fs::remove_dir_all(directory);
+
+        let definition = |needle: &str| {
+            ir.lines()
+                .find(|line| line.starts_with("define ") && line.contains(needle))
+                .unwrap_or_else(|| panic!("{mode}: missing definition containing {needle}:\n{ir}"))
+        };
+        assert!(
+            definition("@helper(").starts_with("define i64 @helper("),
+            "{mode}: {ir}"
+        );
+        assert!(
+            definition("@vaca_main(").starts_with("define i64 @vaca_main("),
+            "{mode}: {ir}"
+        );
+        assert!(
+            definition("@main(").starts_with("define i32 @main("),
+            "{mode}: {ir}"
+        );
+        for internal in [
+            r#"@"std::str::str_len""#,
+            r#"@"std::cmp::Eq for i64::eq""#,
+            "@print_i64(",
+            "@vaca_std_i64_to_str(",
+        ] {
+            assert!(
+                definition(internal).starts_with("define internal "),
+                "{mode}: {internal}:\n{ir}"
+            );
+        }
+
+        let declarations: Vec<&str> = ir
+            .lines()
+            .filter(|line| line.starts_with("declare "))
+            .collect();
+        assert!(declarations.iter().any(|line| line.contains("@printf(")));
+        assert!(declarations.iter().all(|line| !line.contains("internal")));
+    }
+}
+
+#[test]
+fn internalized_std_function_values_keep_distinct_addresses() {
+    for level in ["-O0", "-O3"] {
+        let (directory, result) = run_compiler_with_args(
+            r#"
+            use std::str::{to_ascii_lower, to_ascii_upper};
+
+            fn main() -> i64 {
+                let upper: fn(str) -> str = to_ascii_upper;
+                let lower: fn(str) -> str = to_ascii_lower;
+                if upper == lower { 1 } else { 0 }
+            }
+            "#,
+            &format!("stdlib-internal-function-values-{level}"),
+            &["--run", level],
+        );
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{level}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }
 
 #[test]
@@ -1625,8 +1724,8 @@ fn builtins_are_emitted_on_demand() {
         let ir = std::fs::read_to_string(directory.join("module.ll")).unwrap();
         let _ = std::fs::remove_dir_all(directory);
         for present in [
-            "define void @print_i64(",
-            "define ptr @vaca_std_i64_to_str(",
+            "define internal void @print_i64(",
+            "define internal ptr @vaca_std_i64_to_str(",
         ] {
             assert!(ir.contains(present), "missing {present} in {ir}");
         }

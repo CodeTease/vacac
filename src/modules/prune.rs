@@ -1,9 +1,6 @@
+use super::is_std_module;
 use crate::ast::{Block, Expr, Function, GenericParam, Program, Stmt, TraitRef, Type};
 use std::collections::{HashMap, HashSet};
-
-fn is_std_module(module: &str) -> bool {
-    module == "std" || module.starts_with("std::")
-}
 
 /// Whether a declared type mentions one of the given named types anywhere in
 /// its structure.

@@ -332,6 +332,8 @@ vacac app.vca --run --link-lib m
 
 `--link-object <path>`, `--link-search <directory>`, and `--link-lib <name>` are available for executable and `--run` modes only; they are not used by `--check` or `--emit-llvm`.
 
+User-defined Vaca functions and the entry point stay externally visible by symbol so native code can re-enter them. Standard-library functions, generic and trait specializations of them, and compiler-generated helpers use internal linkage and are not part of the native ABI.
+
 ## Output path safety
 
 Every output path is compared against the compilation inputs before anything is written. A run is refused when the executable, the object file, or the `--emit-llvm` path would overwrite the root source, any module source, or a `--link-object` input, and when the executable and object paths resolve to the same file. This keeps `vacac main.vca -o main.vca` and `vacac main.vca --link-object helper.o -o helper` from destroying the inputs (`helper.o` is the derived object path there).

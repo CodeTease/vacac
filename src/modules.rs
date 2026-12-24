@@ -9,6 +9,11 @@ mod resolve;
 mod stdlib;
 mod traits;
 
+/// Whether a module belongs to the embedded standard library.
+pub(crate) fn is_std_module(module: &str) -> bool {
+    module == "std" || module.starts_with("std::")
+}
+
 pub(crate) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
     let mut program = loader::load(root)?;
     resolve::resolve_names(&mut program).map_err(|error| with_source(&program, error))?;

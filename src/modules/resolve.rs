@@ -1,3 +1,4 @@
+use super::is_std_module;
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use std::collections::{HashMap, HashSet};
@@ -597,10 +598,6 @@ fn prelude_variant(name: &str) -> Option<(&'static str, &'static str)> {
         "Err" => Some(("std::prelude::Result", "Err")),
         _ => None,
     }
-}
-
-fn is_std_module(module: &str) -> bool {
-    module == "std" || module.starts_with("std::")
 }
 
 fn resolve_reference(
