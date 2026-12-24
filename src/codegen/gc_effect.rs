@@ -50,7 +50,7 @@ impl GcEffects {
     /// Propagate direct external/indirect safepoints backwards over calls
     /// between functions defined in this module. Any unknown call boundary is
     /// may-collect, including calls through function values and user FFI.
-    pub(super) fn analyze<'ctx>(module: &Module<'ctx>) -> Self {
+    pub(super) fn analyze(module: &Module<'_>) -> Self {
         let mut defined = HashSet::new();
         for function in module.get_functions() {
             if function.count_basic_blocks() > 0 {
