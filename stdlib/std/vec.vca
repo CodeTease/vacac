@@ -30,6 +30,10 @@ pub fn vec_clear<T>(values: Vec<T>) -> unit {
     __std_vec_truncate(values, 0);
 }
 
+pub fn vec_reserve<T>(values: Vec<T>, additional: i64) -> unit {
+    __std_vec_reserve(values, additional);
+}
+
 pub fn vec_insert<T>(values: Vec<T>, index: i64, value: T) -> bool {
     let length = len(values);
     if index < 0 || index > length {
@@ -94,6 +98,7 @@ pub fn vec_reverse<T>(values: Vec<T>) -> unit {
 }
 
 pub fn vec_extend<T>(values: Vec<T>, other: Vec<T>) -> unit {
+    vec_reserve(values, len(other));
     for value in other {
         vec_push(values, value);
     }

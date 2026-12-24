@@ -16,7 +16,7 @@ fn main() -> i64 {
 
 ## Creation and mutation
 
-`vec_new()` requires an expected `Vec<T>` type (usually a binding annotation), while `vec_push(vector, value)` appends one type-checked element and returns `unit`. `std::vec` adds checked `vec_get`/`vec_set`, `vec_pop`, `vec_clear`, `vec_insert`, `vec_remove`, comparator-based `vec_sort_by`, and `vec_sort<T: Ord>`; see the [standard library](../stdlib.md#stdvec).
+`vec_new()` requires an expected `Vec<T>` type (usually a binding annotation), while `vec_push(vector, value)` appends one type-checked element and returns `unit`. `std::vec` adds checked `vec_get`/`vec_set`, `vec_pop`, `vec_clear`, capacity-reserving `vec_reserve`, `vec_insert`, `vec_remove`, comparator-based `vec_sort_by`, and `vec_sort<T: Ord>`; see the [standard library](../stdlib.md#stdvec).
 
 Vector handles are copied shallowly: assigning, passing, or returning a vector aliases the same contents, and vector equality/inequality compares handle identity. `const` makes only the handle binding immutable; appending and indexed element mutation through that handle are permitted, but rebinding it is not.
 

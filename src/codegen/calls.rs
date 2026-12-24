@@ -347,6 +347,49 @@ impl<'ctx> Codegen<'ctx> {
                 ty: ValueType::Unit,
             });
         }
+        if name == "__std_vec_reserve" {
+            if args.len() != 2 {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    format!(
+                        "function `__std_vec_reserve` expects 2 argument(s), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let vector = self.emit_expression(&args[0])?;
+            let ValueType::Vector(_) = vector.ty else {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    "argument 1 to `__std_vec_reserve` must be a vector".to_string(),
+                ));
+            };
+            let additional = self.emit_expression_expected(&args[1], ValueType::I64)?;
+            if additional.ty != ValueType::I64 {
+                return Err(Diagnostic::at(
+                    codegen_span_of_expr(&args[1]).into(),
+                    "argument 2 to `__std_vec_reserve` must be i64".to_string(),
+                ));
+            }
+            let runtime = self.vector_runtime("reserve")?;
+            self.builder
+                .build_call(
+                    runtime,
+                    &[
+                        vector.value.ok_or("vector has no handle")?.into(),
+                        additional
+                            .value
+                            .ok_or("vector additional capacity has no value")?
+                            .into(),
+                    ],
+                    "vec.reserve",
+                )
+                .map_err(|error| error.to_string())?;
+            return Ok(TypedValue {
+                value: None,
+                ty: ValueType::Unit,
+            });
+        }
         if name == "len" {
             if args.len() != 1 {
                 return Err(Diagnostic::at(

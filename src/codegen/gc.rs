@@ -43,6 +43,10 @@ impl<'ctx> Codegen<'ctx> {
                 void.fn_type(&[ptr.into(), ptr.into(), int.into(), int.into()], false),
             ),
             (
+                "vaca_gc_vec_reserve",
+                void.fn_type(&[ptr.into(), int.into()], false),
+            ),
+            (
                 "vaca_gc_vec_push_commit",
                 void.fn_type(&[ptr.into(), ptr.into(), ptr.into(), int.into()], false),
             ),

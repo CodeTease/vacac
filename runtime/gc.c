@@ -2504,67 +2504,94 @@ Vector *vaca_gc_vec_new(Scanner element, uint64_t stride) {
     return vector;
 }
 
-void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint64_t size) {
-    Object *handle = header(vector);
-    if ((uint64_t)handle->stride != stride) {
-        gc_fatal("vec_push", "vector element stride changed");
+/* Grow a vector until it can hold at least `required` elements. Push and
+ * reserve share this path so inline pins, detached generations, and remembered
+ * slots keep exactly the same behavior. */
+static void vector_grow(Vector *vector, uint64_t required, const char *operation) {
+    if (required <= vector->capacity) {
+        return;
     }
+    Object *handle = header(vector);
+    uint64_t stride = (uint64_t)handle->stride;
     int inline_storage = vector_uses_inline_storage(vector);
     InlineVector *inline_vector = inline_storage
         ? (InlineVector *)vector : NULL;
     Object *old_buffer = inline_storage || !vector->data
         ? NULL : header(vector->data);
-    if (vector->length == vector->capacity) {
-        uint64_t capacity = vector->capacity < 4 ? 4 : vector->capacity * 2;
-        uint64_t width = stride ? stride : 1;
-        if (capacity < vector->capacity || capacity > SIZE_MAX / width) {
-            gc_fatal("vec_push", "vector capacity overflow");
+    uint64_t capacity = vector->capacity;
+    do {
+        if (capacity < 4) {
+            capacity = 4;
+        } else if (capacity > UINT64_MAX / 2) {
+            gc_fatal(operation, "vector capacity overflow");
+        } else {
+            capacity *= 2;
         }
-        Object *buffer = allocate(capacity * width, vector->scan_element,
-                                  handle, old_buffer, OBJECT_ELEMENT_SCAN);
-        buffer->count = (size_t)vector->length;
-        buffer->stride = (size_t)stride;
-        if (stride && vector->length) {
-            memcpy(buffer->data, vector->data, (size_t)(vector->length * stride));
-            if (generational && buffer->scan
-                && (buffer->pins_and_flags & OBJECT_OLD)) {
-                /* The copied elements may include young values. The old buffer
-                 * is protected for this collection; the replacement buffer is
-                 * new, so record its managed slots for the next minor. */
-                for (uint64_t i = 0; i < vector->length; ++i) {
-                    remember_slot(buffer->data + i * stride, buffer->scan);
-                }
-            }
-        }
-        if (inline_storage) {
-            if (vector_inline_pins(handle)) {
-                /* Native code still holds an address in this inline
-                 * generation. Treat it like a detached pinned buffer until
-                 * the last inline pin is released. */
-                if (vector_inline_frozen(handle) < vector->length) {
-                    vector_set_inline_frozen(handle, vector->length);
-                }
-                if (generational && vector->scan_element
-                    && (handle->pins_and_flags & OBJECT_OLD)) {
-                    uint64_t frozen = vector_inline_frozen(handle);
-                    for (uint64_t i = 0; i < frozen; ++i) {
-                        remember_slot(inline_vector->inline_data + i * stride,
-                                      vector->scan_element);
-                    }
-                }
-            } else {
-                if (vector->scan_element) {
-                    memset(inline_vector->inline_data, 0,
-                           sizeof(inline_vector->inline_data));
-                }
-                vector_set_inline_frozen(handle, 0);
-            }
-        }
-        vector->data = buffer->data;
-        vector->capacity = capacity;
-        barrier_owner(handle, &vector->data, scan_vector);
-        ++growths;
+    } while (capacity < required);
+    uint64_t width = stride ? stride : 1;
+    if (capacity > SIZE_MAX / width) {
+        gc_fatal(operation, "vector capacity overflow");
     }
+    Object *buffer = allocate(capacity * width, vector->scan_element,
+                              handle, old_buffer, OBJECT_ELEMENT_SCAN);
+    buffer->count = (size_t)vector->length;
+    buffer->stride = (size_t)stride;
+    if (stride && vector->length) {
+        memcpy(buffer->data, vector->data, (size_t)(vector->length * stride));
+        if (generational && buffer->scan
+            && (buffer->pins_and_flags & OBJECT_OLD)) {
+            /* The copied elements may include young values. The old buffer
+             * is protected for this collection; the replacement buffer is
+             * new, so record its managed slots for the next minor. */
+            for (uint64_t i = 0; i < vector->length; ++i) {
+                remember_slot(buffer->data + i * stride, buffer->scan);
+            }
+        }
+    }
+    if (inline_storage) {
+        if (vector_inline_pins(handle)) {
+            /* Native code still holds an address in this inline generation.
+             * Treat it like a detached pinned buffer until the last inline
+             * pin is released. */
+            if (vector_inline_frozen(handle) < vector->length) {
+                vector_set_inline_frozen(handle, vector->length);
+            }
+            if (generational && vector->scan_element
+                && (handle->pins_and_flags & OBJECT_OLD)) {
+                uint64_t frozen = vector_inline_frozen(handle);
+                for (uint64_t i = 0; i < frozen; ++i) {
+                    remember_slot(inline_vector->inline_data + i * stride,
+                                  vector->scan_element);
+                }
+            }
+        } else {
+            if (vector->scan_element) {
+                memset(inline_vector->inline_data, 0,
+                       sizeof(inline_vector->inline_data));
+            }
+            vector_set_inline_frozen(handle, 0);
+        }
+    }
+    vector->data = buffer->data;
+    vector->capacity = capacity;
+    barrier_owner(handle, &vector->data, scan_vector);
+    ++growths;
+}
+
+void vaca_gc_vec_reserve(Vector *vector, uint64_t additional) {
+    if (additional > (uint64_t)INT64_MAX
+        || additional > UINT64_MAX - vector->length) {
+        gc_fatal("vec_reserve", "vector capacity overflow");
+    }
+    vector_grow(vector, vector->length + additional, "vec_reserve");
+}
+
+void vaca_gc_vec_push(Vector *vector, const void *element, uint64_t stride, uint64_t size) {
+    Object *handle = header(vector);
+    if ((uint64_t)handle->stride != stride) {
+        gc_fatal("vec_push", "vector element stride changed");
+    }
+    vector_grow(vector, vector->length + 1, "vec_push");
     unsigned char *slot = vector->data + vector->length * stride;
     if (size) {
         memcpy(slot, element, (size_t)size);

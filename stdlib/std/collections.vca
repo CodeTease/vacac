@@ -1,6 +1,6 @@
 use std::cmp::Eq;
 use std::hash::Hash;
-use std::vec::{vec_clear, vec_insert, vec_remove};
+use std::vec::{vec_clear, vec_insert, vec_remove, vec_reserve};
 
 enum Bucket<K, V> {
     Empty,
@@ -10,48 +10,43 @@ enum Bucket<K, V> {
 
 pub struct HashMap<K: Eq + Hash, V> {
     slots: Vec<Bucket<K, V>>,
-    occupied: Vec<i64>,
+    state: Vec<i64>,
+}
+
+enum HashMapLookup {
+    Found(i64),
+    Missing(i64, bool),
 }
 
 pub fn hash_map_new<K: Eq + Hash, V>() -> HashMap<K, V> {
     let slots: Vec<Bucket<K, V>> = vec_new();
     hash_map_fill(slots, 8);
-    let occupied: Vec<i64> = vec_new();
-    vec_push(occupied, 0);
-    HashMap::<K, V> { slots: slots, occupied: occupied }
+    let state: Vec<i64> = vec_new();
+    vec_reserve(state, 2);
+    vec_push(state, 0);
+    vec_push(state, 0);
+    HashMap::<K, V> { slots: slots, state: state }
 }
 
 pub fn hash_map_len<K: Eq + Hash, V>(map: HashMap<K, V>) -> i64 {
-    map.occupied[0]
+    map.state[0]
 }
 
 pub fn hash_map_get<K: Eq + Hash, V>(map: HashMap<K, V>, key: K) -> Option<V> {
     let slots = map.slots;
-    let capacity = len(slots);
-    if capacity == 0 {
+    if len(slots) == 0 {
         return None;
     }
     let hash = Hash::hash(key);
-    let mask = capacity - 1;
-    let index = hash & mask;
-    let probes = 0;
-    let done = false;
-    let result: Option<V> = None;
-    while probes < capacity && !done {
-        match slots[index] {
-            Bucket::Empty => { done = true; () },
-            Bucket::Occupied(existing_hash, existing_key, existing_value) => {
-                let matched = existing_hash == hash && Eq::eq(existing_key, key);
-                result = if matched { Some(existing_value) } else { result };
-                done = if matched { true } else { done };
-                ()
-            },
-            Bucket::Tombstone => { () }
-        };
-        index = (index + 1) & mask;
-        probes = probes + 1;
+    match hash_map_lookup(slots, hash, key) {
+        HashMapLookup::Found(index) => {
+            match slots[index] {
+                Bucket::Occupied(_, _, value) => { Some(value) },
+                _ => { None },
+            }
+        },
+        HashMapLookup::Missing(_, _) => { None },
     }
-    result
 }
 
 pub fn hash_map_contains_key<K: Eq + Hash, V>(map: HashMap<K, V>, key: K) -> bool {
@@ -67,56 +62,37 @@ pub fn hash_map_insert<K: Eq + Hash, V>(
     value: V,
 ) -> Option<V> {
     let slots = map.slots;
-    let occupied = map.occupied;
-    let capacity = len(slots);
-    if capacity == 0 {
+    let state = map.state;
+    if len(slots) == 0 {
         hash_map_fill(slots, 8);
     }
-    let current = len(slots);
-    if occupied[0] * 4 >= current * 3 {
-        hash_map_rehash(slots, occupied, current * 2);
-    }
-    hash_map_put(slots, occupied, Hash::hash(key), key, value)
+    hash_map_put(slots, state, Hash::hash(key), key, value)
 }
 
 pub fn hash_map_remove<K: Eq + Hash, V>(map: HashMap<K, V>, key: K) -> Option<V> {
     let slots = map.slots;
-    let occupied = map.occupied;
-    let capacity = len(slots);
-    if capacity == 0 {
+    let state = map.state;
+    if len(slots) == 0 {
         return None;
     }
     let hash = Hash::hash(key);
-    let mask = capacity - 1;
-    let index = hash & mask;
-    let probes = 0;
-    let done = false;
-    let found = -1;
-    let result: Option<V> = None;
-    while probes < capacity && !done {
-        match slots[index] {
-            Bucket::Empty => { done = true; () },
-            Bucket::Occupied(existing_hash, existing_key, existing_value) => {
-                let matched = existing_hash == hash && Eq::eq(existing_key, key);
-                found = if matched { index } else { found };
-                result = if matched { Some(existing_value) } else { result };
-                done = if matched { true } else { done };
-                ()
-            },
-            Bucket::Tombstone => { () }
-        };
-        index = (index + 1) & mask;
-        probes = probes + 1;
+    match hash_map_lookup(slots, hash, key) {
+        HashMapLookup::Found(index) => {
+            let removed: Option<V> = match slots[index] {
+                Bucket::Occupied(_, _, value) => { Some(value) },
+                _ => { None },
+            };
+            slots[index] = Bucket::<K, V>::Tombstone;
+            state[0] = state[0] - 1;
+            removed
+        },
+        HashMapLookup::Missing(_, _) => { None },
     }
-    if found >= 0 {
-        slots[found] = Bucket::<K, V>::Tombstone;
-        occupied[0] = occupied[0] - 1;
-    }
-    result
 }
 
 pub fn hash_map_keys<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<K> {
     let result: Vec<K> = vec_new();
+    vec_reserve(result, hash_map_len(map));
     for bucket in map.slots {
         match bucket {
             Bucket::Occupied(_, key, _) => { vec_push(result, key); () },
@@ -128,6 +104,7 @@ pub fn hash_map_keys<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<K> {
 
 pub fn hash_map_values<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<V> {
     let result: Vec<V> = vec_new();
+    vec_reserve(result, hash_map_len(map));
     for bucket in map.slots {
         match bucket {
             Bucket::Occupied(_, _, value) => { vec_push(result, value); () },
@@ -139,6 +116,7 @@ pub fn hash_map_values<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<V> {
 
 pub fn hash_map_entries<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<(K, V)> {
     let result: Vec<(K, V)> = vec_new();
+    vec_reserve(result, hash_map_len(map));
     for bucket in map.slots {
         match bucket {
             Bucket::Occupied(_, key, value) => { vec_push(result, (key, value)); () },
@@ -149,11 +127,9 @@ pub fn hash_map_entries<K: Eq + Hash, V>(map: HashMap<K, V>) -> Vec<(K, V)> {
 }
 
 pub fn hash_map_clear<K: Eq + Hash, V>(map: HashMap<K, V>) -> unit {
-    let slots = map.slots;
-    let occupied = map.occupied;
-    let capacity = len(slots);
-    hash_map_fill(slots, capacity);
-    occupied[0] = 0;
+    hash_map_fill(map.slots, len(map.slots));
+    map.state[0] = 0;
+    map.state[1] = 0;
 }
 
 pub fn hash_map_is_empty<K: Eq + Hash, V>(map: HashMap<K, V>) -> bool {
@@ -162,6 +138,7 @@ pub fn hash_map_is_empty<K: Eq + Hash, V>(map: HashMap<K, V>) -> bool {
 
 fn hash_map_fill<K: Eq + Hash, V>(slots: Vec<Bucket<K, V>>, count: i64) -> unit {
     vec_clear(slots);
+    vec_reserve(slots, count);
     let index = 0;
     while index < count {
         vec_push(slots, Bucket::<K, V>::Empty);
@@ -169,12 +146,17 @@ fn hash_map_fill<K: Eq + Hash, V>(slots: Vec<Bucket<K, V>>, count: i64) -> unit 
     }
 }
 
+fn hash_map_over_load(count: i64, capacity: i64) -> bool {
+    count > capacity - capacity / 4
+}
+
 fn hash_map_rehash<K: Eq + Hash, V>(
     slots: Vec<Bucket<K, V>>,
-    occupied: Vec<i64>,
+    state: Vec<i64>,
     count: i64,
 ) -> unit {
     let saved: Vec<Bucket<K, V>> = vec_new();
+    vec_reserve(saved, len(slots));
     for bucket in slots {
         match bucket {
             Bucket::Occupied(_, _, _) => { vec_push(saved, bucket); () },
@@ -182,11 +164,12 @@ fn hash_map_rehash<K: Eq + Hash, V>(
         };
     }
     hash_map_fill(slots, count);
-    occupied[0] = 0;
+    state[0] = 0;
+    state[1] = 0;
     for bucket in saved {
         match bucket {
             Bucket::Occupied(hash, key, value) => {
-                hash_map_put(slots, occupied, hash, key, value);
+                hash_map_raw_insert(slots, state, hash, key, value);
                 ()
             },
             _ => { () }
@@ -194,86 +177,132 @@ fn hash_map_rehash<K: Eq + Hash, V>(
     }
 }
 
-fn hash_map_find<K: Eq + Hash, V>(
+fn hash_map_lookup<K: Eq + Hash, V>(
     slots: Vec<Bucket<K, V>>,
     hash: i64,
     key: K,
-) -> i64 {
+) -> HashMapLookup {
     let capacity = len(slots);
-    let mask = capacity - 1;
-    let index = hash & mask;
-    let probes = 0;
-    let found = -1;
-    while probes < capacity && found < 0 {
-        match slots[index] {
-            Bucket::Empty => { probes = capacity; () },
-            Bucket::Occupied(existing_hash, existing_key, _) => {
-                let matched = existing_hash == hash && Eq::eq(existing_key, key);
-                found = if matched { index } else { found };
-                ()
-            },
-            Bucket::Tombstone => { () }
-        };
-        index = (index + 1) & mask;
-        probes = probes + 1;
+    if capacity == 0 {
+        return HashMapLookup::Missing(0, false);
     }
-    found
-}
-
-fn hash_map_insert_index<K: Eq + Hash, V>(
-    slots: Vec<Bucket<K, V>>,
-    hash: i64,
-) -> i64 {
-    let capacity = len(slots);
     let mask = capacity - 1;
     let index = hash & mask;
     let probes = 0;
-    let slot = -1;
     let tombstone = -1;
-    let done = false;
-    while probes < capacity && !done {
+    let found = false;
+    let empty = false;
+    while probes < capacity && !found && !empty {
         match slots[index] {
-            Bucket::Empty => {
-                slot = if tombstone >= 0 { tombstone } else { index };
-                done = true;
+            Bucket::Empty => { empty = true; () },
+            Bucket::Occupied(existing_hash, existing_key, _) => {
+                found = existing_hash == hash && Eq::eq(existing_key, key);
                 ()
             },
             Bucket::Tombstone => {
                 tombstone = if tombstone < 0 { index } else { tombstone };
                 ()
-            },
-            Bucket::Occupied(_, _, _) => { () }
+            }
+        };
+        if found {
+            return HashMapLookup::Found(index);
+        }
+        if empty {
+            if tombstone >= 0 {
+                return HashMapLookup::Missing(tombstone, true);
+            }
+            return HashMapLookup::Missing(index, false);
+        }
+        index = (index + 1) & mask;
+        probes = probes + 1;
+    }
+    if tombstone >= 0 {
+        HashMapLookup::Missing(tombstone, true)
+    } else {
+        HashMapLookup::Missing(-1, false)
+    }
+}
+
+fn hash_map_raw_insert<K: Eq + Hash, V>(
+    slots: Vec<Bucket<K, V>>,
+    state: Vec<i64>,
+    hash: i64,
+    key: K,
+    value: V,
+) -> unit {
+    let capacity = len(slots);
+    let mask = capacity - 1;
+    let index = hash & mask;
+    let probes = 0;
+    let inserted = false;
+    while probes < capacity && !inserted {
+        match slots[index] {
+            Bucket::Occupied(_, _, _) => { () },
+            _ => {
+                slots[index] = Bucket::<K, V>::Occupied(hash, key, value);
+                state[0] = state[0] + 1;
+                state[1] = state[1] + 1;
+                inserted = true;
+                ()
+            }
         };
         index = (index + 1) & mask;
         probes = probes + 1;
     }
-    if slot < 0 {
-        slot = tombstone;
-    }
-    slot
+    ()
 }
 
 fn hash_map_put<K: Eq + Hash, V>(
     slots: Vec<Bucket<K, V>>,
-    occupied: Vec<i64>,
+    state: Vec<i64>,
     hash: i64,
     key: K,
     value: V,
 ) -> Option<V> {
-    let existing = hash_map_find(slots, hash, key);
-    if existing >= 0 {
-        let old: Option<V> = match slots[existing] {
+    let lookup = hash_map_lookup(slots, hash, key);
+    let found = match lookup {
+        HashMapLookup::Found(index) => { index },
+        HashMapLookup::Missing(_, _) => { -1 },
+    };
+    if found >= 0 {
+        let old: Option<V> = match slots[found] {
             Bucket::Occupied(_, _, previous) => { Some(previous) },
             _ => { None }
         };
-        slots[existing] = Bucket::<K, V>::Occupied(hash, key, value);
-        old
-    } else {
-        let target = hash_map_insert_index(slots, hash);
-        slots[target] = Bucket::<K, V>::Occupied(hash, key, value);
-        occupied[0] = occupied[0] + 1;
-        None
+        slots[found] = Bucket::<K, V>::Occupied(hash, key, value);
+        return old;
     }
+    let missing = match lookup {
+        HashMapLookup::Missing(index, reused) => { (index, reused) },
+        HashMapLookup::Found(_) => { (-1, false) },
+    };
+    let (target, reused_slot) = missing;
+    let capacity = len(slots);
+    let live = state[0];
+    let used = state[1];
+    let next_live = live + 1;
+    let next_used = used + 1;
+    let grow = hash_map_over_load(next_live, capacity);
+    if grow {
+        hash_map_rehash(slots, state, capacity * 2);
+    }
+    if !grow && !reused_slot && hash_map_over_load(next_used, capacity) {
+        hash_map_rehash(slots, state, capacity);
+    }
+    if grow || (reused_slot == false && hash_map_over_load(next_used, capacity)) {
+        let fresh = match hash_map_lookup(slots, hash, key) {
+            HashMapLookup::Missing(index, _) => { index },
+            HashMapLookup::Found(_) => { -1 },
+        };
+        target = fresh;
+        reused_slot = false;
+    }
+    slots[target] = Bucket::<K, V>::Occupied(hash, key, value);
+    state[0] = state[0] + 1;
+    if !reused_slot {
+        state[1] = state[1] + 1;
+    }
+    None
 }
 
 pub struct HashSet<K: Eq + Hash> {
@@ -318,20 +347,27 @@ pub fn hash_set_values<K: Eq + Hash>(set: HashSet<K>) -> Vec<K> {
     hash_map_keys(set.map)
 }
 
+enum DequeSlot<T> {
+    Empty,
+    Occupied(T),
+}
+
 pub struct Deque<T> {
-    values: Vec<T>,
+    slots: Vec<DequeSlot<T>>,
     state: Vec<i64>,
 }
 
 pub fn deque_new<T>() -> Deque<T> {
-    let values: Vec<T> = vec_new();
+    let slots: Vec<DequeSlot<T>> = vec_new();
     let state: Vec<i64> = vec_new();
+    vec_reserve(state, 2);
     vec_push(state, 0);
-    Deque::<T> { values: values, state: state }
+    vec_push(state, 0);
+    Deque::<T> { slots: slots, state: state }
 }
 
 pub fn deque_len<T>(queue: Deque<T>) -> i64 {
-    len(queue.values) - queue.state[0]
+    queue.state[1]
 }
 
 pub fn deque_is_empty<T>(queue: Deque<T>) -> bool {
@@ -339,57 +375,79 @@ pub fn deque_is_empty<T>(queue: Deque<T>) -> bool {
 }
 
 pub fn deque_push_back<T>(queue: Deque<T>, value: T) -> unit {
-    vec_push(queue.values, value);
+    let length = queue.state[1];
+    if length == len(queue.slots) {
+        deque_grow(queue.slots, queue.state);
+    }
+    let capacity = len(queue.slots);
+    let index = (queue.state[0] + length) & (capacity - 1);
+    queue.slots[index] = DequeSlot::<T>::Occupied(value);
+    queue.state[1] = length + 1;
 }
 
 pub fn deque_push_front<T>(queue: Deque<T>, value: T) -> unit {
-    let head = queue.state[0];
-    if head > 0 {
-        queue.state[0] = head - 1;
-        queue.values[head - 1] = value;
-    } else {
-        vec_insert(queue.values, 0, value);
+    let length = queue.state[1];
+    if length == len(queue.slots) {
+        deque_grow(queue.slots, queue.state);
     }
+    let capacity = len(queue.slots);
+    let head = queue.state[0];
+    let next = if head == 0 { capacity - 1 } else { head - 1 };
+    queue.slots[next] = DequeSlot::<T>::Occupied(value);
+    queue.state[0] = next;
+    queue.state[1] = length + 1;
 }
 
 pub fn deque_pop_front<T>(queue: Deque<T>) -> Option<T> {
-    let head = queue.state[0];
-    let length = len(queue.values);
-    if head >= length {
+    let length = queue.state[1];
+    if length == 0 {
         return None;
     }
-    let value = queue.values[head];
-    let next = head + 1;
-    if next == length {
-        vec_clear(queue.values);
-        queue.state[0] = 0;
-    } else {
-        queue.state[0] = next;
-        if next >= length / 2 {
-            deque_compact(queue.values, queue.state);
+    let capacity = len(queue.slots);
+    let head = queue.state[0];
+    let present = match queue.slots[head] {
+        DequeSlot::Occupied(_) => { true },
+        DequeSlot::Empty => { false },
+    };
+    let value: Option<T> = match queue.slots[head] {
+        DequeSlot::Occupied(value) => { Some(value) },
+        DequeSlot::Empty => { None },
+    };
+    if present {
+        queue.slots[head] = DequeSlot::<T>::Empty;
+        if length == 1 {
+            queue.state[0] = 0;
+        } else {
+            queue.state[0] = (head + 1) & (capacity - 1);
         }
+        queue.state[1] = length - 1;
     }
-    Some(value)
+    value
 }
 
 pub fn deque_pop_back<T>(queue: Deque<T>) -> Option<T> {
-    let head = queue.state[0];
-    let length = len(queue.values);
-    if length <= head {
+    let length = queue.state[1];
+    if length == 0 {
         return None;
     }
-    let value = queue.values[length - 1];
-    vec_remove(queue.values, length - 1);
-    let remaining = len(queue.values);
-    if remaining == head {
-        vec_clear(queue.values);
-        queue.state[0] = 0;
-    } else {
-        if head > 0 && head >= remaining / 2 {
-            deque_compact(queue.values, queue.state);
+    let capacity = len(queue.slots);
+    let index = (queue.state[0] + length - 1) & (capacity - 1);
+    let present = match queue.slots[index] {
+        DequeSlot::Occupied(_) => { true },
+        DequeSlot::Empty => { false },
+    };
+    let value: Option<T> = match queue.slots[index] {
+        DequeSlot::Occupied(value) => { Some(value) },
+        DequeSlot::Empty => { None },
+    };
+    if present {
+        queue.slots[index] = DequeSlot::<T>::Empty;
+        if length == 1 {
+            queue.state[0] = 0;
         }
+        queue.state[1] = length - 1;
     }
-    Some(value)
+    value
 }
 
 pub fn deque_get<T>(queue: Deque<T>, index: i64) -> Option<T> {
@@ -397,30 +455,60 @@ pub fn deque_get<T>(queue: Deque<T>, index: i64) -> Option<T> {
     if index < 0 || index >= length {
         None
     } else {
-        Some(queue.values[queue.state[0] + index])
+        let capacity = len(queue.slots);
+        let physical = (queue.state[0] + index) & (capacity - 1);
+        match queue.slots[physical] {
+            DequeSlot::Occupied(value) => { Some(value) },
+            DequeSlot::Empty => { None },
+        }
     }
 }
 
 pub fn deque_clear<T>(queue: Deque<T>) -> unit {
-    vec_clear(queue.values);
+    let length = queue.state[1];
+    let capacity = len(queue.slots);
+    if capacity > 0 {
+        let index = 0;
+        let head = queue.state[0];
+        while index < length {
+            let physical = (head + index) & (capacity - 1);
+            queue.slots[physical] = DequeSlot::<T>::Empty;
+            index = index + 1;
+        }
+    }
     queue.state[0] = 0;
+    queue.state[1] = 0;
 }
 
-fn deque_compact<T>(values: Vec<T>, state: Vec<i64>) -> unit {
+fn deque_grow<T>(slots: Vec<DequeSlot<T>>, state: Vec<i64>) -> unit {
+    let capacity = len(slots);
+    let new_capacity = if capacity == 0 { 8 } else { capacity * 2 };
+    let length = state[1];
     let head = state[0];
-    if head == 0 {
-        return;
+    let saved: Vec<DequeSlot<T>> = vec_new();
+    vec_reserve(saved, length);
+    if capacity > 0 {
+        let index = 0;
+        let mask = capacity - 1;
+        while index < length {
+            let physical = (head + index) & mask;
+            let item = slots[physical];
+            slots[physical] = DequeSlot::<T>::Empty;
+            vec_push(saved, item);
+            index = index + 1;
+        }
     }
-    let length = len(values);
-    let compacted: Vec<T> = vec_new();
-    let index = head;
-    while index < length {
-        vec_push(compacted, values[index]);
+    vec_clear(slots);
+    vec_reserve(slots, new_capacity);
+    let index = 0;
+    while index < new_capacity {
+        vec_push(slots, DequeSlot::<T>::Empty);
         index = index + 1;
     }
-    vec_clear(values);
-    for value in compacted {
-        vec_push(values, value);
+    let placed = 0;
+    for item in saved {
+        slots[placed] = item;
+        placed = placed + 1;
     }
     state[0] = 0;
 }
