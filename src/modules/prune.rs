@@ -254,6 +254,124 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         .retain(|implementation| !is_std_module(&implementation.module) || keep_std_impls);
 }
 
+/// Remove standard-library functions and globals that are unreachable once
+/// trait calls are direct and generic instances have concrete names.
+///
+/// The pass before trait preparation has to keep every std impl whenever a
+/// standard-library type is mentioned, since it cannot tell which methods will
+/// be selected. After specialization, impl blocks and traits are gone and the
+/// remaining functions can be treated uniformly. User functions stay roots so
+/// native code can continue to enter them by symbol.
+pub(super) fn prune_unreachable_std(program: &mut Program) {
+    let function_indices: HashMap<&str, usize> = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| is_std_module(&function.module))
+        .map(|(index, function)| (function.name.as_str(), index))
+        .collect();
+    let global_indices: HashMap<&str, usize> = program
+        .globals
+        .iter()
+        .enumerate()
+        .filter(|(_, global)| is_std_module(&global.module))
+        .map(|(index, global)| (global.name.as_str(), index))
+        .collect();
+    if function_indices.is_empty() && global_indices.is_empty() {
+        return;
+    }
+
+    let (reachable_functions, reachable_globals) = {
+        let mut refs = ConcreteReferences {
+            functions: &function_indices,
+            globals: &global_indices,
+            reachable_functions: vec![false; program.functions.len()],
+            reachable_globals: vec![false; program.globals.len()],
+            pending: Vec::new(),
+            unresolved_dispatch: false,
+        };
+        for (index, function) in program.functions.iter().enumerate() {
+            if !is_std_module(&function.module) {
+                refs.pending.push(Work::Function(index));
+            }
+        }
+        for (index, global) in program.globals.iter().enumerate() {
+            if !is_std_module(&global.module) {
+                refs.pending.push(Work::Global(index));
+            }
+        }
+
+        while let Some(work) = refs.pending.pop() {
+            match work {
+                Work::Function(index) => {
+                    walk_block(&program.functions[index].body, &mut |name| refs.visit(name));
+                }
+                Work::Global(index) => {
+                    walk_expr(&program.globals[index].value, &mut |name| refs.visit(name));
+                }
+            }
+        }
+        if refs.unresolved_dispatch {
+            return;
+        }
+        (refs.reachable_functions, refs.reachable_globals)
+    };
+
+    let mut index = 0;
+    program.functions.retain(|function| {
+        let keep = !is_std_module(&function.module) || reachable_functions[index];
+        index += 1;
+        keep
+    });
+    let mut index = 0;
+    program.globals.retain(|global| {
+        let keep = !is_std_module(&global.module) || reachable_globals[index];
+        index += 1;
+        keep
+    });
+}
+
+#[derive(Clone, Copy)]
+enum Work {
+    Function(usize),
+    Global(usize),
+}
+
+struct ConcreteReferences<'program, 'map> {
+    functions: &'map HashMap<&'program str, usize>,
+    globals: &'map HashMap<&'program str, usize>,
+    reachable_functions: Vec<bool>,
+    reachable_globals: Vec<bool>,
+    pending: Vec<Work>,
+    unresolved_dispatch: bool,
+}
+
+impl ConcreteReferences<'_, '_> {
+    fn visit(&mut self, name: NameRef<'_>) {
+        match name {
+            NameRef::Function(name) => {
+                if let Some(&index) = self.functions.get(name)
+                    && !self.reachable_functions[index]
+                {
+                    self.reachable_functions[index] = true;
+                    self.pending.push(Work::Function(index));
+                }
+            }
+            NameRef::Global(name) => {
+                if let Some(&index) = self.globals.get(name)
+                    && !self.reachable_globals[index]
+                {
+                    self.reachable_globals[index] = true;
+                    self.pending.push(Work::Global(index));
+                }
+            }
+            // Calls are direct by this point. Leave the program untouched if
+            // an unresolved dispatch construct somehow survived.
+            NameRef::Trait(_) => self.unresolved_dispatch = true,
+        }
+    }
+}
+
 struct References {
     std_names: HashSet<String>,
     std_traits: HashSet<String>,
