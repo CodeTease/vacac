@@ -88,7 +88,7 @@ target/release/vacac examples/enum_match.vca -o enum_match
 ./enum_match
 ```
 
-See [Examples](docs/examples.md) for the full list, including traits, modules, arrays, structs, closures, and C FFI.
+See [Examples](docs/examples.md) for the full list, including traits, modules, arrays, structs, closures, C FFI, and the full tool demos under `examples/demos/`.
 
 ## Testing
 

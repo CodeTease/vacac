@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+
+# Build and test the full CLI tool demos under examples/demos/. Each demo links
+# a small native C shim and has its own command-line test suite.
+
+set -u -o pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+VACAC="${VACAC:-$ROOT_DIR/target/release/vacac}"
+DEMOS_DIR="$ROOT_DIR/examples/demos"
+CC="${CC:-cc}"
+
+case "${VACAC_GC:-precise}" in
+    precise) ;;
+    off) ;;
+    *)
+        printf 'error: unsupported VACAC_GC value: %s (supported: precise, off)\n' "$VACAC_GC" >&2
+        exit 2
+        ;;
+esac
+VACAC_GC="${VACAC_GC:-precise}"
+
+if [[ ! -x "$VACAC" ]]; then
+    printf 'error: vacac executable not found or not executable: %s\n' "$VACAC" >&2
+    printf 'Build it first with: cargo build --release\n' >&2
+    exit 2
+fi
+for tool in "$CC" python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'error: required tool not found: %s\n' "$tool" >&2
+        exit 2
+    fi
+done
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+log_dir="$tmp_dir/logs"
+mkdir -p "$log_dir"
+
+gc_args=("--gc=$VACAC_GC")
+failed=0
+passed=0
+
+build_demo() {
+    local name="$1"
+    local native="$2"
+    local source="$DEMOS_DIR/$name/main.vca"
+    local object="$tmp_dir/$name-native.o"
+    local binary="$tmp_dir/$name"
+
+    "$VACAC" "$source" --check "${gc_args[@]}" || return 1
+    "$CC" -std=c11 -O2 -Wall -Wextra -Wpedantic -c \
+        "$DEMOS_DIR/$name/$native" -o "$object" || return 1
+    "$VACAC" "$source" --link-object "$object" -O2 "${gc_args[@]}" \
+        -o "$binary" || return 1
+}
+
+test_demo() {
+    local name="$1"
+    local log="$log_dir/$name.log"
+
+    printf '[CHECK] %s\n' "$name"
+    if ! build_demo "$name" "$2" >"$log" 2>&1; then
+        printf '[FAIL]  %s (build)\n' "$name"
+        cat "$log"
+        failed=$((failed + 1))
+        return
+    fi
+
+    printf '[TEST]  %s\n' "$name"
+    case "$name" in
+        json)
+            if ! "$tmp_dir/json" --self-test >"$log" 2>&1; then
+                printf '[FAIL]  %s\n' "$name"
+                cat "$log"
+                failed=$((failed + 1))
+                return
+            fi
+            ;;
+        vacacut)
+            if ! CUT="$tmp_dir/vacacut" python3 "$DEMOS_DIR/vacacut/tests/run.py" >"$log" 2>&1; then
+                printf '[FAIL]  %s\n' "$name"
+                cat "$log"
+                failed=$((failed + 1))
+                return
+            fi
+            ;;
+        vacawc)
+            if ! WC="$tmp_dir/vacawc" python3 "$DEMOS_DIR/vacawc/tests/run.py" >"$log" 2>&1; then
+                printf '[FAIL]  %s\n' "$name"
+                cat "$log"
+                failed=$((failed + 1))
+                return
+            fi
+            ;;
+    esac
+    printf '[PASS]  %s\n' "$name"
+    passed=$((passed + 1))
+}
+
+test_demo json native/json_native.c
+test_demo vacacut native/cut_native.c
+test_demo vacawc native/wc_native.c
+
+if (( failed != 0 )); then
+    printf '\n%s demo(s) failed.\n' "$failed"
+    exit 1
+fi
+printf '\nAll %d demo(s) built and passed.\n' "$passed"

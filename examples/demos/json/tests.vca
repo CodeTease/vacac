@@ -1,0 +1,340 @@
+// Built-in test suite for json.vca. Run with: json --self-test
+
+use json::{parse, stringify, stringify_pretty, stringify_pretty_with_indent, JsonError, JsonValue, MAX_DEPTH};
+use std::str::{contains, to_string, to_string_f64};
+
+fn compact_compare(name: str, actual: str, expected: str) -> i64 {
+    if actual == expected {
+        println("ok   " + name);
+        1
+    } else {
+        println("FAIL " + name + "\n  expected: " + expected + "\n  actual:   " + actual);
+        0
+    }
+}
+
+fn report_parse_failure(name: str, error: JsonError) -> i64 {
+    println("FAIL " + name + "\n  unexpected parse error at byte offset "
+        + to_string(error.offset) + ": " + error.message);
+    0
+}
+
+fn compact_outcome(name: str, expected: str, result: Result<JsonValue, JsonError>) -> i64 {
+    match result {
+        Ok(value) => { compact_compare(name, stringify(value), expected) },
+        Err(error) => { report_parse_failure(name, error) },
+    }
+}
+
+fn check_compact(name: str, input: str, expected: str) -> i64 {
+    let result = parse(input);
+    compact_outcome(name, expected, result)
+}
+
+fn pretty_outcome(name: str, expected: str, result: Result<JsonValue, JsonError>) -> i64 {
+    match result {
+        Ok(value) => { compact_compare(name, stringify_pretty(value), expected) },
+        Err(error) => { report_parse_failure(name, error) },
+    }
+}
+
+fn check_pretty(name: str, input: str, expected: str) -> i64 {
+    let result = parse(input);
+    pretty_outcome(name, expected, result)
+}
+
+fn custom_pretty_outcome(name: str, indent: str, expected: str, result: Result<JsonValue, JsonError>) -> i64 {
+    match result {
+        Ok(value) => { compact_compare(name, stringify_pretty_with_indent(value, indent), expected) },
+        Err(error) => { report_parse_failure(name, error) },
+    }
+}
+
+fn check_custom_pretty(name: str, input: str, indent: str, expected: str) -> i64 {
+    let result = parse(input);
+    custom_pretty_outcome(name, indent, expected, result)
+}
+
+fn verify_error(name: str, expected_offset: i64, fragment: str, error: JsonError) -> i64 {
+    let offset_ok = expected_offset < 0 || error.offset == expected_offset;
+    let message_ok = contains(error.message, fragment);
+    if offset_ok && message_ok {
+        println("ok   " + name);
+        1
+    } else {
+        println("FAIL " + name
+            + "\n  expected offset " + to_string(expected_offset) + " and message containing '" + fragment + "'"
+            + "\n  got offset " + to_string(error.offset) + " and message '" + error.message + "'");
+        0
+    }
+}
+
+fn error_outcome(name: str, expected_offset: i64, fragment: str, result: Result<JsonValue, JsonError>) -> i64 {
+    match result {
+        Ok(_) => {
+            println("FAIL " + name + "\n  expected an error containing '" + fragment + "', but parsing succeeded");
+            0
+        },
+        Err(error) => { verify_error(name, expected_offset, fragment, error) },
+    }
+}
+
+fn check_error(name: str, input: str, expected_offset: i64, fragment: str) -> i64 {
+    let result = parse(input);
+    error_outcome(name, expected_offset, fragment, result)
+}
+
+fn compare_number(name: str, expected_raw: str, expected_value: f64, raw: str, value: f64) -> i64 {
+    if raw == expected_raw && value == expected_value {
+        println("ok   " + name);
+        1
+    } else {
+        println("FAIL " + name
+            + "\n  expected raw " + expected_raw + " with value " + to_string_f64(expected_value)
+            + "\n  got raw " + raw + " with value " + to_string_f64(value));
+        0
+    }
+}
+
+fn number_outcome(name: str, expected_raw: str, expected_value: f64, result: Result<JsonValue, JsonError>) -> i64 {
+    match result {
+        Ok(value) => { number_value_outcome(name, expected_raw, expected_value, value) },
+        Err(error) => { report_parse_failure(name, error) },
+    }
+}
+
+fn number_value_outcome(name: str, expected_raw: str, expected_value: f64, value: JsonValue) -> i64 {
+    match value {
+        JsonValue::Number(number) => { compare_number(name, expected_raw, expected_value, number.raw, number.value) },
+        _ => {
+            println("FAIL " + name + "\n  expected a number value");
+            0
+        },
+    }
+}
+
+fn check_number(name: str, input: str, expected_raw: str, expected_value: f64) -> i64 {
+    let result = parse(input);
+    number_outcome(name, expected_raw, expected_value, result)
+}
+
+fn negative_zero_outcome(name: str, raw: str, value: f64) -> i64 {
+    let is_negative_zero = raw == "-0" && value == 0.0 && (1.0 / value) < 0.0;
+    if is_negative_zero {
+        println("ok   " + name);
+        1
+    } else {
+        println("FAIL " + name + "\n  expected raw -0 and negative zero f64 value, got raw "
+            + raw + " and value " + to_string_f64(value));
+        0
+    }
+}
+
+fn negative_zero_value(name: str, value: JsonValue) -> i64 {
+    match value {
+        JsonValue::Number(number) => { negative_zero_outcome(name, number.raw, number.value) },
+        _ => {
+            println("FAIL " + name + "\n  expected a number value");
+            0
+        },
+    }
+}
+
+fn negative_zero_parse(name: str, result: Result<JsonValue, JsonError>) -> i64 {
+    match result {
+        Ok(value) => { negative_zero_value(name, value) },
+        Err(error) => { report_parse_failure(name, error) },
+    }
+}
+
+fn check_negative_zero(name: str, input: str) -> i64 {
+    let result = parse(input);
+    negative_zero_parse(name, result)
+}
+
+fn large_number_outcome(name: str, raw: str, value: f64) -> i64 {
+    if raw == "1e400" && value > 1e308 {
+        println("ok   " + name);
+        1
+    } else {
+        println("FAIL " + name + "\n  expected raw 1e400 and an overflowing f64, got raw "
+            + raw + " and value " + to_string_f64(value));
+        0
+    }
+}
+
+fn large_number_value(name: str, value: JsonValue) -> i64 {
+    match value {
+        JsonValue::Number(number) => { large_number_outcome(name, number.raw, number.value) },
+        _ => {
+            println("FAIL " + name + "\n  expected a number value");
+            0
+        },
+    }
+}
+
+fn large_number_parse(name: str, result: Result<JsonValue, JsonError>) -> i64 {
+    match result {
+        Ok(value) => { large_number_value(name, value) },
+        Err(error) => { report_parse_failure(name, error) },
+    }
+}
+
+fn check_large_number(name: str, input: str) -> i64 {
+    let result = parse(input);
+    large_number_parse(name, result)
+}
+
+fn nested_input(depth: i64) -> str {
+    let opens = "";
+    let closes = "";
+    let index = 0;
+    while index < depth {
+        opens = opens + "[";
+        closes = closes + "]";
+        index = index + 1;
+    }
+    opens + "0" + closes
+}
+
+pub fn run() -> i64 {
+    let passed = 0;
+    let total = 0;
+
+    // ---- valid values and compact serialization ----
+    passed = passed + check_compact("primitive null", "null", "null"); total = total + 1;
+    passed = passed + check_compact("primitive true", "true", "true"); total = total + 1;
+    passed = passed + check_compact("primitive false", "false", "false"); total = total + 1;
+    passed = passed + check_compact("zero", "0", "0"); total = total + 1;
+    passed = passed + check_compact("positive integer", "42", "42"); total = total + 1;
+    passed = passed + check_compact("negative integer", "-17", "-17"); total = total + 1;
+    passed = passed + check_compact("decimal", "1.5", "1.5"); total = total + 1;
+    passed = passed + check_compact("negative exponent", "-2.5e2", "-2.5e2"); total = total + 1;
+    passed = passed + check_compact("positive exponent", "6.022E+23", "6.022E+23"); total = total + 1;
+    passed = passed + check_compact("small exponent", "1e-9", "1e-9"); total = total + 1;
+    passed = passed + check_compact("zero decimal", "0.0", "0.0"); total = total + 1;
+    passed = passed + check_compact("zero exponent", "0e0", "0e0"); total = total + 1;
+    passed = passed + check_compact("long integer lexeme preserved", "123456789012345678901234567890", "123456789012345678901234567890"); total = total + 1;
+    passed = passed + check_compact("empty string", "\"\"", "\"\""); total = total + 1;
+    passed = passed + check_compact("plain string", "\"hello\"", "\"hello\""); total = total + 1;
+    passed = passed + check_compact(
+        "escape decoding and canonical output",
+        "\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"",
+        "\"\\\"\\\\/\\b\\f\\n\\r\\t\""
+    ); total = total + 1;
+    passed = passed + check_compact(
+        "unicode escapes and surrogate pair",
+        "\"caf\\u00e9 \\u03bb \\u20ac \\uD83D\\uDE00\"",
+        "\"café λ € 😀\""
+    ); total = total + 1;
+    passed = passed + check_compact("raw UTF-8 string", "\"café λ € 😀\"", "\"café λ € 😀\""); total = total + 1;
+    passed = passed + check_compact("low control escape canonical", "\"a\\u001fb\"", "\"a\\u001fb\""); total = total + 1;
+    passed = passed + check_compact(
+        "many unicode and control escapes",
+        "\"\\u0041\\u0042\\u0043\\u0044\\u0045\\u0046\\u0047\\u0048\\u0049\\u004A\\b\\f\\u004B\\u004C\\u004D\\u004E\\u004F\\u0050\\u0051\\u0052\\u0053\\u0054\"",
+        "\"ABCDEFGHIJ\\b\\fKLMNOPQRST\""
+    ); total = total + 1;
+    passed = passed + check_compact("escaped object key", "{\"a\\u0062\":1}", "{\"ab\":1}"); total = total + 1;
+    passed = passed + check_compact("empty array", "[]", "[]"); total = total + 1;
+    passed = passed + check_compact("empty array with whitespace", "[ \t\r\n ]", "[]"); total = total + 1;
+    passed = passed + check_compact("empty object", "{}", "{}"); total = total + 1;
+    passed = passed + check_compact("empty object with whitespace", "{ \t\r\n }", "{}"); total = total + 1;
+    passed = passed + check_compact("empty key and value", "{\"\":\"\"}", "{\"\":\"\"}"); total = total + 1;
+    passed = passed + check_compact("mixed array", "[1,2,3]", "[1,2,3]"); total = total + 1;
+    passed = passed + check_compact(
+        "nested mixed values",
+        "[ 1 , [ true , null ] , { \"k\" : \"v\" } ]",
+        "[1,[true,null],{\"k\":\"v\"}]"
+    ); total = total + 1;
+    passed = passed + check_compact(
+        "object and whitespace",
+        " \t\r\n { \"a\" : 1 , \"b\" : [ true , false ] } \n",
+        "{\"a\":1,\"b\":[true,false]}"
+    ); total = total + 1;
+    passed = passed + check_compact("duplicate keys preserved", "{\"a\":1,\"a\":2}", "{\"a\":1,\"a\":2}"); total = total + 1;
+    passed = passed + check_compact("slash is not escaped", "\"a\\/b/c\"", "\"a/b/c\""); total = total + 1;
+
+    // ---- pretty printing ----
+    passed = passed + check_pretty("pretty primitive", "true", "true"); total = total + 1;
+    passed = passed + check_pretty("pretty empty containers", "[[],{},[1],{\"x\":{}}]",
+        "[\n  [],\n  {},\n  [\n    1\n  ],\n  {\n    \"x\": {}\n  }\n]"); total = total + 1;
+    passed = passed + check_pretty(
+        "pretty nested object",
+        "{\"name\":\"Ada\",\"tags\":[\"math\",\"code\"],\"meta\":{\"active\":true,\"score\":9.5}}",
+        "{\n  \"name\": \"Ada\",\n  \"tags\": [\n    \"math\",\n    \"code\"\n  ],\n  \"meta\": {\n    \"active\": true,\n    \"score\": 9.5\n  }\n}"
+    ); total = total + 1;
+    passed = passed + check_custom_pretty(
+        "pretty custom indent",
+        "[1,{\"a\":2}]",
+        "    ",
+        "[\n    1,\n    {\n        \"a\": 2\n    }\n]"
+    ); total = total + 1;
+
+    // ---- numeric representation ----
+    passed = passed + check_number("number value decimal", "1.5", "1.5", 1.5); total = total + 1;
+    passed = passed + check_number("number value exponent", "-2.5e2", "-2.5e2", -250.0); total = total + 1;
+    passed = passed + check_number("number value small", "1e-3", "1e-3", 0.001); total = total + 1;
+    passed = passed + check_negative_zero("negative zero keeps sign", "-0"); total = total + 1;
+    passed = passed + check_large_number("overflowing number keeps lexeme", "1e400"); total = total + 1;
+
+    // ---- depth limit ----
+    passed = passed + check_compact("maximum nesting allowed", nested_input(MAX_DEPTH), nested_input(MAX_DEPTH)); total = total + 1;
+    passed = passed + check_error("nesting beyond limit", nested_input(MAX_DEPTH + 1), MAX_DEPTH, "maximum nesting depth exceeded"); total = total + 1;
+
+    // ---- invalid documents and error offsets ----
+    passed = passed + check_error("empty input", "", 0, "unexpected end of input"); total = total + 1;
+    passed = passed + check_error("whitespace-only input", "   ", 3, "unexpected end of input"); total = total + 1;
+    passed = passed + check_error("truncated true", "tru", 3, "unexpected end of input in literal"); total = total + 1;
+    passed = passed + check_error("misspelled true", "trux", 3, "invalid literal"); total = total + 1;
+    passed = passed + check_error("trailing second value", "true false", 5, "unexpected trailing characters"); total = total + 1;
+    passed = passed + check_error("trailing garbage", "[1] extra", 4, "unexpected trailing characters"); total = total + 1;
+    passed = passed + check_error("array trailing comma", "[1,]", 3, "trailing comma in array"); total = total + 1;
+    passed = passed + check_error("array trailing comma whitespace", "[1, ]", 4, "trailing comma in array"); total = total + 1;
+    passed = passed + check_error("object trailing comma", "{\"a\":1,}", 7, "trailing comma in object"); total = total + 1;
+    passed = passed + check_error("object trailing comma whitespace", "{\"a\":1, }", 8, "trailing comma in object"); total = total + 1;
+    passed = passed + check_error("array missing comma", "[1 2]", 3, "expected ',' or ']' in array"); total = total + 1;
+    passed = passed + check_error("array leading comma", "[,]", 1, "expected a JSON value"); total = total + 1;
+    passed = passed + check_error("object leading comma", "{,}", 1, "expected string key in object"); total = total + 1;
+    passed = passed + check_error("object missing colon", "{\"a\" 1}", 5, "expected ':' after object key"); total = total + 1;
+    passed = passed + check_error("object missing value", "{\"a\":}", 5, "expected a JSON value"); total = total + 1;
+    passed = passed + check_error("object double comma", "{\"a\":1,,\"b\":2}", 7, "expected string key in object"); total = total + 1;
+    passed = passed + check_error("unterminated array", "[", 1, "unterminated array"); total = total + 1;
+    passed = passed + check_error("unterminated array after comma", "[1,", 3, "unterminated array"); total = total + 1;
+    passed = passed + check_error("unterminated array after value", "[1", 2, "unterminated array"); total = total + 1;
+    passed = passed + check_error("unterminated object", "{\"a\":1", 6, "unterminated object"); total = total + 1;
+    passed = passed + check_error("unterminated object after key", "{\"a\"", 4, "unterminated object"); total = total + 1;
+    passed = passed + check_error("unterminated string", "\"abc", 0, "unterminated string"); total = total + 1;
+    passed = passed + check_error("raw control character in string", "\"a\nb\"", 2, "unescaped control character"); total = total + 1;
+    passed = passed + check_error("invalid escape", "\"\\x\"", 2, "invalid escape sequence"); total = total + 1;
+    passed = passed + check_error("truncated unicode escape", "\"\\u12", 5, "incomplete Unicode escape"); total = total + 1;
+    passed = passed + check_error("bad hex digit", "\"\\uZZZZ\"", 3, "invalid hexadecimal digit"); total = total + 1;
+    passed = passed + check_error("short unicode escape hits quote", "\"\\u12\"", 5, "invalid hexadecimal digit"); total = total + 1;
+    passed = passed + check_error("unicode high surrogate alone", "\"\\uD800\"", 7, "expected low surrogate escape"); total = total + 1;
+    passed = passed + check_error("unicode high surrogate no escape", "\"\\uD800x\"", 7, "expected low surrogate escape"); total = total + 1;
+    passed = passed + check_error("unicode high then non-low", "\"\\uD800\\u0041\"", 9, "expected low surrogate"); total = total + 1;
+    passed = passed + check_error("unicode low surrogate alone", "\"\\uDC00\"", 2, "unexpected low surrogate"); total = total + 1;
+    passed = passed + check_error("unicode NUL rejected", "\"\\u0000\"", 2, "NUL characters are not supported"); total = total + 1;
+    passed = passed + check_error("leading zero", "01", 1, "leading zeros are not allowed"); total = total + 1;
+    passed = passed + check_error("negative leading zero", "-01", 2, "leading zeros are not allowed"); total = total + 1;
+    passed = passed + check_error("double zero", "00", 1, "leading zeros are not allowed"); total = total + 1;
+    passed = passed + check_error("missing fraction digits", "1.", 2, "expected digit after decimal point"); total = total + 1;
+    passed = passed + check_error("leading decimal point", ".5", 0, "unexpected character"); total = total + 1;
+    passed = passed + check_error("missing exponent digits", "1e", 2, "expected digit in exponent"); total = total + 1;
+    passed = passed + check_error("missing exponent digits after sign", "1e+", 3, "expected digit in exponent"); total = total + 1;
+    passed = passed + check_error("bare minus", "-", 1, "expected digit in number"); total = total + 1;
+    passed = passed + check_error("leading plus", "+1", 0, "unexpected character"); total = total + 1;
+    passed = passed + check_error("NaN rejected", "NaN", 0, "unexpected character"); total = total + 1;
+    passed = passed + check_error("Infinity rejected", "Infinity", 0, "unexpected character"); total = total + 1;
+    passed = passed + check_error("single quoted string rejected", "'x'", 0, "unexpected character"); total = total + 1;
+    passed = passed + check_error("stray close bracket", "]", 0, "unexpected character"); total = total + 1;
+    passed = passed + check_error("stray close brace", "}", 0, "unexpected character"); total = total + 1;
+
+    let failed = total - passed;
+    if failed == 0 {
+        println("PASS: " + to_string(total) + " JSON tests");
+        0
+    } else {
+        println("FAIL: " + to_string(failed) + " of " + to_string(total) + " JSON tests failed");
+        1
+    }
+}

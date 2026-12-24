@@ -90,3 +90,11 @@ release compiler (see [Testing](../docs/testing.md#checking-and-running-examples
 - [`gcd.vca`](gcd.vca) — Euclid's algorithm.
 - [`is_prime.vca`](is_prime.vca) — check whether an integer is prime.
 - [`prime_check.vca`](prime_check.vca) — print whether a number is prime as `1` or `0`.
+
+## Full tool demos
+
+- [`demos/`](demos/) — complete command-line tools with small native C shims and their own test suites: a strict JSON parser and pretty-printer, a GNU `cut`-compatible selector, and a GNU `wc`-compatible counter.
+
+The demos are excluded from `scripts/test-examples.sh` because they need native
+linker inputs and command-line arguments. Build and test them with
+`scripts/test-demos.sh`; see [`demos/README.md`](demos/README.md) for details.

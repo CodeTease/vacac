@@ -1,0 +1,1375 @@
+// cut - remove sections from each line of files.
+//
+// A GNU cut-compatible implementation written in Vaca.  Option parsing, range
+// parsing, byte/field selection, quoting, and diagnostics live here.
+// native/cut_native.c supplies only raw byte I/O, raw argv access, a one-byte
+// string table, and locale initialization.
+
+use std::env;
+use std::io::write_err;
+use std::str::{byte_at, str_len};
+use std::vec::{vec_clear, vec_remove};
+
+extern "C" fn cutx_init() -> i64;
+extern "C" fn cutx_argc() -> i64;
+extern "C" fn cutx_arg(index: i64) -> str;
+extern "C" fn cutx_byte_str(byte: i64) -> str;
+extern "C" fn cutx_translation_note() -> i64;
+extern "C" fn cutx_open_stdin() -> i64;
+extern "C" fn cutx_open(path: str, error_out: *mut i64) -> i64;
+extern "C" fn cutx_getc() -> i64;
+extern "C" fn cutx_ungetc(c: i64) -> unit;
+extern "C" fn cutx_stream_error() -> i64;
+extern "C" fn cutx_clear_stdin() -> unit;
+extern "C" fn cutx_close(error_out: *mut i64) -> i64;
+extern "C" fn cutx_close_stdin(error_out: *mut i64) -> i64;
+extern "C" fn cutx_out_byte(byte: i64) -> unit;
+extern "C" fn cutx_out_bytes(text: str, length: i64) -> unit;
+extern "C" fn cutx_out_flush() -> i64;
+extern "C" fn cutx_strerror(error_number: i64) -> str;
+
+// Upper bound for stored positions and the sentinel/open-ended range endpoint.
+// GNU cut accepts positions up to UINTMAX_MAX-1; every value above i64::MAX is
+// saturated to this bound, which is indistinguishable on real input streams.
+const POS_MAX: i64 = 9223372036854775807;
+
+// Long option indices in GNU getopt table order.
+const OPT_BYTES: i64 = 0;
+const OPT_CHARACTERS: i64 = 1;
+const OPT_FIELDS: i64 = 2;
+const OPT_DELIMITER: i64 = 3;
+const OPT_ONLY_DELIMITED: i64 = 4;
+const OPT_OUTPUT_DELIMITER: i64 = 5;
+const OPT_COMPLEMENT: i64 = 6;
+const OPT_ZERO_TERMINATED: i64 = 7;
+const OPT_HELP: i64 = 8;
+const OPT_VERSION: i64 = 9;
+
+const OPTION_COUNT: i64 = 10;
+
+const STATUS_OK: i64 = 0;
+const STATUS_ERROR: i64 = 1;
+const STATUS_EXIT_OK: i64 = 2;
+
+struct Range {
+    lo: i64,
+    hi: i64,
+}
+
+struct Options {
+    byte_mode: bool,
+    spec_set: bool,
+    spec: str,
+    delim_specified: bool,
+    delim: i64,
+    suppress: bool,
+    line_delim: i64,
+    complement: bool,
+    out_delim: str,
+    out_delim_len: i64,
+    out_delim_custom: bool,
+    operands: Vec<str>,
+    status: i64,
+}
+
+struct Config {
+    byte_mode: bool,
+    suppress: bool,
+    delim: i64,
+    line_delim: i64,
+    out_delim: str,
+    out_delim_len: i64,
+    out_delim_custom: bool,
+    ranges: Vec<Range>,
+}
+
+struct PrintableStep {
+    printable: bool,
+    next: i64,
+}
+
+struct FieldStep {
+    field: i64,
+    range: i64,
+}
+
+// ---------------------------------------------------------------------------
+// Small raw-byte and diagnostic helpers
+// ---------------------------------------------------------------------------
+
+fn try_help() -> unit {
+    write_err("Try 'cut --help' for more information.\n");
+}
+
+fn print_error(message: str) -> unit {
+    write_err("cut: " + message + "\n");
+}
+
+fn fatal_message(message: str) -> unit {
+    print_error(message);
+    try_help();
+}
+
+fn fatal_status(message: str) -> i64 {
+    fatal_message(message);
+    1
+}
+
+// Copy an arbitrary byte range of a string.  Vaca's std::str::slice requires
+// UTF-8 boundaries, while option arguments and file names may contain any
+// non-NUL byte.
+fn bytes_slice(value: str, start: i64, end: i64) -> str {
+    let result = "";
+    let index = start;
+    while index < end {
+        result = result + cutx_byte_str(byte_at(value, index));
+        index = index + 1;
+    }
+    result
+}
+
+fn byte_byte_at(value: str, index: i64) -> i64 {
+    if index < 0 || index >= str_len(value) {
+        return 0;
+    }
+    byte_at(value, index)
+}
+
+fn bytes_starts_with(value: str, prefix: str) -> bool {
+    let prefix_len = str_len(prefix);
+    if prefix_len > str_len(value) {
+        return false;
+    }
+    let index = 0;
+    while index < prefix_len {
+        if byte_at(value, index) != byte_at(prefix, index) {
+            return false;
+        }
+        index = index + 1;
+    }
+    true
+}
+
+fn find_byte(value: str, byte: i64, start: i64) -> i64 {
+    let index = start;
+    let length = str_len(value);
+    while index < length {
+        if byte_at(value, index) == byte {
+            return index;
+        }
+        index = index + 1;
+    }
+    -1
+}
+
+fn octal_digit(value: i64) -> str {
+    cutx_byte_str(48 + value)
+}
+
+fn octal_escape(byte: i64) -> str {
+    "\\" + octal_digit((byte / 64) % 8) + octal_digit((byte / 8) % 8) + octal_digit(byte % 8)
+}
+
+fn control_escape_name(byte: i64) -> str {
+    if byte == 7 { "\\a" } else {
+        if byte == 8 { "\\b" } else {
+            if byte == 9 { "\\t" } else {
+                if byte == 10 { "\\n" } else {
+                    if byte == 11 { "\\v" } else {
+                        if byte == 12 { "\\f" } else {
+                            if byte == 13 { "\\r" } else { "" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Returns the length of a valid UTF-8 sequence at pos, or 0 when invalid.
+fn utf8_sequence_length(value: str, pos: i64, length: i64) -> i64 {
+    let first = byte_at(value, pos);
+    let needed = 0;
+    let minimum = 0;
+    if first < 128 {
+        return 1;
+    } else {
+        if first >= 194 && first <= 223 {
+            needed = 2;
+            minimum = 128;
+        } else {
+            if first >= 224 && first <= 239 {
+                needed = 3;
+                minimum = 2048;
+            } else {
+                if first >= 240 && first <= 244 {
+                    needed = 4;
+                    minimum = 65536;
+                } else {
+                    return 0;
+                }
+            }
+        }
+    }
+    if pos + needed > length {
+        return 0;
+    }
+    let codepoint = first & (255 >> (needed + 1));
+    let index = 1;
+    while index < needed {
+        let next = byte_at(value, pos + index);
+        if next < 128 || next > 191 {
+            return 0;
+        }
+        codepoint = (codepoint << 6) | (next & 63);
+        index = index + 1;
+    }
+    if codepoint < minimum || codepoint > 1114111 {
+        return 0;
+    }
+    if codepoint >= 55296 && codepoint <= 57343 {
+        return 0;
+    }
+    needed
+}
+
+// coreutils quote() / locale_quoting_style, used for list arguments.
+fn quote_locale(value: str, utf8: bool) -> str {
+    let body = "";
+    let length = str_len(value);
+    let index = 0;
+    while index < length {
+        let byte = byte_at(value, index);
+        if byte == 39 {
+            if utf8 {
+                body = body + "'";
+            } else {
+                body = body + "\\'";
+            }
+            index = index + 1;
+        } else {
+            if byte == 92 {
+                body = body + "\\\\";
+                index = index + 1;
+            } else {
+                if byte >= 32 && byte <= 126 {
+                    body = body + cutx_byte_str(byte);
+                    index = index + 1;
+                } else {
+                    if byte >= 128 && utf8 {
+                        let sequence = utf8_sequence_length(value, index, length);
+                        if sequence > 0 {
+                            body = body + bytes_slice(value, index, index + sequence);
+                            index = index + sequence;
+                        } else {
+                            body = body + octal_escape(byte);
+                            index = index + 1;
+                        }
+                    } else {
+                        let named = control_escape_name(byte);
+                        if str_len(named) > 0 {
+                            body = body + named;
+                        } else {
+                            body = body + octal_escape(byte);
+                        }
+                        index = index + 1;
+                    }
+                }
+            }
+        }
+    }
+    if utf8 {
+        "‘" + body + "’"
+    } else {
+        "'" + body + "'"
+    }
+}
+
+// coreutils quotef() / shell-escape-always style, used for file names.
+fn is_safe_shell_byte(byte: i64) -> bool {
+    if (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) {
+        return true;
+    }
+    if byte == 35 { return true; } // #
+    if byte == 37 { return true; } // %
+    if byte == 43 { return true; } // +
+    if byte == 44 { return true; } // ,
+    if byte == 45 { return true; } // -
+    if byte == 46 { return true; } // .
+    if byte == 47 { return true; } // /
+    if byte == 64 { return true; } // @
+    if byte == 93 { return true; } // ]
+    if byte == 95 { return true; } // _
+    if byte == 123 { return true; } // {
+    if byte == 125 { return true; } // }
+    if byte == 126 { return true; } // ~
+    false
+}
+
+// Classify the bytes at index for quoting: printable runs stay literal, while
+// controls and invalid bytes are emitted as $'...' escapes.
+fn printable_at(value: str, index: i64, length: i64, utf8: bool) -> PrintableStep {
+    let byte = byte_at(value, index);
+    if byte >= 32 && byte <= 126 {
+        return PrintableStep { printable: true, next: index + 1 };
+    }
+    if byte >= 128 && utf8 {
+        let sequence = utf8_sequence_length(value, index, length);
+        if sequence > 0 {
+            return PrintableStep { printable: true, next: index + sequence };
+        }
+    }
+    PrintableStep { printable: false, next: index + 1 }
+}
+
+fn shell_escape_payload(byte: i64) -> str {
+    let named = control_escape_name(byte);
+    if str_len(named) > 0 {
+        return named;
+    }
+    octal_escape(byte)
+}
+
+fn quote_single_run(run: str) -> str {
+    let length = str_len(run);
+    let has_single = find_byte(run, 39, 0) >= 0;
+    if !has_single {
+        return "'" + run + "'";
+    }
+    let has_double_special = false;
+    let index = 0;
+    while index < length {
+        let byte = byte_at(run, index);
+        if byte == 34 || byte == 36 || byte == 92 || byte == 96 {
+            has_double_special = true;
+        }
+        index = index + 1;
+    }
+    if !has_double_special {
+        return "\"" + run + "\"";
+    }
+    let result = "'";
+    let start = 0;
+    let search = 0;
+    while true {
+        let position = find_byte(run, 39, search);
+        if position < 0 {
+            result = result + bytes_slice(run, start, length) + "'";
+            break;
+        }
+        result = result + bytes_slice(run, start, position) + "'\\''";
+        start = position + 1;
+        search = start;
+    }
+    result
+}
+
+fn quote_file(value: str, utf8: bool) -> str {
+    let length = str_len(value);
+    if length == 0 {
+        return "''";
+    }
+
+    let safe = true;
+    let index = 0;
+    while index < length {
+        let byte = byte_at(value, index);
+        if is_safe_shell_byte(byte) {
+            index = index + 1;
+        } else {
+            if byte >= 128 && utf8 {
+                let sequence = utf8_sequence_length(value, index, length);
+                if sequence > 0 {
+                    index = index + sequence;
+                } else {
+                    safe = false;
+                    break;
+                }
+            } else {
+                safe = false;
+                break;
+            }
+        }
+    }
+    if safe {
+        return value;
+    }
+
+    let result = "";
+    let literal = "";
+    let escapes = "";
+    let emitting_escapes = false;
+    index = 0;
+    while index < length {
+        let printable = printable_at(value, index, length, utf8);
+        let ok = printable.printable;
+        let next = printable.next;
+        if ok {
+            if emitting_escapes {
+                result = result + "$'" + escapes + "'";
+                escapes = "";
+                emitting_escapes = false;
+            }
+            literal = literal + bytes_slice(value, index, next);
+        } else {
+            if !emitting_escapes {
+                result = result + quote_single_run(literal);
+                literal = "";
+                emitting_escapes = true;
+            }
+            let byte = byte_at(value, index);
+            escapes = escapes + shell_escape_payload(byte);
+        }
+        index = next;
+    }
+    if emitting_escapes {
+        result = result + "$'" + escapes + "'";
+    } else {
+        result = result + quote_single_run(literal);
+    }
+    result
+}
+
+// ---------------------------------------------------------------------------
+// Help and version
+// ---------------------------------------------------------------------------
+
+fn print_help(translation_note: bool) -> unit {
+    println("Usage: cut OPTION... [FILE]...");
+    println("Print selected parts of lines from each FILE to standard output.");
+    println("");
+    println("With no FILE, or when FILE is -, read standard input.");
+    println("");
+    println("Mandatory arguments to long options are mandatory for short options too.");
+    println("  -b, --bytes=LIST        select only these bytes");
+    println("  -c, --characters=LIST   select only these characters");
+    println("  -d, --delimiter=DELIM   use DELIM instead of TAB for field delimiter");
+    println("  -f, --fields=LIST       select only these fields;  also print any line");
+    println("                            that contains no delimiter character, unless");
+    println("                            the -s option is specified");
+    println("  -n                      (ignored)");
+    println("      --complement        complement the set of selected bytes, characters");
+    println("                            or fields");
+    println("  -s, --only-delimited    do not print lines not containing delimiters");
+    println("      --output-delimiter=STRING  use STRING as the output delimiter");
+    println("                            the default is to use the input delimiter");
+    println("  -z, --zero-terminated   line delimiter is NUL, not newline");
+    println("      --help        display this help and exit");
+    println("      --version     output version information and exit");
+    println("");
+    println("Use one, and only one of -b, -c or -f.  Each LIST is made up of one");
+    println("range, or many ranges separated by commas.  Selected input is written");
+    println("in the same order that it is read, and is written exactly once.");
+    println("Each range is one of:");
+    println("");
+    println("  N     N'th byte, character or field, counted from 1");
+    println("  N-    from N'th byte, character or field, to end of line");
+    println("  N-M   from N'th to M'th (included) byte, character or field");
+    println("  -M    from first to M'th (included) byte, character or field");
+    println("");
+    println("GNU coreutils online help: <https://www.gnu.org/software/coreutils/>");
+    if translation_note {
+        println("Report any translation bugs to <https://translationproject.org/team/>");
+    }
+    println("Full documentation <https://www.gnu.org/software/coreutils/cut>");
+    println("or available locally via: info '(coreutils) cut invocation'");
+}
+
+fn print_version() -> unit {
+    println("cut (Vaca) 0.1.0");
+    println("A GNU cut-compatible implementation written in Vaca.");
+    println("This is free software; see the source for copying conditions.");
+}
+
+// ---------------------------------------------------------------------------
+// Field / byte list parsing (port of coreutils set-fields.c)
+// ---------------------------------------------------------------------------
+
+fn is_blank(byte: i64) -> bool {
+    byte == 32 || byte == 9
+}
+
+fn too_large_position(significant: str) -> bool {
+    // UINTMAX_MAX is rejected by GNU set_fields as "too large".
+    let limit = "18446744073709551615";
+    let length = str_len(significant);
+    if length > 20 {
+        return true;
+    }
+    if length < 20 {
+        return false;
+    }
+    let index = 0;
+    while index < 20 {
+        let digit = byte_at(significant, index);
+        let bound = byte_at(limit, index);
+        if digit > bound {
+            return true;
+        }
+        if digit < bound {
+            return false;
+        }
+        index = index + 1;
+    }
+    true
+}
+
+fn sort_ranges(ranges: Vec<Range>) -> unit {
+    let index = 1;
+    let count = len(ranges);
+    while index < count {
+        let key = ranges[index];
+        let position = index - 1;
+        while position >= 0 && ranges[position].lo > key.lo {
+            ranges[position + 1] = ranges[position];
+            position = position - 1;
+        }
+        ranges[position + 1] = key;
+        index = index + 1;
+    }
+}
+
+fn merge_ranges(ranges: Vec<Range>) -> unit {
+    let left = 0;
+    while left < len(ranges) {
+        let right = left + 1;
+        while right < len(ranges) {
+            if ranges[right].lo <= ranges[left].hi {
+                let current = ranges[left];
+                if ranges[right].hi > current.hi {
+                    current.hi = ranges[right].hi;
+                }
+                ranges[left] = current;
+                let removed = vec_remove(ranges, right);
+            } else {
+                break;
+            }
+        }
+        left = left + 1;
+    }
+}
+
+fn complement_ranges(ranges: Vec<Range>) -> Vec<Range> {
+    let result: Vec<Range> = vec_new();
+    let count = len(ranges);
+    if ranges[0].lo > 1 {
+        vec_push(result, Range { lo: 1, hi: ranges[0].lo - 1 });
+    }
+    let index = 1;
+    while index < count {
+        let previous = ranges[index - 1];
+        let current = ranges[index];
+        if previous.hi + 1 != current.lo {
+            vec_push(result, Range { lo: previous.hi + 1, hi: current.lo - 1 });
+        }
+        index = index + 1;
+    }
+    let last = ranges[count - 1];
+    if last.hi < POS_MAX {
+        vec_push(result, Range { lo: last.hi + 1, hi: POS_MAX });
+    }
+    result
+}
+
+fn fail_parse(use_positions: bool, position_message: str, field_message: str) -> i64 {
+    if use_positions {
+        fatal_status(position_message)
+    } else {
+        fatal_status(field_message)
+    }
+}
+
+fn parse_fields(spec: str, use_positions: bool, complement: bool, utf8: bool, out: Vec<Range>) -> i64 {
+    let length = str_len(spec);
+    let ranges: Vec<Range> = vec_new();
+
+    let pos = 0;
+    let initial = 1;
+    let value = 0;
+    let lhs_specified = false;
+    let rhs_specified = false;
+    let dash_found = false;
+
+    while true {
+        let ch = byte_byte_at(spec, pos);
+        if ch == 45 {
+            // '-'
+            if dash_found {
+                return fail_parse(use_positions, "invalid byte or character range", "invalid field range");
+            }
+            dash_found = true;
+            pos = pos + 1;
+            if lhs_specified && value == 0 {
+                return fail_parse(use_positions, "byte/character positions are numbered from 1", "fields are numbered from 1");
+            }
+            initial = value;
+            if !lhs_specified {
+                initial = 1;
+            }
+            value = 0;
+        } else {
+            if ch == 44 || is_blank(ch) || ch == 0 {
+                // ',', blank, or end
+                if dash_found {
+                    dash_found = false;
+                    if !lhs_specified && !rhs_specified {
+                        return fatal_status("invalid range with no endpoint: -");
+                    }
+                    if !rhs_specified {
+                        vec_push(ranges, Range { lo: initial, hi: POS_MAX });
+                    } else {
+                        if value < initial {
+                            return fatal_status("invalid decreasing range");
+                        }
+                        vec_push(ranges, Range { lo: initial, hi: value });
+                    }
+                    value = 0;
+                } else {
+                    if value == 0 {
+                        return fail_parse(use_positions, "byte/character positions are numbered from 1", "fields are numbered from 1");
+                    }
+                    vec_push(ranges, Range { lo: value, hi: value });
+                    value = 0;
+                }
+                if ch == 0 {
+                    break;
+                }
+                pos = pos + 1;
+                lhs_specified = false;
+                rhs_specified = false;
+            } else {
+                if ch >= 48 && ch <= 57 {
+                    let number_start = pos;
+                    let run_end = pos;
+                    while run_end < length && byte_at(spec, run_end) >= 48 && byte_at(spec, run_end) <= 57 {
+                        run_end = run_end + 1;
+                    }
+                    let significant_start = number_start;
+                    while significant_start < run_end && byte_at(spec, significant_start) == 48 {
+                        significant_start = significant_start + 1;
+                    }
+                    let significant = bytes_slice(spec, significant_start, run_end);
+                    if too_large_position(significant) {
+                        let bad_number = bytes_slice(spec, number_start, run_end);
+                        if use_positions {
+                            return fatal_status("byte/character offset " + quote_locale(bad_number, utf8) + " is too large");
+                        }
+                        return fatal_status("field number " + quote_locale(bad_number, utf8) + " is too large");
+                    }
+                    let accumulated = 0;
+                    let digit_index = significant_start;
+                    while digit_index < run_end {
+                        let digit = byte_at(spec, digit_index) - 48;
+                        if accumulated > (POS_MAX - digit) / 10 {
+                            accumulated = POS_MAX;
+                        } else {
+                            accumulated = accumulated * 10 + digit;
+                        }
+                        digit_index = digit_index + 1;
+                    }
+                    value = accumulated;
+                    if dash_found {
+                        rhs_specified = true;
+                    } else {
+                        lhs_specified = true;
+                    }
+                    pos = run_end;
+                } else {
+                    let remainder = bytes_slice(spec, pos, length);
+                    if use_positions {
+                        return fatal_status("invalid byte/character position " + quote_locale(remainder, utf8));
+                    }
+                    return fatal_status("invalid field value " + quote_locale(remainder, utf8));
+                }
+            }
+        }
+    }
+
+    let count = len(ranges);
+    if count == 0 {
+        return fail_parse(use_positions, "missing list of byte/character positions", "missing list of fields");
+    }
+
+    sort_ranges(ranges);
+    merge_ranges(ranges);
+
+    let final_ranges: Vec<Range> = vec_new();
+    if complement {
+        let complemented = complement_ranges(ranges);
+        let index = 0;
+        while index < len(complemented) {
+            vec_push(final_ranges, complemented[index]);
+            index = index + 1;
+        }
+    } else {
+        let index = 0;
+        let merged_count = len(ranges);
+        while index < merged_count {
+            vec_push(final_ranges, ranges[index]);
+            index = index + 1;
+        }
+    }
+    // Sentinel pair, matching GNU cut's frp array.
+    vec_push(final_ranges, Range { lo: POS_MAX, hi: POS_MAX });
+
+    let out_index = 0;
+    while out_index < len(final_ranges) {
+        vec_push(out, final_ranges[out_index]);
+        out_index = out_index + 1;
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// Option parsing (GNU getopt_long behavior)
+// ---------------------------------------------------------------------------
+
+fn long_option_name(code: i64) -> str {
+    if code == OPT_BYTES { return "bytes"; }
+    if code == OPT_CHARACTERS { return "characters"; }
+    if code == OPT_FIELDS { return "fields"; }
+    if code == OPT_DELIMITER { return "delimiter"; }
+    if code == OPT_ONLY_DELIMITED { return "only-delimited"; }
+    if code == OPT_OUTPUT_DELIMITER { return "output-delimiter"; }
+    if code == OPT_COMPLEMENT { return "complement"; }
+    if code == OPT_ZERO_TERMINATED { return "zero-terminated"; }
+    if code == OPT_HELP { return "help"; }
+    if code == OPT_VERSION { return "version"; }
+    ""
+}
+
+// Returns 0 for no match, -2 for ambiguous, or code + 1 for a match.
+fn lookup_long_option(name: str) -> i64 {
+    let index = 0;
+    while index < OPTION_COUNT {
+        if name == long_option_name(index) {
+            return index + 1;
+        }
+        index = index + 1;
+    }
+    if str_len(name) == 0 {
+        return -2;
+    }
+    let found = 0;
+    let matches = 0;
+    index = 0;
+    while index < OPTION_COUNT {
+        if bytes_starts_with(long_option_name(index), name) {
+            found = index + 1;
+            matches = matches + 1;
+        }
+        index = index + 1;
+    }
+    if matches == 1 {
+        return found;
+    }
+    if matches > 1 {
+        return -2;
+    }
+    0
+}
+
+fn ambiguous_long_options(name: str) -> str {
+    let result = "";
+    let index = 0;
+    while index < OPTION_COUNT {
+        let candidate = long_option_name(index);
+        if bytes_starts_with(candidate, name) {
+            result = result + " '--" + candidate + "'";
+        }
+        index = index + 1;
+    }
+    result
+}
+
+fn long_option_requires_argument(code: i64) -> bool {
+    code == OPT_BYTES || code == OPT_CHARACTERS || code == OPT_FIELDS || code == OPT_DELIMITER || code == OPT_OUTPUT_DELIMITER
+}
+
+fn parse_options(args: Vec<str>, posixly_correct: bool, translation_note: bool) -> Options {
+    let operands: Vec<str> = vec_new();
+    let opts = Options {
+        byte_mode: false,
+        spec_set: false,
+        spec: "",
+        delim_specified: false,
+        delim: 0,
+        suppress: false,
+        line_delim: 10,
+        complement: false,
+        out_delim: "",
+        out_delim_len: 0,
+        out_delim_custom: false,
+        operands: operands,
+        status: STATUS_OK,
+    };
+
+    let stop_options = false;
+    let index = 1;
+    while index < len(args) && opts.status == STATUS_OK {
+        let argument = args[index];
+        let length = str_len(argument);
+        if stop_options {
+            vec_push(opts.operands, argument);
+            index = index + 1;
+            continue;
+        }
+        if argument == "--" {
+            stop_options = true;
+            index = index + 1;
+            continue;
+        }
+        if length == 0 || byte_at(argument, 0) != 45 || argument == "-" {
+            vec_push(opts.operands, argument);
+            if posixly_correct {
+                stop_options = true;
+            }
+            index = index + 1;
+            continue;
+        }
+
+        if byte_at(argument, 1) == 45 {
+            // Long option: --name[=value]
+            let equals = find_byte(argument, 61, 2);
+            let name_end = length;
+            if equals >= 0 {
+                name_end = equals;
+            }
+            let name = bytes_slice(argument, 2, name_end);
+            let has_value = equals >= 0;
+            let value = "";
+            if has_value {
+                value = bytes_slice(argument, equals + 1, length);
+            }
+
+            let lookup = lookup_long_option(name);
+            if lookup == 0 {
+                opts.status = STATUS_ERROR;
+                fatal_message("unrecognized option '" + argument + "'");
+            } else {
+                if lookup == -2 {
+                    opts.status = STATUS_ERROR;
+                    fatal_message("option '" + argument + "' is ambiguous; possibilities:" + ambiguous_long_options(name));
+                } else {
+                    let code = lookup - 1;
+                    let canonical = long_option_name(code);
+                    let requires = long_option_requires_argument(code);
+                    if !requires && has_value {
+                        opts.status = STATUS_ERROR;
+                        fatal_message("option '--" + canonical + "' doesn't allow an argument");
+                    } else {
+                        if requires && !has_value {
+                            if index + 1 < len(args) {
+                                index = index + 1;
+                                value = args[index];
+                            } else {
+                                opts.status = STATUS_ERROR;
+                                fatal_message("option '--" + canonical + "' requires an argument");
+                            }
+                        }
+                        if opts.status == STATUS_OK {
+                            if code == OPT_BYTES || code == OPT_CHARACTERS {
+                                opts.byte_mode = true;
+                                if opts.spec_set {
+                                    opts.status = STATUS_ERROR;
+                                    fatal_message("only one list may be specified");
+                                } else {
+                                    opts.spec_set = true;
+                                    opts.spec = value;
+                                }
+                            } else {
+                                if code == OPT_FIELDS {
+                                    if opts.spec_set {
+                                        opts.status = STATUS_ERROR;
+                                        fatal_message("only one list may be specified");
+                                    } else {
+                                        opts.spec_set = true;
+                                        opts.spec = value;
+                                    }
+                                } else {
+                                    if code == OPT_DELIMITER {
+                                        let value_length = str_len(value);
+                                        if value_length > 1 {
+                                            opts.status = STATUS_ERROR;
+                                            fatal_message("the delimiter must be a single character");
+                                        } else {
+                                            if value_length == 0 {
+                                                opts.delim = 0;
+                                            } else {
+                                                opts.delim = byte_at(value, 0);
+                                            }
+                                            opts.delim_specified = true;
+                                        }
+                                    } else {
+                                        if code == OPT_ONLY_DELIMITED {
+                                            opts.suppress = true;
+                                        } else {
+                                            if code == OPT_OUTPUT_DELIMITER {
+                                                opts.out_delim_custom = true;
+                                                opts.out_delim = value;
+                                                if str_len(value) == 0 {
+                                                    opts.out_delim_len = 1;
+                                                } else {
+                                                    opts.out_delim_len = str_len(value);
+                                                }
+                                            } else {
+                                                if code == OPT_COMPLEMENT {
+                                                    opts.complement = true;
+                                                } else {
+                                                    if code == OPT_ZERO_TERMINATED {
+                                                        opts.line_delim = 0;
+                                                    } else {
+                                                        if code == OPT_HELP {
+                                                            print_help(translation_note);
+                                                            opts.status = STATUS_EXIT_OK;
+                                                        } else {
+                                                            if code == OPT_VERSION {
+                                                                print_version();
+                                                                opts.status = STATUS_EXIT_OK;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Short option cluster.
+            let position = 1;
+            while position < length && opts.status == STATUS_OK {
+                let ch = byte_at(argument, position);
+                if ch == 98 || ch == 99 || ch == 100 || ch == 102 {
+                    let value = "";
+                    if position + 1 < length {
+                        value = bytes_slice(argument, position + 1, length);
+                    } else {
+                        if index + 1 < len(args) {
+                            index = index + 1;
+                            value = args[index];
+                        } else {
+                            opts.status = STATUS_ERROR;
+                            fatal_message("option requires an argument -- '" + cutx_byte_str(ch) + "'");
+                            break;
+                        }
+                    }
+                    if ch == 98 || ch == 99 || ch == 102 {
+                        if ch != 102 {
+                            opts.byte_mode = true;
+                        }
+                        if opts.spec_set {
+                            opts.status = STATUS_ERROR;
+                            fatal_message("only one list may be specified");
+                        } else {
+                            opts.spec_set = true;
+                            opts.spec = value;
+                        }
+                    } else {
+                        let value_length = str_len(value);
+                        if value_length > 1 {
+                            opts.status = STATUS_ERROR;
+                            fatal_message("the delimiter must be a single character");
+                        } else {
+                            if value_length == 0 {
+                                opts.delim = 0;
+                            } else {
+                                opts.delim = byte_at(value, 0);
+                            }
+                            opts.delim_specified = true;
+                        }
+                    }
+                    break;
+                } else {
+                    if ch == 110 {
+                        // -n is accepted and ignored.
+                    } else {
+                        if ch == 115 {
+                            opts.suppress = true;
+                        } else {
+                            if ch == 122 {
+                                opts.line_delim = 0;
+                            } else {
+                                opts.status = STATUS_ERROR;
+                                fatal_message("invalid option -- '" + cutx_byte_str(ch) + "'");
+                                break;
+                            }
+                        }
+                    }
+                }
+                position = position + 1;
+            }
+        }
+        index = index + 1;
+    }
+    opts
+}
+
+// ---------------------------------------------------------------------------
+// Selection engines (ports of coreutils cut.c cut_bytes / cut_fields)
+// ---------------------------------------------------------------------------
+
+fn emit_out_delim(cfg: Config) -> unit {
+    if cfg.out_delim_len == 1 && str_len(cfg.out_delim) == 0 {
+        cutx_out_byte(0);
+    } else {
+        cutx_out_bytes(cfg.out_delim, cfg.out_delim_len);
+    }
+}
+
+fn print_kth(cfg: Config, range_index: i64, k: i64) -> bool {
+    cfg.ranges[range_index].lo <= k
+}
+
+fn cut_bytes(cfg: Config) -> unit {
+    let byte_index = 0;
+    let print_delimiter = false;
+    let range_index = 0;
+    let ranges = cfg.ranges;
+
+    while true {
+        let c = cutx_getc();
+        if c == cfg.line_delim {
+            cutx_out_byte(c);
+            byte_index = 0;
+            print_delimiter = false;
+            range_index = 0;
+        } else {
+            if c == -1 {
+                if byte_index > 0 {
+                    cutx_out_byte(cfg.line_delim);
+                }
+                break;
+            } else {
+                byte_index = byte_index + 1;
+                if byte_index > ranges[range_index].hi {
+                    range_index = range_index + 1;
+                }
+                if ranges[range_index].lo <= byte_index {
+                    if cfg.out_delim_custom {
+                        if print_delimiter && byte_index == ranges[range_index].lo {
+                            emit_out_delim(cfg);
+                        }
+                        print_delimiter = true;
+                    }
+                    cutx_out_byte(c);
+                }
+            }
+        }
+    }
+}
+
+fn next_field(cfg: Config, field_index: i64, range_index: i64) -> FieldStep {
+    let next_index = field_index + 1;
+    let next_range = range_index;
+    if next_index > cfg.ranges[next_range].hi {
+        next_range = next_range + 1;
+    }
+    FieldStep { field: next_index, range: next_range }
+}
+
+fn emit_buffered(buf: Vec<i64>, count: i64) -> unit {
+    let index = 0;
+    while index < count {
+        cutx_out_byte(buf[index]);
+        index = index + 1;
+    }
+}
+
+fn cut_fields(cfg: Config) -> unit {
+    let ranges = cfg.ranges;
+    let delim = cfg.delim;
+    let line_delim = cfg.line_delim;
+    let suppress = cfg.suppress;
+
+    let field_index = 1;
+    let found_any_selected_field = false;
+    let range_index = 0;
+
+    let c = cutx_getc();
+    if c == -1 {
+        return;
+    }
+    cutx_ungetc(c);
+    c = 0;
+
+    let buffer_first_field = suppress != !(ranges[0].lo <= 1);
+    let field_buffer: Vec<i64> = vec_new();
+
+    while true {
+        if field_index == 1 && buffer_first_field {
+            vec_clear(field_buffer);
+            while true {
+                let byte = cutx_getc();
+                if byte == -1 {
+                    break;
+                }
+                vec_push(field_buffer, byte);
+                if byte == delim || byte == line_delim {
+                    break;
+                }
+            }
+            let n_bytes = len(field_buffer);
+            if n_bytes == 0 {
+                break;
+            }
+            c = 0;
+            let last_byte = field_buffer[n_bytes - 1];
+            if last_byte != delim {
+                if !suppress {
+                    emit_buffered(field_buffer, n_bytes);
+                    if last_byte != line_delim {
+                        cutx_out_byte(line_delim);
+                    }
+                    c = line_delim;
+                }
+                continue;
+            }
+            if print_kth(cfg, range_index, 1) {
+                emit_buffered(field_buffer, n_bytes - 1);
+                if delim == line_delim {
+                    let last_c = cutx_getc();
+                    if last_c != -1 {
+                        cutx_ungetc(last_c);
+                        found_any_selected_field = true;
+                    }
+                } else {
+                    found_any_selected_field = true;
+                }
+            }
+            let advanced = next_field(cfg, field_index, range_index);
+            field_index = advanced.field;
+            range_index = advanced.range;
+        }
+
+        let prev_c = c;
+
+        if print_kth(cfg, range_index, field_index) {
+            if found_any_selected_field {
+                emit_out_delim(cfg);
+            }
+            found_any_selected_field = true;
+            while true {
+                c = cutx_getc();
+                if c == delim || c == line_delim || c == -1 {
+                    break;
+                }
+                cutx_out_byte(c);
+                prev_c = c;
+            }
+        } else {
+            while true {
+                c = cutx_getc();
+                if c == delim || c == line_delim || c == -1 {
+                    break;
+                }
+                prev_c = c;
+            }
+        }
+
+        // With -d $'\n' (or delim == line_delim), do not treat the last
+        // record delimiter at EOF as an input field delimiter.
+        if delim == line_delim && c == delim {
+            let last_c = cutx_getc();
+            if last_c != -1 {
+                cutx_ungetc(last_c);
+            } else {
+                c = last_c;
+            }
+        }
+
+        if c == delim {
+            let advanced = next_field(cfg, field_index, range_index);
+            field_index = advanced.field;
+            range_index = advanced.range;
+        } else {
+            if c == line_delim || c == -1 {
+                if found_any_selected_field || !(suppress && field_index == 1) {
+                    if c == line_delim || prev_c != line_delim || delim == line_delim {
+                        cutx_out_byte(line_delim);
+                    }
+                }
+                if c == -1 {
+                    break;
+                }
+                field_index = 1;
+                range_index = 0;
+                found_any_selected_field = false;
+            }
+        }
+    }
+}
+
+fn run_stream(cfg: Config) -> unit {
+    if cfg.byte_mode {
+        cut_bytes(cfg);
+    } else {
+        cut_fields(cfg);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File processing and entry point
+// ---------------------------------------------------------------------------
+
+fn report_file_error(file: str, error_number: i64, utf8: bool) -> unit {
+    print_error(quote_file(file, utf8) + ": " + cutx_strerror(error_number));
+}
+
+fn main() -> i64 {
+    let utf8_locale = cutx_init() != 0;
+    let translation_note = cutx_translation_note() != 0;
+
+    let posixly_correct = false;
+    match env::var("POSIXLY_CORRECT") {
+        Some(_) => { posixly_correct = true; () },
+        None => { () },
+    };
+
+    let argc = cutx_argc();
+    let args: Vec<str> = vec_new();
+    if argc == 0 {
+        // Fallback for environments where /proc/self/cmdline is unavailable;
+        // the standard reader only accepts UTF-8 arguments.
+        match env::args() {
+            Ok(values) => { args = values; () },
+            Err(_) => { () },
+        };
+    } else {
+        let arg_index = 0;
+        while arg_index < argc {
+            vec_push(args, cutx_arg(arg_index));
+            arg_index = arg_index + 1;
+        }
+    }
+
+    let opts = parse_options(args, posixly_correct, translation_note);
+    if opts.status == STATUS_EXIT_OK {
+        return 0;
+    }
+    if opts.status == STATUS_ERROR {
+        return 1;
+    }
+
+    if !opts.spec_set {
+        fatal_message("you must specify a list of bytes, characters, or fields");
+        return 1;
+    }
+
+    if opts.byte_mode {
+        if opts.delim_specified {
+            fatal_message("an input delimiter may be specified only when operating on fields");
+            return 1;
+        }
+        if opts.suppress {
+            fatal_message("suppressing non-delimited lines makes sense\n\tonly when operating on fields");
+            return 1;
+        }
+    }
+
+    let ranges: Vec<Range> = vec_new();
+    if parse_fields(opts.spec, opts.byte_mode, opts.complement, utf8_locale, ranges) != 0 {
+        return 1;
+    }
+
+    let delim = opts.delim;
+    if !opts.delim_specified {
+        delim = 9; // TAB
+    }
+
+    let out_delim = opts.out_delim;
+    let out_delim_len = opts.out_delim_len;
+    let out_delim_custom = opts.out_delim_custom;
+    if !out_delim_custom {
+        out_delim_len = 1;
+        if delim == 0 {
+            out_delim = "";
+        } else {
+            out_delim = cutx_byte_str(delim);
+        }
+    }
+
+    let cfg = Config {
+        byte_mode: opts.byte_mode,
+        suppress: opts.suppress,
+        delim: delim,
+        line_delim: opts.line_delim,
+        out_delim: out_delim,
+        out_delim_len: out_delim_len,
+        out_delim_custom: out_delim_custom,
+        ranges: ranges,
+    };
+
+    let ok = true;
+    let have_read_stdin = false;
+    let operand_count = len(opts.operands);
+
+    if operand_count == 0 {
+        have_read_stdin = true;
+        cutx_open_stdin();
+        run_stream(cfg);
+        let read_error = cutx_stream_error();
+        cutx_clear_stdin();
+        if read_error != 0 {
+            report_file_error("-", read_error, utf8_locale);
+            ok = false;
+        }
+    } else {
+        let operand_index = 0;
+        while operand_index < operand_count {
+            let file = opts.operands[operand_index];
+            if file == "-" {
+                have_read_stdin = true;
+                cutx_open_stdin();
+                run_stream(cfg);
+                let read_error = cutx_stream_error();
+                cutx_clear_stdin();
+                if read_error != 0 {
+                    report_file_error("-", read_error, utf8_locale);
+                    ok = false;
+                }
+            } else {
+                let open_error = 0;
+                if cutx_open(file, &raw mut open_error) != 0 {
+                    report_file_error(file, open_error, utf8_locale);
+                    ok = false;
+                } else {
+                    run_stream(cfg);
+                    let read_error = cutx_stream_error();
+                    let close_error = 0;
+                    let close_status = cutx_close(&raw mut close_error);
+                    if read_error != 0 {
+                        report_file_error(file, read_error, utf8_locale);
+                        ok = false;
+                    } else {
+                        if close_status != 0 {
+                            report_file_error(file, close_error, utf8_locale);
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            operand_index = operand_index + 1;
+        }
+    }
+
+    if have_read_stdin {
+        let close_error = 0;
+        if cutx_close_stdin(&raw mut close_error) != 0 {
+            report_file_error("-", close_error, utf8_locale);
+            ok = false;
+        }
+    }
+
+    let output_error = cutx_out_flush();
+    if output_error != 0 {
+        print_error("write error: " + cutx_strerror(output_error));
+        return 1;
+    }
+
+    if ok { 0 } else { 1 }
+}

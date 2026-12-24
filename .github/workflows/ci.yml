@@ -93,6 +93,9 @@ jobs:
       - name: Check and run examples
         run: scripts/test-examples.sh
 
+      - name: Build and test tool demos
+        run: scripts/test-demos.sh
+
       - name: Run fuzz tests
         run: python3 tests/fuzz/run.py target/release/vacac
 
@@ -179,6 +182,12 @@ jobs:
 
       - name: Check and run examples with legacy GC
         run: VACAC_GC=off scripts/test-examples.sh
+
+      - name: Build and test tool demos with precise GC
+        run: VACAC_GC=precise scripts/test-demos.sh
+
+      - name: Build and test tool demos with legacy GC
+        run: VACAC_GC=off scripts/test-demos.sh
 
       - name: Run fuzz tests with legacy GC
         run: VACAC_TEST_GC=off python3 tests/fuzz/run.py target/release/vacac

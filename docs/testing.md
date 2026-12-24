@@ -15,7 +15,18 @@ cargo build --release
 scripts/test-examples.sh
 ```
 
-The script checks and runs every top-level `examples/*.vca` (including the standard-library tour [`stdlib.vca`](../examples/stdlib.vca)) and nested `main.vca` entry point (module implementation files are not independent programs), using `--check` and `--run`. It supplies `42` to `read_number.vca` and accepts `VACAC=/path/to/vacac`. In the legacy `VACAC_GC=off` matrix, `weak_reference.vca` is excluded because weak references require precise GC; the default precise matrix still checks and runs it.
+The script checks and runs every top-level `examples/*.vca` (including the standard-library tour [`stdlib.vca`](../examples/stdlib.vca)) and nested `main.vca` entry point (module implementation files are not independent programs), using `--check` and `--run`. It supplies `42` to `read_number.vca` and accepts `VACAC=/path/to/vacac`. In the legacy `VACAC_GC=off` matrix, `weak_reference.vca` is excluded because weak references require precise GC; the default precise matrix still checks and runs it. The full CLI tools under `examples/demos/` are excluded from this generic runner.
+
+## Building and testing tool demos
+
+[`examples/demos/`](../examples/demos/) contains complete tools that link native C shims and have their own command-line test suites. Build and test them with:
+
+```sh
+cargo build --release
+scripts/test-demos.sh
+```
+
+The script checks each `main.vca`, builds the native shims with `${CC:-cc}` and links each tool in a temporary directory, then runs the JSON self-test and the `cut` and `wc` test runners. It accepts `VACAC=/path/to/vacac` and supports `VACAC_GC=precise` (the default) or `VACAC_GC=off`.
 
 ## Adversarial corpus
 
@@ -40,7 +51,7 @@ The precise tracing collector is covered by its dedicated integration tests, and
 | Variable | Scope | Effect |
 | --- | --- | --- |
 | `VACAC_TEST_GC=precise\|off` | `cargo test`, `tests/fuzz/run.py` | Add the matching GC flag to compiler invocations that do not already select a GC mode. The flag is inserted before a `--` program-argument separator. The default is precise; set `off` to run the legacy allocation matrix. |
-| `VACAC_GC=precise\|off` | `scripts/test-examples.sh` | Add the matching GC flag to every `--check` and `--run` invocation. The default is precise; set `off` to run the examples in legacy mode. |
+| `VACAC_GC=precise\|off` | `scripts/test-examples.sh`, `scripts/test-demos.sh` | Add the matching GC flag to every `--check` and `--run` invocation. The default is precise; set `off` to run the examples or demos in legacy mode. |
 | `VACA_GC_STRESS=1` | Compiled programs | Collect a complete major before every allocation and growth. CI sets it for the whole test process, so spawned programs inherit it. |
 | `VACA_GC_STRESS_MINOR=1` | Compiled programs | Run a minor before every allocation while the nursery is enabled. |
 | `VACA_GC_STRESS_SLICE=1` | Compiled programs | Run one bounded incremental slice before every allocation while a major is active. |

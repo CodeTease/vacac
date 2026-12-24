@@ -1,0 +1,657 @@
+// A strict RFC 8259 JSON parser and serializer for Vaca.
+//
+// Public API:
+//   parse(source) -> Result<JsonValue, JsonError>
+//   stringify(value) -> str                 (compact)
+//   stringify_pretty(value) -> str          (two-space indentation)
+//   stringify_pretty_with_indent(value, indent)
+//
+// Numbers keep both their original lexeme (`raw`) and an f64 approximation
+// (`value`), so round-tripping never loses integer precision or formatting.
+
+use std::str::{byte_at, is_valid_utf8, join, slice, str_len};
+
+extern "C" fn vaca_json_utf8(codepoint: i64) -> str;
+extern "C" fn vaca_json_parse_f64(text: str) -> f64;
+
+pub const MAX_DEPTH: i64 = 256;
+
+pub struct JsonNumber {
+    raw: str,
+    value: f64,
+}
+
+pub struct JsonMember {
+    key: str,
+    value: JsonValue,
+}
+
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(JsonNumber),
+    String(str),
+    Array(Vec<JsonValue>),
+    Object(Vec<JsonMember>),
+}
+
+pub struct JsonError {
+    offset: i64,
+    message: str,
+}
+
+struct Parser {
+    source: str,
+    pos: i64,
+    length: i64,
+    depth: i64,
+}
+
+fn syntax_error(offset: i64, message: str) -> JsonError {
+    JsonError { offset: offset, message: message }
+}
+
+fn encode_utf8(codepoint: i64) -> str {
+    // The native helper returns a borrowed pointer into a small ring buffer.
+    // Copy it through slice so the string is Vaca-managed and can safely be
+    // stored in the parts vector across further escapes.
+    let borrowed = vaca_json_utf8(codepoint);
+    match slice(borrowed, 0, str_len(borrowed)) {
+        Some(copy) => { copy },
+        None => { "" },
+    }
+}
+
+fn is_digit(byte: i64) -> bool {
+    byte >= 48 && byte <= 57
+}
+
+fn is_whitespace(byte: i64) -> bool {
+    byte == 32 || byte == 9 || byte == 10 || byte == 13
+}
+
+fn hex_value(byte: i64) -> i64 {
+    if byte >= 48 && byte <= 57 {
+        return byte - 48;
+    }
+    if byte >= 65 && byte <= 70 {
+        return byte - 55;
+    }
+    if byte >= 97 && byte <= 102 {
+        return byte - 87;
+    }
+    -1
+}
+
+fn skip_whitespace(parser: &mut Parser) -> unit {
+    while (*parser).pos < (*parser).length {
+        let byte = byte_at((*parser).source, (*parser).pos);
+        if !is_whitespace(byte) {
+            return;
+        }
+        (*parser).pos = (*parser).pos + 1;
+    }
+}
+
+fn expect_word(parser: &mut Parser, word: str) -> Result<unit, JsonError> {
+    let word_length = str_len(word);
+    let index = 0;
+    while index < word_length {
+        let at = (*parser).pos + index;
+        if at >= (*parser).length {
+            return Err(syntax_error((*parser).length, "unexpected end of input in literal"));
+        }
+        if byte_at((*parser).source, at) != byte_at(word, index) {
+            return Err(syntax_error(at, "invalid literal"));
+        }
+        index = index + 1;
+    }
+    (*parser).pos = (*parser).pos + word_length;
+    Ok(())
+}
+
+fn parse_hex_quad(parser: &mut Parser) -> Result<i64, JsonError> {
+    let value = 0;
+    let index = 0;
+    while index < 4 {
+        if (*parser).pos >= (*parser).length {
+            return Err(syntax_error((*parser).pos, "incomplete Unicode escape"));
+        }
+        let digit = hex_value(byte_at((*parser).source, (*parser).pos));
+        if digit < 0 {
+            return Err(syntax_error((*parser).pos, "invalid hexadecimal digit in Unicode escape"));
+        }
+        value = value * 16 + digit;
+        (*parser).pos = (*parser).pos + 1;
+        index = index + 1;
+    }
+    Ok(value)
+}
+
+fn parse_unicode_escape(parser: &mut Parser, escape_offset: i64) -> Result<str, JsonError> {
+    let first = parse_hex_quad(parser)?;
+    let codepoint = 0;
+    if first >= 55296 && first <= 56319 {
+        // High surrogate: it must be followed immediately by a low surrogate.
+        if (*parser).pos + 2 > (*parser).length
+            || byte_at((*parser).source, (*parser).pos) != 92
+            || byte_at((*parser).source, (*parser).pos + 1) != 117 {
+            return Err(syntax_error((*parser).pos, "expected low surrogate escape after high surrogate"));
+        }
+        (*parser).pos = (*parser).pos + 2;
+        let second = parse_hex_quad(parser)?;
+        if second < 56320 || second > 57343 {
+            return Err(syntax_error((*parser).pos - 4, "expected low surrogate after high surrogate"));
+        }
+        codepoint = 65536 + (first - 55296) * 1024 + (second - 56320);
+    } else {
+        if first >= 56320 && first <= 57343 {
+            return Err(syntax_error(escape_offset, "unexpected low surrogate in Unicode escape"));
+        }
+        codepoint = first;
+    }
+    if codepoint == 0 {
+        // Vaca strings are NUL-terminated and cannot carry an embedded NUL.
+        return Err(syntax_error(escape_offset, "NUL characters are not supported in Vaca strings"));
+    }
+    Ok(encode_utf8(codepoint))
+}
+
+fn parse_escape(parser: &mut Parser) -> Result<str, JsonError> {
+    if (*parser).pos >= (*parser).length {
+        return Err(syntax_error((*parser).pos, "unterminated escape sequence"));
+    }
+    let escape_offset = (*parser).pos;
+    let escaped = byte_at((*parser).source, (*parser).pos);
+    (*parser).pos = (*parser).pos + 1;
+
+    if escaped == 117 {
+        return parse_unicode_escape(parser, escape_offset);
+    }
+    if escaped == 34 {
+        return Ok("\"");
+    }
+    if escaped == 92 {
+        return Ok("\\");
+    }
+    if escaped == 47 {
+        return Ok("/");
+    }
+    if escaped == 98 {
+        return Ok(encode_utf8(8));
+    }
+    if escaped == 102 {
+        return Ok(encode_utf8(12));
+    }
+    if escaped == 110 {
+        return Ok("\n");
+    }
+    if escaped == 114 {
+        return Ok("\r");
+    }
+    if escaped == 116 {
+        return Ok("\t");
+    }
+    Err(syntax_error(escape_offset, "invalid escape sequence"))
+}
+
+fn push_slice(parts: Vec<str>, source: str, start: i64, end: i64) -> unit {
+    if end <= start {
+        return;
+    }
+    match slice(source, start, end) {
+        Some(part) => { vec_push(parts, part); () },
+        None => { () },
+    }
+}
+
+fn parse_string(parser: &mut Parser) -> Result<str, JsonError> {
+    let start = (*parser).pos;
+    (*parser).pos = (*parser).pos + 1; // opening quote
+    let parts: Vec<str> = vec_new();
+    let chunk_start = (*parser).pos;
+
+    while (*parser).pos < (*parser).length {
+        let byte = byte_at((*parser).source, (*parser).pos);
+        if byte == 34 {
+            push_slice(parts, (*parser).source, chunk_start, (*parser).pos);
+            (*parser).pos = (*parser).pos + 1;
+            return Ok(join(parts, ""));
+        }
+        if byte == 92 {
+            push_slice(parts, (*parser).source, chunk_start, (*parser).pos);
+            (*parser).pos = (*parser).pos + 1;
+            let escaped = parse_escape(parser)?;
+            vec_push(parts, escaped);
+            chunk_start = (*parser).pos;
+        } else {
+            if byte < 32 {
+                return Err(syntax_error((*parser).pos, "unescaped control character in string"));
+            }
+            (*parser).pos = (*parser).pos + 1;
+        }
+    }
+    Err(syntax_error(start, "unterminated string"))
+}
+
+fn parse_number(parser: &mut Parser) -> Result<JsonValue, JsonError> {
+    let start = (*parser).pos;
+    if byte_at((*parser).source, (*parser).pos) == 45 {
+        (*parser).pos = (*parser).pos + 1;
+    }
+    if (*parser).pos >= (*parser).length {
+        return Err(syntax_error((*parser).pos, "expected digit in number"));
+    }
+
+    let first = byte_at((*parser).source, (*parser).pos);
+    if first == 48 {
+        (*parser).pos = (*parser).pos + 1;
+        if (*parser).pos < (*parser).length && is_digit(byte_at((*parser).source, (*parser).pos)) {
+            return Err(syntax_error((*parser).pos, "leading zeros are not allowed in numbers"));
+        }
+    } else {
+        if first >= 49 && first <= 57 {
+            (*parser).pos = (*parser).pos + 1;
+            while (*parser).pos < (*parser).length && is_digit(byte_at((*parser).source, (*parser).pos)) {
+                (*parser).pos = (*parser).pos + 1;
+            }
+        } else {
+            return Err(syntax_error((*parser).pos, "expected digit in number"));
+        }
+    }
+
+    if (*parser).pos < (*parser).length && byte_at((*parser).source, (*parser).pos) == 46 {
+        (*parser).pos = (*parser).pos + 1;
+        if (*parser).pos >= (*parser).length || !is_digit(byte_at((*parser).source, (*parser).pos)) {
+            return Err(syntax_error((*parser).pos, "expected digit after decimal point"));
+        }
+        while (*parser).pos < (*parser).length && is_digit(byte_at((*parser).source, (*parser).pos)) {
+            (*parser).pos = (*parser).pos + 1;
+        }
+    }
+
+    if (*parser).pos < (*parser).length {
+        let exponent = byte_at((*parser).source, (*parser).pos);
+        if exponent == 101 || exponent == 69 {
+            (*parser).pos = (*parser).pos + 1;
+            if (*parser).pos < (*parser).length {
+                let sign = byte_at((*parser).source, (*parser).pos);
+                if sign == 43 || sign == 45 {
+                    (*parser).pos = (*parser).pos + 1;
+                }
+            }
+            if (*parser).pos >= (*parser).length || !is_digit(byte_at((*parser).source, (*parser).pos)) {
+                return Err(syntax_error((*parser).pos, "expected digit in exponent"));
+            }
+            while (*parser).pos < (*parser).length && is_digit(byte_at((*parser).source, (*parser).pos)) {
+                (*parser).pos = (*parser).pos + 1;
+            }
+        }
+    }
+
+    // The scanned range contains only ASCII bytes, so it is always a valid
+    // slice boundary.
+    let raw = "";
+    match slice((*parser).source, start, (*parser).pos) {
+        Some(text) => { raw = text; () },
+        None => { () },
+    };
+    Ok(JsonValue::Number(JsonNumber { raw: raw, value: vaca_json_parse_f64(raw) }))
+}
+
+fn parse_array(parser: &mut Parser) -> Result<JsonValue, JsonError> {
+    if (*parser).depth >= MAX_DEPTH {
+        return Err(syntax_error((*parser).pos, "maximum nesting depth exceeded"));
+    }
+    (*parser).depth = (*parser).depth + 1;
+    (*parser).pos = (*parser).pos + 1; // '['
+    let items: Vec<JsonValue> = vec_new();
+    skip_whitespace(parser);
+
+    if (*parser).pos < (*parser).length && byte_at((*parser).source, (*parser).pos) == 93 {
+        (*parser).pos = (*parser).pos + 1;
+        (*parser).depth = (*parser).depth - 1;
+        return Ok(JsonValue::Array(items));
+    }
+    if (*parser).pos >= (*parser).length {
+        return Err(syntax_error((*parser).pos, "unterminated array"));
+    }
+
+    while true {
+        let item = parse_value(parser)?;
+        vec_push(items, item);
+        skip_whitespace(parser);
+        if (*parser).pos >= (*parser).length {
+            return Err(syntax_error((*parser).pos, "unterminated array"));
+        }
+        let byte = byte_at((*parser).source, (*parser).pos);
+        if byte == 44 {
+            (*parser).pos = (*parser).pos + 1;
+            skip_whitespace(parser);
+            if (*parser).pos >= (*parser).length {
+                return Err(syntax_error((*parser).pos, "unterminated array"));
+            }
+            if byte_at((*parser).source, (*parser).pos) == 93 {
+                return Err(syntax_error((*parser).pos, "trailing comma in array"));
+            }
+        } else {
+            if byte == 93 {
+                (*parser).pos = (*parser).pos + 1;
+                (*parser).depth = (*parser).depth - 1;
+                return Ok(JsonValue::Array(items));
+            }
+            return Err(syntax_error((*parser).pos, "expected ',' or ']' in array"));
+        }
+    }
+    Err(syntax_error((*parser).pos, "unterminated array"))
+}
+
+fn parse_object(parser: &mut Parser) -> Result<JsonValue, JsonError> {
+    if (*parser).depth >= MAX_DEPTH {
+        return Err(syntax_error((*parser).pos, "maximum nesting depth exceeded"));
+    }
+    (*parser).depth = (*parser).depth + 1;
+    (*parser).pos = (*parser).pos + 1; // '{'
+    let members: Vec<JsonMember> = vec_new();
+    skip_whitespace(parser);
+
+    if (*parser).pos < (*parser).length && byte_at((*parser).source, (*parser).pos) == 125 {
+        (*parser).pos = (*parser).pos + 1;
+        (*parser).depth = (*parser).depth - 1;
+        return Ok(JsonValue::Object(members));
+    }
+    if (*parser).pos >= (*parser).length {
+        return Err(syntax_error((*parser).pos, "unterminated object"));
+    }
+
+    while true {
+        if byte_at((*parser).source, (*parser).pos) != 34 {
+            return Err(syntax_error((*parser).pos, "expected string key in object"));
+        }
+        let key = parse_string(parser)?;
+        skip_whitespace(parser);
+        if (*parser).pos >= (*parser).length {
+            return Err(syntax_error((*parser).pos, "unterminated object"));
+        }
+        if byte_at((*parser).source, (*parser).pos) != 58 {
+            return Err(syntax_error((*parser).pos, "expected ':' after object key"));
+        }
+        (*parser).pos = (*parser).pos + 1;
+        skip_whitespace(parser);
+        if (*parser).pos >= (*parser).length {
+            return Err(syntax_error((*parser).pos, "unterminated object"));
+        }
+        let value = parse_value(parser)?;
+        vec_push(members, JsonMember { key: key, value: value });
+        skip_whitespace(parser);
+        if (*parser).pos >= (*parser).length {
+            return Err(syntax_error((*parser).pos, "unterminated object"));
+        }
+        let byte = byte_at((*parser).source, (*parser).pos);
+        if byte == 44 {
+            (*parser).pos = (*parser).pos + 1;
+            skip_whitespace(parser);
+            if (*parser).pos >= (*parser).length {
+                return Err(syntax_error((*parser).pos, "unterminated object"));
+            }
+            if byte_at((*parser).source, (*parser).pos) == 125 {
+                return Err(syntax_error((*parser).pos, "trailing comma in object"));
+            }
+        } else {
+            if byte == 125 {
+                (*parser).pos = (*parser).pos + 1;
+                (*parser).depth = (*parser).depth - 1;
+                return Ok(JsonValue::Object(members));
+            }
+            return Err(syntax_error((*parser).pos, "expected ',' or '}' in object"));
+        }
+    }
+    Err(syntax_error((*parser).pos, "unterminated object"))
+}
+
+fn parse_value(parser: &mut Parser) -> Result<JsonValue, JsonError> {
+    if (*parser).pos >= (*parser).length {
+        return Err(syntax_error((*parser).pos, "unexpected end of input; expected a JSON value"));
+    }
+    let byte = byte_at((*parser).source, (*parser).pos);
+
+    if byte == 110 {
+        expect_word(parser, "null")?;
+        return Ok(JsonValue::Null);
+    }
+    if byte == 116 {
+        expect_word(parser, "true")?;
+        return Ok(JsonValue::Bool(true));
+    }
+    if byte == 102 {
+        expect_word(parser, "false")?;
+        return Ok(JsonValue::Bool(false));
+    }
+    if byte == 34 {
+        let text = parse_string(parser)?;
+        return Ok(JsonValue::String(text));
+    }
+    if byte == 123 {
+        return parse_object(parser);
+    }
+    if byte == 91 {
+        return parse_array(parser);
+    }
+    if byte == 45 || is_digit(byte) {
+        return parse_number(parser);
+    }
+    Err(syntax_error((*parser).pos, "unexpected character; expected a JSON value"))
+}
+
+/// Parse one complete JSON document. Leading and trailing JSON whitespace is
+/// accepted; any other trailing bytes are an error.
+pub fn parse(source: str) -> Result<JsonValue, JsonError> {
+    if !is_valid_utf8(source) {
+        return Err(syntax_error(0, "input is not valid UTF-8"));
+    }
+    let parser = Parser { source: source, pos: 0, length: str_len(source), depth: 0 };
+    const state: &mut Parser = &mut parser;
+    skip_whitespace(state);
+    let value = JsonValue::Null;
+    let parsed_ok = true;
+    let failure = syntax_error(0, "parse failed");
+    match parse_value(state) {
+        Ok(parsed) => { value = parsed; () },
+        Err(error) => { parsed_ok = false; failure = error; () },
+    };
+    if !parsed_ok {
+        return Err(failure);
+    }
+    skip_whitespace(state);
+    if (*state).pos != (*state).length {
+        return Err(syntax_error((*state).pos, "unexpected trailing characters after JSON value"));
+    }
+    Ok(value)
+}
+
+// ---------------------------------------------------------------------------
+// Serialization
+
+fn needs_escape(byte: i64) -> bool {
+    byte < 32 || byte == 34 || byte == 92
+}
+
+fn hex_digit(value: i64) -> str {
+    let digits = "0123456789abcdef";
+    match slice(digits, value, value + 1) {
+        Some(text) => { text },
+        None => { "" },
+    }
+}
+
+fn escape_byte(byte: i64) -> str {
+    if byte == 34 {
+        return "\\\"";
+    }
+    if byte == 92 {
+        return "\\\\";
+    }
+    if byte == 8 {
+        return "\\b";
+    }
+    if byte == 12 {
+        return "\\f";
+    }
+    if byte == 10 {
+        return "\\n";
+    }
+    if byte == 13 {
+        return "\\r";
+    }
+    if byte == 9 {
+        return "\\t";
+    }
+    "\\u00" + hex_digit(byte / 16) + hex_digit(byte % 16)
+}
+
+fn quote_string(value: str) -> str {
+    let parts: Vec<str> = vec_new();
+    vec_push(parts, "\"");
+    let length = str_len(value);
+    let chunk_start = 0;
+    let index = 0;
+    while index < length {
+        let byte = byte_at(value, index);
+        if needs_escape(byte) {
+            push_slice(parts, value, chunk_start, index);
+            vec_push(parts, escape_byte(byte));
+            index = index + 1;
+            chunk_start = index;
+        } else {
+            index = index + 1;
+        }
+    }
+    push_slice(parts, value, chunk_start, length);
+    vec_push(parts, "\"");
+    join(parts, "")
+}
+
+fn bool_text(flag: bool) -> str {
+    if flag { "true" } else { "false" }
+}
+
+fn write_compact_array(items: Vec<JsonValue>, parts: Vec<str>) -> unit {
+    vec_push(parts, "[");
+    let index = 0;
+    while index < len(items) {
+        if index > 0 {
+            vec_push(parts, ",");
+        }
+        write_compact(items[index], parts);
+        index = index + 1;
+    }
+    vec_push(parts, "]");
+}
+
+fn write_compact_object(members: Vec<JsonMember>, parts: Vec<str>) -> unit {
+    vec_push(parts, "{");
+    let index = 0;
+    while index < len(members) {
+        if index > 0 {
+            vec_push(parts, ",");
+        }
+        vec_push(parts, quote_string(members[index].key));
+        vec_push(parts, ":");
+        write_compact(members[index].value, parts);
+        index = index + 1;
+    }
+    vec_push(parts, "}");
+}
+
+fn write_compact(value: JsonValue, parts: Vec<str>) -> unit {
+    match value {
+        JsonValue::Null => { vec_push(parts, "null"); () },
+        JsonValue::Bool(flag) => { vec_push(parts, bool_text(flag)); () },
+        JsonValue::Number(number) => { vec_push(parts, number.raw); () },
+        JsonValue::String(text) => { vec_push(parts, quote_string(text)); () },
+        JsonValue::Array(items) => { write_compact_array(items, parts); () },
+        JsonValue::Object(members) => { write_compact_object(members, parts); () },
+    }
+}
+
+/// Serialize a value as compact JSON without unnecessary whitespace.
+pub fn stringify(value: JsonValue) -> str {
+    let parts: Vec<str> = vec_new();
+    write_compact(value, parts);
+    join(parts, "")
+}
+
+fn push_indent(parts: Vec<str>, indent: str, depth: i64) -> unit {
+    let index = 0;
+    while index < depth {
+        vec_push(parts, indent);
+        index = index + 1;
+    }
+}
+
+fn write_pretty_array(items: Vec<JsonValue>, depth: i64, indent: str, parts: Vec<str>) -> unit {
+    if len(items) == 0 {
+        vec_push(parts, "[]");
+        return;
+    }
+    vec_push(parts, "[\n");
+    let index = 0;
+    while index < len(items) {
+        push_indent(parts, indent, depth + 1);
+        write_pretty(items[index], depth + 1, indent, parts);
+        if index + 1 < len(items) {
+            vec_push(parts, ",\n");
+        } else {
+            vec_push(parts, "\n");
+        }
+        index = index + 1;
+    }
+    push_indent(parts, indent, depth);
+    vec_push(parts, "]");
+}
+
+fn write_pretty_object(members: Vec<JsonMember>, depth: i64, indent: str, parts: Vec<str>) -> unit {
+    if len(members) == 0 {
+        vec_push(parts, "{}");
+        return;
+    }
+    vec_push(parts, "{\n");
+    let index = 0;
+    while index < len(members) {
+        push_indent(parts, indent, depth + 1);
+        vec_push(parts, quote_string(members[index].key));
+        vec_push(parts, ": ");
+        write_pretty(members[index].value, depth + 1, indent, parts);
+        if index + 1 < len(members) {
+            vec_push(parts, ",\n");
+        } else {
+            vec_push(parts, "\n");
+        }
+        index = index + 1;
+    }
+    push_indent(parts, indent, depth);
+    vec_push(parts, "}");
+}
+
+fn write_pretty(value: JsonValue, depth: i64, indent: str, parts: Vec<str>) -> unit {
+    match value {
+        JsonValue::Null => { vec_push(parts, "null"); () },
+        JsonValue::Bool(flag) => { vec_push(parts, bool_text(flag)); () },
+        JsonValue::Number(number) => { vec_push(parts, number.raw); () },
+        JsonValue::String(text) => { vec_push(parts, quote_string(text)); () },
+        JsonValue::Array(items) => { write_pretty_array(items, depth, indent, parts); () },
+        JsonValue::Object(members) => { write_pretty_object(members, depth, indent, parts); () },
+    }
+}
+
+/// Serialize a value with two spaces of indentation per nesting level.
+pub fn stringify_pretty(value: JsonValue) -> str {
+    stringify_pretty_with_indent(value, "  ")
+}
+
+/// Serialize a value with an explicit indentation unit per nesting level.
+pub fn stringify_pretty_with_indent(value: JsonValue, indent: str) -> str {
+    let parts: Vec<str> = vec_new();
+    write_pretty(value, 0, indent, parts);
+    join(parts, "")
+}

@@ -23,6 +23,7 @@ pipeline, and rules that are easy to break.
 | Format | `cargo fmt` |
 | Lint | `cargo clippy --all-targets -- -D warnings` |
 | Check/run all examples | `scripts/test-examples.sh` (after `cargo build --release`) |
+| Build/test tool demos | `scripts/test-demos.sh` (after `cargo build --release`) |
 | Adversarial corpus | `python3 tests/fuzz/run.py target/release/vacac` |
 | Optimized corpus | `python3 tests/fuzz/run.py target/release/vacac -O3` |
 | CodSpeed benchmarks | `bench/codspeed/prepare.sh && codspeed run -m walltime` (CI: `.github/workflows/codspeed.yml`) |
@@ -34,9 +35,9 @@ comment. Everything else must stay warning free; add a new `allow` only with a
 comment explaining why the lint is wrong for this codebase. GitHub Actions
 (`.github/workflows/ci.yml`) checks `cargo fmt --all -- --check`, runs
 `cargo clippy --all-targets --locked -- -D warnings`, runs tests, builds the
-release compiler, checks and runs all examples, runs `tests/fuzz/run.py`
-with both the default settings and `-O3`, and runs a precise-GC stress matrix
-with `VACA_GC_STRESS=1`.
+release compiler, checks and runs all examples, builds and tests the tool demos,
+runs `tests/fuzz/run.py` with both the default settings and `-O3`, and runs a
+precise-GC stress matrix with `VACA_GC_STRESS=1`.
 
 ## Task runner (`p.toml`)
 
@@ -222,9 +223,12 @@ pause fields. Long-line and long-file helper growth is also run with
 `VACA_GC_INCREMENTAL=1` and a one-object slice budget.
 
 `scripts/test-examples.sh` checks and runs every top-level `examples/*.vca` and
-nested `main.vca` entry point (module implementation files are not independent
-programs), using `--check` and `--run`. It supplies `42` to `read_number.vca`
-and accepts `VACAC=/path/to/vacac`.
+nested `main.vca` entry point outside `examples/demos/` (module implementation
+files are not independent programs), using `--check` and `--run`. It supplies
+`42` to `read_number.vca` and accepts `VACAC=/path/to/vacac`.
+`scripts/test-demos.sh` checks, builds, and tests the full CLI tools under
+`examples/demos/` (`json`, `vacacut`, `vacawc`), which link native C shims and
+run their own command-line test suites.
 
 `tests/fuzz/run.py` is a deterministic adversarial corpus for references,
 lifetimes, generics limits, trait coherence, parser recovery/JSON diagnostics,

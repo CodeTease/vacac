@@ -32,3 +32,16 @@ Some examples to explore:
 - [`modules/`](../examples/modules/) — split a program across nested source files and use qualified public structs, enums, and functions, plus `use` imports and aliases.
 
 The modules example is described in more detail in [Modules and imports](language/modules.md#hierarchical-modules). To check and run every example in the repository, see [Testing](testing.md#checking-and-running-examples).
+
+## Tool demos
+
+[`examples/demos/`](../examples/demos/) contains complete command-line tools
+written in Vaca with small native C shims and their own test suites:
+
+- [`json/`](../examples/demos/json/) — strict RFC 8259 JSON parser, validator, and pretty-printer.
+- [`vacacut/`](../examples/demos/vacacut/) — GNU `cut`-compatible byte, character, and field selector.
+- [`vacawc/`](../examples/demos/vacawc/) — GNU `wc`-compatible line, word, character, byte, and display-width counter.
+
+Each demo directory has a `build.sh`, a README with usage details, and its own
+tests. To check, build, and test all of them in a temporary directory, run
+`scripts/test-demos.sh` after building the release compiler.

@@ -1,0 +1,1000 @@
+// wc - count newlines, words, characters, bytes, and maximum line length.
+//
+// Counting, option handling, UTF-8 decoding, layout, and totals are written in
+// Vaca.  native/wc_native.c supplies only raw byte I/O, locale classification,
+// stat() widths, and a NUL-separated name reader.
+
+use std::env;
+use std::io::write_err;
+use std::str::{byte_at, find, slice, starts_with, str_len, to_string};
+
+extern "C" fn wcx_init() -> i64;
+extern "C" fn wcx_is_print(codepoint: i64) -> i64;
+extern "C" fn wcx_is_space(codepoint: i64) -> i64;
+extern "C" fn wcx_width(codepoint: i64) -> i64;
+extern "C" fn wcx_byte_is_print(byte: i64) -> i64;
+extern "C" fn wcx_byte_is_space(byte: i64) -> i64;
+extern "C" fn wcx_open(path: str, error_out: *mut i64) -> i64;
+extern "C" fn wcx_read(fd: i64, buffer: *mut i64, count: i64, error_out: *mut i64) -> i64;
+extern "C" fn wcx_close(fd: i64, error_out: *mut i64) -> i64;
+extern "C" fn wcx_strerror(error_number: i64) -> str;
+extern "C" fn wcx_regular_size(path: str, is_regular: *mut i64) -> i64;
+extern "C" fn wcx_fd_regular_size(fd: i64, is_regular: *mut i64) -> i64;
+extern "C" fn wcx_names_open(path: str, error_out: *mut i64) -> i64;
+extern "C" fn wcx_names_next(out: *mut str, error_out: *mut i64) -> i64;
+extern "C" fn wcx_names_close() -> unit;
+
+const TOTAL_AUTO: i64 = 0;
+const TOTAL_ALWAYS: i64 = 1;
+const TOTAL_ONLY: i64 = 2;
+const TOTAL_NEVER: i64 = 3;
+
+const BUFFER_WORDS: i64 = 8192;
+const BUFFER_BYTES: i64 = BUFFER_WORDS * 8;
+
+struct Display {
+    lines: bool,
+    words: bool,
+    chars: bool,
+    bytes: bool,
+    max_line: bool,
+}
+
+struct StreamCounts {
+    lines: i64,
+    words: i64,
+    chars: i64,
+    bytes: i64,
+    max_line_length: i64,
+    read_error: i64,
+}
+
+fn try_help() -> unit {
+    write_err("Try 'wc --help' for more information.\n");
+}
+
+fn print_help() -> unit {
+    println("Usage: wc [OPTION]... [FILE]...");
+    println("  or:  wc [OPTION]... --files0-from=F");
+    println("Print newline, word, and byte counts for each FILE, and a total line if");
+    println("more than one FILE is specified.  A word is a non-zero-length sequence of");
+    println("printable characters delimited by white space.");
+    println("");
+    println("With no FILE, or when FILE is -, read standard input.");
+    println("");
+    println("The options below may be used to select which counts are printed, always in");
+    println("the following order: newline, word, character, byte, maximum line length.");
+    println("  -c, --bytes            print the byte counts");
+    println("  -m, --chars            print the character counts");
+    println("  -l, --lines            print the newline counts");
+    println("      --files0-from=F    read input from the files specified by");
+    println("                           NUL-terminated names in file F;");
+    println("                           If F is - then read names from standard input");
+    println("  -L, --max-line-length  print the maximum display width");
+    println("  -w, --words            print the word counts");
+    println("      --total=WHEN       when to print a line with total counts;");
+    println("                           WHEN can be: auto, always, only, never");
+    println("      --help             display this help and exit");
+    println("      --version          output version information and exit");
+}
+
+fn print_version() -> unit {
+    println("wc (Vaca) 0.1.0");
+    println("A compatible word, line, character, byte, and line-length counter written in Vaca.");
+}
+
+fn byte_char(value: str, index: i64) -> str {
+    match slice(value, index, index + 1) {
+        Some(part) => { part },
+        None => { "?" },
+    }
+}
+
+fn must_slice(value: str, start: i64, end: i64) -> str {
+    match slice(value, start, end) {
+        Some(part) => { part },
+        None => { "" },
+    }
+}
+
+fn hex_digit(value: i64) -> str {
+    match slice("0123456789abcdef", value, value + 1) {
+        Some(part) => { part },
+        None => { "0" },
+    }
+}
+
+fn control_escape(byte: i64) -> str {
+    if byte == 7 { return "$'\\a'"; }
+    if byte == 8 { return "$'\\b'"; }
+    if byte == 9 { return "$'\\t'"; }
+    if byte == 10 { return "$'\\n'"; }
+    if byte == 11 { return "$'\\v'"; }
+    if byte == 12 { return "$'\\f'"; }
+    if byte == 13 { return "$'\\r'"; }
+    "$'\\x" + hex_digit((byte / 16) % 16) + hex_digit(byte % 16) + "'"
+}
+
+fn quote_run(run: str) -> str {
+    let length = str_len(run);
+    let index = 0;
+    let has_single = false;
+    let has_double_special = false;
+    while index < length {
+        let byte = byte_at(run, index);
+        if byte == 39 {
+            has_single = true;
+        } else {
+            if byte == 34 || byte == 36 || byte == 92 || byte == 96 {
+                has_double_special = true;
+            }
+        }
+        index = index + 1;
+    }
+    if !has_single {
+        return "'" + run + "'";
+    }
+    if !has_double_special {
+        return "\"" + run + "\"";
+    }
+    let result = "'";
+    let start = 0;
+    let search = 0;
+    let keep_going = true;
+    while keep_going {
+        match find(run, "'", search) {
+            Some(position) => {
+                result = result + must_slice(run, start, position) + "'\\''";
+                start = position + 1;
+                search = start;
+                ()
+            },
+            None => {
+                result = result + must_slice(run, start, length) + "'";
+                keep_going = false;
+                ()
+            },
+        };
+    }
+    result
+}
+
+// Shell-escape quoting for diagnostics: leave names with only safe shell
+// characters unquoted, matching coreutils' quotef style.
+fn is_safe_shell_byte(byte: i64) -> bool {
+    if byte >= 128 { return true; }
+    if byte >= 48 && byte <= 57 { return true; }
+    if byte >= 65 && byte <= 90 { return true; }
+    if byte >= 97 && byte <= 122 { return true; }
+    return byte == 95 || byte == 64 || byte == 37 || byte == 43 || byte == 61 || byte == 58 || byte == 44 || byte == 46 || byte == 47 || byte == 45;
+}
+
+fn quote_shell(value: str) -> str {
+    let length = str_len(value);
+    if length == 0 {
+        return "''";
+    }
+    let safe = true;
+    let index = 0;
+    while index < length {
+        if !is_safe_shell_byte(byte_at(value, index)) {
+            safe = false;
+        }
+        index = index + 1;
+    }
+    if safe {
+        return value;
+    }
+    quote_always(value)
+}
+
+// Shell-escape-always quoting, similar to coreutils' quoteaf / quotef.
+fn quote_always(value: str) -> str {
+    let length = str_len(value);
+    if length == 0 {
+        return "''";
+    }
+    let index = 0;
+    let has_control = false;
+    while index < length {
+        let byte = byte_at(value, index);
+        if byte < 32 || byte == 127 {
+            has_control = true;
+        }
+        index = index + 1;
+    }
+    if !has_control {
+        return quote_run(value);
+    }
+    let result = "";
+    let run_start = 0;
+    index = 0;
+    while index < length {
+        let byte = byte_at(value, index);
+        if byte < 32 || byte == 127 {
+            if index > run_start {
+                result = result + quote_run(must_slice(value, run_start, index));
+            }
+            result = result + control_escape(byte);
+            run_start = index + 1;
+        }
+        index = index + 1;
+    }
+    if length > run_start {
+        result = result + quote_run(must_slice(value, run_start, length));
+    }
+    result
+}
+
+fn display_name(value: str) -> str {
+    match find(value, "\n", 0) {
+        Some(_) => { quote_always(value) },
+        None => { value },
+    }
+}
+
+fn locale_quote(value: str, utf8_mode: bool) -> str {
+    if utf8_mode {
+        "‘" + value + "’"
+    } else {
+        "'" + value + "'"
+    }
+}
+
+// Returns the mode, -1 for an invalid value, or -2 for an ambiguous prefix.
+fn parse_total_mode(value: str) -> i64 {
+    if str_len(value) == 0 {
+        return -1;
+    }
+    let names = ["auto", "always", "only", "never"];
+    let codes = [TOTAL_AUTO, TOTAL_ALWAYS, TOTAL_ONLY, TOTAL_NEVER];
+    let found = -1;
+    let matches = 0;
+    let index = 0;
+    while index < 4 {
+        let candidate = names[index];
+        if starts_with(candidate, value) {
+            if str_len(candidate) == str_len(value) {
+                return codes[index];
+            }
+            found = codes[index];
+            matches = matches + 1;
+        }
+        index = index + 1;
+    }
+    if matches == 1 {
+        return found;
+    }
+    if matches > 1 {
+        return -2;
+    }
+    -1
+}
+
+// Long option codes:
+// 1 bytes, 2 chars, 3 lines, 4 words, 5 max-line-length, 6 files0-from,
+// 7 total, 8 help, 9 version, 10 debug, -1 unknown, -2 ambiguous.
+fn long_option_code(name: str) -> i64 {
+    if str_len(name) == 0 {
+        return -1;
+    }
+    let names = ["bytes", "chars", "lines", "words", "max-line-length", "files0-from", "total", "help", "version", "debug"];
+    let codes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    let found = -1;
+    let matches = 0;
+    let index = 0;
+    while index < 10 {
+        let candidate = names[index];
+        if starts_with(candidate, name) {
+            if str_len(candidate) == str_len(name) {
+                return codes[index];
+            }
+            found = codes[index];
+            matches = matches + 1;
+        }
+        index = index + 1;
+    }
+    if matches == 1 {
+        return found;
+    }
+    if matches > 1 {
+        return -2;
+    }
+    -1
+}
+
+fn pad_left(value: i64, width: i64) -> str {
+    let text = to_string(value);
+    let length = str_len(text);
+    if length >= width {
+        return text;
+    }
+    let spaces = width - length;
+    let prefix = "";
+    let index = 0;
+    while index < spaces {
+        prefix = prefix + " ";
+        index = index + 1;
+    }
+    prefix + text
+}
+
+fn write_counts(lines: i64, words: i64, chars: i64, bytes: i64, linelength: i64, file: str, has_file: bool, width: i64, display: Display, quote_output: bool) -> unit {
+    let first = true;
+    if display.lines {
+        print(pad_left(lines, width));
+        first = false;
+    }
+    if display.words {
+        if !first { print(" "); }
+        print(pad_left(words, width));
+        first = false;
+    }
+    if display.chars {
+        if !first { print(" "); }
+        print(pad_left(chars, width));
+        first = false;
+    }
+    if display.bytes {
+        if !first { print(" "); }
+        print(pad_left(bytes, width));
+        first = false;
+    }
+    if display.max_line {
+        if !first { print(" "); }
+        print(pad_left(linelength, width));
+    }
+    if has_file {
+        print(" ");
+        if quote_output {
+            print(display_name(file));
+        } else {
+            print(file);
+        }
+    }
+    println("");
+}
+
+fn make_buffer() -> Vec<i64> {
+    let buffer: Vec<i64> = vec_new();
+    let index = 0;
+    while index < BUFFER_WORDS {
+        vec_push(buffer, 0);
+        index = index + 1;
+    }
+    buffer
+}
+
+// Count one stream (fd 0 for stdin, or an opened file).  The byte loop decodes
+// UTF-8 according to the active locale and mirrors GNU wc's line, word,
+// display-width, and invalid-byte rules.
+fn count_stream(fd: i64, utf8_mode: bool, posixly_correct: bool, need_linelength: bool) -> StreamCounts {
+    let lines = 0;
+    let words = 0;
+    let chars = 0;
+    let bytes = 0;
+    let linelength = 0;
+    let linepos = 0;
+    let in_word = false;
+
+    // Incremental UTF-8 decoder state.
+    let pending = 0;
+    let codepoint = 0;
+    let minimum_codepoint = 0;
+
+    let read_error = 0;
+    let failed = false;
+    let buffer = make_buffer();
+
+    while true {
+        let got = wcx_read(fd, &raw mut buffer[0], BUFFER_BYTES, &raw mut read_error);
+        if got < 0 {
+            failed = true;
+            break;
+        }
+        if got == 0 {
+            break;
+        }
+        bytes = bytes + got;
+        let full_words = got / 8;
+        let tail = got % 8;
+        let total_words = (got + 7) / 8;
+        let word_index = 0;
+        while word_index < total_words {
+            let word = buffer[word_index];
+            let limit = 8;
+            if word_index == full_words {
+                limit = tail;
+            }
+            let byte_index = 0;
+            while byte_index < limit {
+                let byte = (word >> (byte_index * 8)) & 255;
+
+                // Decode one input byte.  HAVE_CHAR/DECODED/WIDE describe
+                // whether a complete character was produced and its width.
+                let have_char = false;
+                let decoded = 0;
+                let decoded_wide = false;
+                let reprocess = true;
+                while reprocess {
+                    if !utf8_mode {
+                        reprocess = false;
+                        have_char = true;
+                        decoded = byte;
+                        decoded_wide = false;
+                    } else {
+                        if pending > 0 {
+                            if byte >= 128 && byte <= 191 {
+                                codepoint = (codepoint << 6) | (byte & 63);
+                                pending = pending - 1;
+                                reprocess = false;
+                                if pending == 0 {
+                                    let valid_sequence = codepoint >= minimum_codepoint && codepoint <= 1114111 && !(codepoint >= 55296 && codepoint <= 57343);
+                                    if valid_sequence {
+                                        have_char = true;
+                                        decoded = codepoint;
+                                        decoded_wide = true;
+                                    }
+                                }
+                            } else {
+                                // Abandon the partial sequence and decode this
+                                // byte again as a fresh start byte.
+                                pending = 0;
+                            }
+                        } else {
+                            reprocess = false;
+                            if byte < 128 {
+                                have_char = true;
+                                decoded = byte;
+                                decoded_wide = false;
+                            } else {
+                                if byte >= 194 && byte <= 223 {
+                                    pending = 1;
+                                    codepoint = byte & 31;
+                                    minimum_codepoint = 128;
+                                } else {
+                                    if byte >= 224 && byte <= 239 {
+                                        pending = 2;
+                                        codepoint = byte & 15;
+                                        minimum_codepoint = 2048;
+                                    } else {
+                                        if byte >= 240 && byte <= 244 {
+                                            pending = 3;
+                                            codepoint = byte & 7;
+                                            minimum_codepoint = 65536;
+                                        }
+                                        // Otherwise this is an invalid lead
+                                        // byte: bytes counts it, chars does not.
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if have_char {
+                    if utf8_mode {
+                        chars = chars + 1;
+                    }
+                    if decoded_wide {
+                        if wcx_is_print(decoded) != 0 {
+                            if need_linelength {
+                                let width = wcx_width(decoded);
+                                if width > 0 {
+                                    linepos = linepos + width;
+                                }
+                            }
+                            let separator = wcx_is_space(decoded) != 0;
+                            let is_nonbreaking_space = decoded == 160 || decoded == 8199 || decoded == 8239 || decoded == 8288;
+                            if separator || (!posixly_correct && is_nonbreaking_space) {
+                                if in_word {
+                                    words = words + 1;
+                                    in_word = false;
+                                }
+                            } else {
+                                in_word = true;
+                            }
+                        }
+                    } else {
+                        if decoded < 128 {
+                            if decoded == 10 {
+                                lines = lines + 1;
+                                if linepos > linelength {
+                                    linelength = linepos;
+                                }
+                                linepos = 0;
+                                if in_word {
+                                    words = words + 1;
+                                    in_word = false;
+                                }
+                            } else {
+                                if decoded == 13 || decoded == 12 {
+                                    if linepos > linelength {
+                                        linelength = linepos;
+                                    }
+                                    linepos = 0;
+                                    if in_word {
+                                        words = words + 1;
+                                        in_word = false;
+                                    }
+                                } else {
+                                    if decoded == 9 {
+                                        linepos = linepos + (8 - (linepos % 8));
+                                        if in_word {
+                                            words = words + 1;
+                                            in_word = false;
+                                        }
+                                    } else {
+                                        if decoded == 32 {
+                                            linepos = linepos + 1;
+                                            if in_word {
+                                                words = words + 1;
+                                                in_word = false;
+                                            }
+                                        } else {
+                                            if decoded == 11 {
+                                                if in_word {
+                                                    words = words + 1;
+                                                    in_word = false;
+                                                }
+                                            } else {
+                                                if decoded >= 32 && decoded <= 126 {
+                                                    linepos = linepos + 1;
+                                                    in_word = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Single-byte locale byte >= 128.
+                            if wcx_byte_is_print(decoded) != 0 {
+                                linepos = linepos + 1;
+                                if wcx_byte_is_space(decoded) != 0 {
+                                    if in_word {
+                                        words = words + 1;
+                                        in_word = false;
+                                    }
+                                } else {
+                                    in_word = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                byte_index = byte_index + 1;
+            }
+            word_index = word_index + 1;
+        }
+    }
+
+    // Any trailing partial UTF-8 sequence is discarded (not a character).
+    if in_word {
+        words = words + 1;
+        in_word = false;
+    }
+    if linepos > linelength {
+        linelength = linepos;
+    }
+    if !utf8_mode {
+        chars = bytes;
+    }
+    StreamCounts {
+        lines: lines,
+        words: words,
+        chars: chars,
+        bytes: bytes,
+        max_line_length: linelength,
+        read_error: if failed { read_error } else { 0 },
+    }
+}
+
+fn compute_width(files: Vec<str>, default_stdin: bool, width_unknown: bool, selected_counts: i64) -> i64 {
+    let nfiles = len(files);
+    if default_stdin {
+        nfiles = 1;
+    }
+    if width_unknown {
+        // GNU wc streams a --files0-from=- list when stdin is not a small
+        // regular file, so it cannot pre-stat the names and uses width 1.
+        nfiles = 0;
+    }
+    if nfiles == 0 {
+        return 1;
+    }
+    if nfiles == 1 && selected_counts == 1 {
+        return 1;
+    }
+    let regular_total = 0;
+    let minimum_width = 1;
+    let index = 0;
+    while index < nfiles {
+        let use_stdin = default_stdin || files[index] == "-";
+        let is_regular = 0;
+        let size = 0;
+        if use_stdin {
+            size = wcx_fd_regular_size(0, &raw mut is_regular);
+        } else {
+            size = wcx_regular_size(files[index], &raw mut is_regular);
+        }
+        if is_regular == 1 {
+            regular_total = regular_total + size;
+        } else {
+            if is_regular == 0 {
+                minimum_width = 7;
+            }
+        }
+        index = index + 1;
+    }
+    let width = 1;
+    let remaining = regular_total;
+    while remaining >= 10 {
+        width = width + 1;
+        remaining = remaining / 10;
+    }
+    if width < minimum_width {
+        width = minimum_width;
+    }
+    width
+}
+
+fn main() -> i64 {
+    let utf8_mode = wcx_init() != 0;
+    let posixly_correct = match env::var("POSIXLY_CORRECT") {
+        Some(_) => { true },
+        None => { false },
+    };
+
+    let args: Vec<str> = vec_new();
+    let args_ok = true;
+    match env::args() {
+        Ok(values) => { args = values; () },
+        Err(_) => {
+            args_ok = false;
+            ()
+        },
+    };
+    if !args_ok {
+        write_err("wc: could not read command-line arguments\n");
+        return 1;
+    }
+
+    let display = Display { lines: false, words: false, chars: false, bytes: false, max_line: false };
+    let total_mode = TOTAL_AUTO;
+    let files_from_set = false;
+    let files_from = "";
+    let operands: Vec<str> = vec_new();
+    let stop_options = false;
+    let parse_failed = false;
+
+    let index = 1;
+    while index < len(args) && !parse_failed {
+        let argument = args[index];
+        if stop_options {
+            vec_push(operands, argument);
+            index = index + 1;
+            continue;
+        }
+        if argument == "--" {
+            stop_options = true;
+            index = index + 1;
+            continue;
+        }
+        if argument == "-" || argument == "" || !starts_with(argument, "-") {
+            vec_push(operands, argument);
+            if posixly_correct {
+                stop_options = true;
+            }
+            index = index + 1;
+            continue;
+        }
+
+        if starts_with(argument, "--") {
+            let name = must_slice(argument, 2, str_len(argument));
+            let has_value = false;
+            let value = "";
+            match find(argument, "=", 2) {
+                Some(position) => {
+                    name = must_slice(argument, 2, position);
+                    has_value = true;
+                    value = must_slice(argument, position + 1, str_len(argument));
+                    ()
+                },
+                None => { () },
+            };
+            let code = long_option_code(name);
+            if code > 0 && code != 6 && code != 7 && has_value {
+                write_err("wc: option '--" + name + "' doesn't allow an argument\n");
+                try_help();
+                parse_failed = true;
+            }
+            if !parse_failed {
+                if code == 8 {
+                    print_help();
+                    return 0;
+                }
+                if code == 9 {
+                    print_version();
+                    return 0;
+                }
+                if code == -2 {
+                    write_err("wc: option '--" + name + "' is ambiguous\n");
+                    try_help();
+                    parse_failed = true;
+                }
+                if code == -1 {
+                    write_err("wc: unrecognized option '--" + name + "'\n");
+                    try_help();
+                    parse_failed = true;
+                }
+                if code == 6 || code == 7 {
+                    let actual_value = value;
+                    if !has_value {
+                        if index + 1 < len(args) {
+                            index = index + 1;
+                            actual_value = args[index];
+                        } else {
+                            write_err("wc: option '--" + name + "' requires an argument\n");
+                            try_help();
+                            parse_failed = true;
+                        }
+                    }
+                    if !parse_failed {
+                        if code == 6 {
+                            files_from_set = true;
+                            files_from = actual_value;
+                        } else {
+                            let parsed = parse_total_mode(actual_value);
+                            if parsed < 0 {
+                                let problem = "wc: invalid argument ";
+                                if parsed == -2 {
+                                    problem = "wc: ambiguous argument ";
+                                }
+                                write_err(problem + locale_quote(actual_value, utf8_mode) + " for " + locale_quote("--total", utf8_mode) + "\n");
+                                write_err("Valid arguments are:\n");
+                                write_err("  - " + locale_quote("auto", utf8_mode) + "\n");
+                                write_err("  - " + locale_quote("always", utf8_mode) + "\n");
+                                write_err("  - " + locale_quote("only", utf8_mode) + "\n");
+                                write_err("  - " + locale_quote("never", utf8_mode) + "\n");
+                                try_help();
+                                parse_failed = true;
+                            } else {
+                                total_mode = parsed;
+                            }
+                        }
+                    }
+                }
+                if code == 1 {
+                    display.bytes = true;
+                }
+                if code == 2 {
+                    display.chars = true;
+                }
+                if code == 3 {
+                    display.lines = true;
+                }
+                if code == 4 {
+                    display.words = true;
+                }
+                if code == 5 {
+                    display.max_line = true;
+                }
+                // code == 10 (--debug) is accepted silently.
+            }
+        } else {
+            let position = 1;
+            let length = str_len(argument);
+            let invalid = false;
+            while position < length && !invalid {
+                let character = byte_at(argument, position);
+                if character == 99 {
+                    display.bytes = true;
+                } else {
+                    if character == 109 {
+                        display.chars = true;
+                    } else {
+                        if character == 108 {
+                            display.lines = true;
+                        } else {
+                            if character == 119 {
+                                display.words = true;
+                            } else {
+                                if character == 76 {
+                                    display.max_line = true;
+                                } else {
+                                    write_err("wc: invalid option -- '" + byte_char(argument, position) + "'\n");
+                                    try_help();
+                                    parse_failed = true;
+                                    invalid = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                position = position + 1;
+            }
+        }
+        index = index + 1;
+    }
+
+    if parse_failed {
+        return 1;
+    }
+
+    if !display.lines && !display.words && !display.chars && !display.bytes && !display.max_line {
+        display.lines = true;
+        display.words = true;
+        display.bytes = true;
+    }
+
+    if files_from_set && len(operands) > 0 {
+        write_err("wc: extra operand " + quote_always(operands[0]) + "\n");
+        write_err("file operands cannot be combined with --files0-from\n");
+        try_help();
+        return 1;
+    }
+
+    let selected_counts = 0;
+    if display.lines { selected_counts = selected_counts + 1; }
+    if display.words { selected_counts = selected_counts + 1; }
+    if display.chars { selected_counts = selected_counts + 1; }
+    if display.bytes { selected_counts = selected_counts + 1; }
+    if display.max_line { selected_counts = selected_counts + 1; }
+
+    let ok = true;
+    let files: Vec<str> = vec_new();
+    let default_stdin = false;
+    let names_from_stdin = false;
+    let names_width_unknown = false;
+
+    if files_from_set {
+        if files_from == "-" {
+            names_from_stdin = true;
+            let is_regular = 0;
+            let size = wcx_fd_regular_size(0, &raw mut is_regular);
+            if is_regular != 1 || size > 10485760 {
+                names_width_unknown = true;
+            }
+        }
+        let name_error = 0;
+        if wcx_names_open(files_from, &raw mut name_error) != 0 {
+            write_err("wc: cannot open " + quote_always(files_from) + " for reading: " + wcx_strerror(name_error) + "\n");
+            return 1;
+        }
+        let reading = true;
+        while reading {
+            let name: str = "";
+            let name_error_next = 0;
+            let status = wcx_names_next(&raw mut name, &raw mut name_error_next);
+            if status == 0 {
+                reading = false;
+            } else {
+                if status < 0 {
+                    write_err("wc: " + quote_shell(files_from) + ": read error: " + wcx_strerror(name_error_next) + "\n");
+                    ok = false;
+                    reading = false;
+                } else {
+                    let copied = name + "";
+                    vec_push(files, copied);
+                }
+            }
+        }
+        wcx_names_close();
+    } else {
+        let operand_index = 0;
+        while operand_index < len(operands) {
+            vec_push(files, operands[operand_index]);
+            operand_index = operand_index + 1;
+        }
+        if len(files) == 0 {
+            default_stdin = true;
+        }
+    }
+
+    let width = 1;
+    if total_mode != TOTAL_ONLY {
+        width = compute_width(files, default_stdin, names_width_unknown, selected_counts);
+    }
+
+    let total_lines = 0;
+    let total_words = 0;
+    let total_chars = 0;
+    let total_bytes = 0;
+    let total_max_line = 0;
+
+    if default_stdin {
+        let counts = count_stream(0, utf8_mode, posixly_correct, display.max_line);
+        if counts.read_error != 0 {
+            write_err("wc: " + quote_shell("standard input") + ": " + wcx_strerror(counts.read_error) + "\n");
+            ok = false;
+        }
+        if total_mode != TOTAL_ONLY {
+            write_counts(counts.lines, counts.words, counts.chars, counts.bytes, counts.max_line_length, "", false, width, display, false);
+        }
+        total_lines = total_lines + counts.lines;
+        total_words = total_words + counts.words;
+        total_chars = total_chars + counts.chars;
+        total_bytes = total_bytes + counts.bytes;
+        if counts.max_line_length > total_max_line {
+            total_max_line = counts.max_line_length;
+        }
+    } else {
+        let file_index = 0;
+        while file_index < len(files) {
+            let file = files[file_index];
+            let record_number = file_index + 1;
+            let skip_file = false;
+
+            if str_len(file) == 0 {
+                if files_from_set {
+                    write_err("wc: " + quote_shell(files_from) + ":" + to_string(record_number) + ": invalid zero-length file name\n");
+                } else {
+                    write_err("wc: invalid zero-length file name\n");
+                }
+                skip_file = true;
+            } else {
+                if files_from_set && names_from_stdin && file == "-" {
+                    write_err("wc: when reading file names from stdin, no file name of " + quote_always(file) + " allowed\n");
+                    skip_file = true;
+                }
+            }
+
+            if skip_file {
+                ok = false;
+            } else {
+                let from_stdin = file == "-";
+                let fd = 0;
+                let opened = true;
+                let open_error = 0;
+                if !from_stdin {
+                    fd = wcx_open(file, &raw mut open_error);
+                    if fd < 0 {
+                        write_err("wc: " + quote_shell(file) + ": " + wcx_strerror(open_error) + "\n");
+                        opened = false;
+                        ok = false;
+                    }
+                }
+                if opened {
+                    let counts = count_stream(fd, utf8_mode, posixly_correct, display.max_line);
+                    if counts.read_error != 0 {
+                        write_err("wc: " + quote_shell(file) + ": " + wcx_strerror(counts.read_error) + "\n");
+                        ok = false;
+                    }
+                    if !from_stdin {
+                        let close_error = 0;
+                        if wcx_close(fd, &raw mut close_error) != 0 {
+                            write_err("wc: " + quote_shell(file) + ": " + wcx_strerror(close_error) + "\n");
+                            ok = false;
+                        }
+                    }
+                    if total_mode != TOTAL_ONLY {
+                        write_counts(counts.lines, counts.words, counts.chars, counts.bytes, counts.max_line_length, file, true, width, display, true);
+                    }
+                    total_lines = total_lines + counts.lines;
+                    total_words = total_words + counts.words;
+                    total_chars = total_chars + counts.chars;
+                    total_bytes = total_bytes + counts.bytes;
+                    if counts.max_line_length > total_max_line {
+                        total_max_line = counts.max_line_length;
+                    }
+                }
+            }
+            file_index = file_index + 1;
+        }
+    }
+
+    let print_total = false;
+    if total_mode == TOTAL_ALWAYS || total_mode == TOTAL_ONLY {
+        print_total = true;
+    } else {
+        if total_mode == TOTAL_AUTO && len(files) > 1 {
+            print_total = true;
+        }
+    }
+    if print_total {
+        write_counts(total_lines, total_words, total_chars, total_bytes, total_max_line, "total", total_mode != TOTAL_ONLY, width, display, false);
+    }
+
+    if ok { 0 } else { 1 }
+}

@@ -93,6 +93,18 @@ timeout = 1800
 deps = ["build"]
 cmds = ["VACAC_GC=off scripts/test-examples.sh"]
 
+[runner.demos]
+description = "scripts/test-demos.sh: build and test examples/demos CLI tools (precise GC)"
+timeout = 1800
+deps = ["build"]
+cmds = ["scripts/test-demos.sh"]
+
+[runner.demos-legacy]
+description = "Build and test examples/demos CLI tools with the legacy allocator"
+timeout = 1800
+deps = ["build"]
+cmds = ["VACAC_GC=off scripts/test-demos.sh"]
+
 [runner.fuzz]
 description = "tests/fuzz/run.py: adversarial corpus at default settings"
 timeout = 1800
@@ -176,7 +188,7 @@ description = "The full CI `build` job, in order"
 timeout = 7200
 # Sequential on purpose: the cargo lock serializes these anyway, and running
 # them in parallel only adds lock contention.
-deps = ["fmt-check", "clippy", "test", "build", "examples", "fuzz", "fuzz-o3"]
+deps = ["fmt-check", "clippy", "test", "build", "examples", "demos", "fuzz", "fuzz-o3"]
 cmds = ["echo 'vacac: CI matrix passed.'"]
 
 [runner.ci-precise]
@@ -189,9 +201,11 @@ deps = [
     "bench-generational",
     "bench-incremental",
     "examples-precise",
+    "demos",
     "fuzz-precise",
     "test-legacy",
     "examples-legacy",
+    "demos-legacy",
     "fuzz-legacy",
 ]
 cmds = ["echo 'vacac: precise-GC CI matrix passed.'"]

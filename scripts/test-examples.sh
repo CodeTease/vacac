@@ -39,10 +39,13 @@ if [[ ! -x "$VACAC" ]]; then
     exit 2
 fi
 
+# The full CLI tools under examples/demos/ have native C shims and command-line
+# test suites, so scripts/test-demos.sh builds and tests them separately.
 mapfile -d '' examples < <(
     {
         find "$EXAMPLES_DIR" -maxdepth 1 -type f -name '*.vca' -print0
-        find "$EXAMPLES_DIR" -mindepth 2 -type f -name main.vca -print0
+        find "$EXAMPLES_DIR" -mindepth 2 -type f -name main.vca \
+            ! -path "$EXAMPLES_DIR/demos/*" -print0
     } | sort -z
 )
 # Weak references require precise GC, so the weak-reference example is not part
