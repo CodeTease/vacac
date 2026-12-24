@@ -1927,13 +1927,36 @@ fn hash_map_compacts_tombstones_under_collision_churn() {
 
 #[test]
 fn vec_reserve_rejects_invalid_capacity_requests() {
-    for (expression, label) in [
-        ("vec_reserve(values, -1)", "negative"),
-        ("vec_reserve(values, 9223372036854775807)", "overflow"),
+    for (setup, expression, label) in [
+        (
+            "let values: Vec<i64> = vec_new(); vec_push(values, 1);",
+            "vec_reserve(values, -1)",
+            "negative",
+        ),
+        (
+            "let values: Vec<i64> = vec_new(); vec_push(values, 1);",
+            "vec_reserve(values, 9223372036854775807)",
+            "overflow",
+        ),
+        (
+            "let values: Vec<i64> = vec_new();",
+            "vec_reserve(values, -1)",
+            "empty-negative",
+        ),
+        (
+            "let values: Vec<i64> = vec_new();",
+            "vec_reserve(values, -9223372036854775808)",
+            "empty-minimum",
+        ),
+        (
+            "let values: Vec<bool> = vec_new();",
+            "vec_reserve(values, -9223372036854775808)",
+            "empty-bool-minimum",
+        ),
     ] {
         let result = compile_and_run(
             &format!(
-                "use std::vec::vec_reserve;\nfn main() -> i64 {{ let values: Vec<i64> = vec_new(); vec_push(values, 1); {expression}; 0 }}\n"
+                "use std::vec::vec_reserve;\nfn main() -> i64 {{ {setup} {expression}; 0 }}\n"
             ),
             &format!("stdlib-vec-reserve-{label}"),
         );

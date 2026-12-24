@@ -2579,7 +2579,8 @@ static void vector_grow(Vector *vector, uint64_t required, const char *operation
 }
 
 void vaca_gc_vec_reserve(Vector *vector, uint64_t additional) {
-    if (additional > UINT64_MAX - vector->length) {
+    if (additional > (uint64_t)INT64_MAX
+        || additional > UINT64_MAX - vector->length) {
         gc_fatal("vec_reserve", "vector capacity overflow");
     }
     vector_grow(vector, vector->length + additional, "vec_reserve");
