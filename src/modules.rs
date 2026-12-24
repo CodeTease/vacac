@@ -16,6 +16,7 @@ pub(crate) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
     program.modules.clear();
     let traits = traits::prepare(&mut program).map_err(|error| with_source(&program, error))?;
     generics::monomorphize(&mut program, &traits).map_err(|error| with_source(&program, error))?;
+    prune::prune_unreachable_std(&mut program);
     program.functions_are_qualified = true;
     Ok(program)
 }

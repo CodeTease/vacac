@@ -254,6 +254,147 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         .retain(|implementation| !is_std_module(&implementation.module) || keep_std_impls);
 }
 
+/// Remove standard-library functions and globals that are unreachable once
+/// trait calls are direct and generic instances have concrete names.
+///
+/// The pass before trait preparation has to keep every std impl whenever a
+/// standard-library type is mentioned, since it cannot tell which methods will
+/// be selected. After specialization, impl blocks and traits are gone and the
+/// remaining functions can be treated uniformly. User functions stay roots so
+/// native code can continue to enter them by symbol.
+pub(super) fn prune_unreachable_std(program: &mut Program) {
+    let function_indices: HashMap<&str, usize> = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| is_std_module(&function.module))
+        .map(|(index, function)| (function.name.as_str(), index))
+        .collect();
+    let global_indices: HashMap<&str, usize> = program
+        .globals
+        .iter()
+        .enumerate()
+        .filter(|(_, global)| is_std_module(&global.module))
+        .map(|(index, global)| (global.name.as_str(), index))
+        .collect();
+    if function_indices.is_empty() && global_indices.is_empty() {
+        return;
+    }
+
+    let (reachable_functions, reachable_globals) = {
+        let mut refs = ConcreteReferences {
+            functions: &function_indices,
+            globals: &global_indices,
+            reachable_functions: vec![false; program.functions.len()],
+            reachable_globals: vec![false; program.globals.len()],
+            pending: Vec::new(),
+            module: String::new(),
+            unresolved_dispatch: false,
+        };
+        for (index, function) in program.functions.iter().enumerate() {
+            if !is_std_module(&function.module) {
+                refs.pending.push(Work::Function(index));
+            }
+        }
+        for (index, global) in program.globals.iter().enumerate() {
+            if !is_std_module(&global.module) {
+                refs.pending.push(Work::Global(index));
+            }
+        }
+
+        while let Some(work) = refs.pending.pop() {
+            match work {
+                Work::Function(index) => {
+                    refs.module = program.functions[index].module.clone();
+                    walk_block(&program.functions[index].body, &mut |name| refs.visit(name));
+                }
+                Work::Global(index) => {
+                    refs.module = program.globals[index].module.clone();
+                    walk_expr(&program.globals[index].value, &mut |name| refs.visit(name));
+                }
+            }
+        }
+        if refs.unresolved_dispatch {
+            return;
+        }
+        (refs.reachable_functions, refs.reachable_globals)
+    };
+
+    let mut index = 0;
+    program.functions.retain(|function| {
+        let keep = !is_std_module(&function.module) || reachable_functions[index];
+        index += 1;
+        keep
+    });
+    let mut index = 0;
+    program.globals.retain(|global| {
+        let keep = !is_std_module(&global.module) || reachable_globals[index];
+        index += 1;
+        keep
+    });
+}
+
+#[derive(Clone, Copy)]
+enum Work {
+    Function(usize),
+    Global(usize),
+}
+
+struct ConcreteReferences<'program, 'map> {
+    functions: &'map HashMap<&'program str, usize>,
+    globals: &'map HashMap<&'program str, usize>,
+    reachable_functions: Vec<bool>,
+    reachable_globals: Vec<bool>,
+    pending: Vec<Work>,
+    /// Module owning the function or global currently being walked. Names that
+    /// resolve within that module can remain bare after name resolution.
+    module: String,
+    unresolved_dispatch: bool,
+}
+
+impl ConcreteReferences<'_, '_> {
+    fn visit(&mut self, name: NameRef<'_>) {
+        match name {
+            NameRef::Function(name) => {
+                let Some(index) = find_reference(self.functions, &self.module, name) else {
+                    return;
+                };
+                if !self.reachable_functions[index] {
+                    self.reachable_functions[index] = true;
+                    self.pending.push(Work::Function(index));
+                }
+            }
+            NameRef::Global(name) => {
+                let Some(index) = find_reference(self.globals, &self.module, name) else {
+                    return;
+                };
+                if !self.reachable_globals[index] {
+                    self.reachable_globals[index] = true;
+                    self.pending.push(Work::Global(index));
+                }
+            }
+            // Calls are direct by this point. Leave the program untouched if
+            // an unresolved dispatch construct somehow survived.
+            NameRef::Trait(_) => self.unresolved_dispatch = true,
+        }
+    }
+}
+
+/// Resolve a reference from a standard-library body against its owning module
+/// as well as literally. Same-module function and global references are left
+/// bare by name resolution.
+fn find_reference(declarations: &HashMap<&str, usize>, module: &str, name: &str) -> Option<usize> {
+    let name = name.strip_prefix("::").unwrap_or(name);
+    if let Some(&index) = declarations.get(name) {
+        return Some(index);
+    }
+    if !name.contains("::") && is_std_module(module) {
+        let qualified = format!("{module}::{name}");
+        return declarations.get(qualified.as_str()).copied();
+    }
+    None
+}
+
 struct References {
     std_names: HashSet<String>,
     std_traits: HashSet<String>,
@@ -344,132 +485,154 @@ impl References {
     }
 
     fn block(&mut self, block: &Block) {
-        for statement in &block.statements {
-            match statement {
-                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
-                    self.expr(value)
-                }
-                Stmt::If {
-                    condition,
-                    then_block,
-                    else_block,
-                } => {
-                    self.expr(condition);
-                    self.block(then_block);
-                    if let Some(block) = else_block {
-                        self.block(block);
-                    }
-                }
-                Stmt::While { condition, body } => {
-                    self.expr(condition);
-                    self.block(body);
-                }
-                Stmt::For {
-                    start, end, body, ..
-                } => {
-                    self.expr(start);
-                    self.expr(end);
-                    self.block(body);
-                }
-                Stmt::ForArray { array, body, .. } => {
-                    self.expr(array);
-                    self.block(body);
-                }
-                Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
-                    if let Some(value) = value {
-                        self.expr(value);
-                    }
-                }
-                Stmt::Continue { .. } => {}
-                Stmt::AssignPlace { target, value, .. } => {
-                    self.expr(target);
-                    self.expr(value);
-                }
-            }
-        }
-        if let Some(tail) = &block.tail {
-            self.expr(tail);
-        }
+        walk_block(block, &mut |name| self.reference(name));
     }
 
     fn expr(&mut self, expression: &Expr) {
-        match expression {
-            Expr::Variable(name, _) => {
-                self.mark(name);
-                self.mark_global(name);
+        walk_expr(expression, &mut |name| self.reference(name));
+    }
+
+    fn reference(&mut self, name: NameRef<'_>) {
+        match name {
+            NameRef::Function(name) => self.mark(name),
+            NameRef::Global(name) => self.mark_global(name),
+            NameRef::Trait(name) => self.trait_name(name),
+        }
+    }
+}
+
+enum NameRef<'a> {
+    Function(&'a str),
+    Global(&'a str),
+    Trait(&'a str),
+}
+
+fn walk_block(block: &Block, visit: &mut impl FnMut(NameRef<'_>)) {
+    for statement in &block.statements {
+        match statement {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                walk_expr(value, visit)
             }
-            Expr::Call { name, args, .. } => {
-                self.mark(name);
-                for argument in args {
-                    self.expr(argument);
-                }
-            }
-            Expr::CallValue { callee, args, .. } => {
-                self.expr(callee);
-                for argument in args {
-                    self.expr(argument);
-                }
-            }
-            Expr::TraitCall {
-                trait_name, args, ..
-            } => {
-                self.trait_name(trait_name);
-                for argument in args {
-                    self.expr(argument);
-                }
-            }
-            Expr::Array(values, _) | Expr::Tuple(values, _) => {
-                for value in values {
-                    self.expr(value);
-                }
-            }
-            Expr::Index { array, index, .. } => {
-                self.expr(array);
-                self.expr(index);
-            }
-            Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
-                self.expr(value)
-            }
-            Expr::Struct { fields, .. } => {
-                for (_, value, _) in fields {
-                    self.expr(value);
-                }
-            }
-            Expr::Binary { left, right, .. } => {
-                self.expr(left);
-                self.expr(right);
-            }
-            Expr::Lambda { body, .. } | Expr::Loop { body, .. } => self.block(body),
-            Expr::If {
+            Stmt::If {
                 condition,
                 then_block,
                 else_block,
-                ..
             } => {
-                self.expr(condition);
-                self.block(then_block);
-                self.block(else_block);
-            }
-            Expr::Match { value, arms, .. } => {
-                self.expr(value);
-                for arm in arms {
-                    self.block(&arm.body);
+                walk_expr(condition, visit);
+                walk_block(then_block, visit);
+                if let Some(block) = else_block {
+                    walk_block(block, visit);
                 }
             }
-            Expr::Variant { payload, .. } => {
-                if let Some(payload) = payload {
-                    for value in payload {
-                        self.expr(value);
-                    }
+            Stmt::While { condition, body } => {
+                walk_expr(condition, visit);
+                walk_block(body, visit);
+            }
+            Stmt::For {
+                start, end, body, ..
+            } => {
+                walk_expr(start, visit);
+                walk_expr(end, visit);
+                walk_block(body, visit);
+            }
+            Stmt::ForArray { array, body, .. } => {
+                walk_expr(array, visit);
+                walk_block(body, visit);
+            }
+            Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    walk_expr(value, visit);
                 }
             }
-            Expr::Integer(..)
-            | Expr::Float32(..)
-            | Expr::Float(..)
-            | Expr::Bool(..)
-            | Expr::String(..)
-            | Expr::Null { .. }
-            | Expr::Unit(..) => {}
+            Stmt::Continue { .. } => {}
+            Stmt::AssignPlace { target, value, .. } => {
+                walk_expr(target, visit);
+                walk_expr(value, visit);
+            }
         }
+    }
+    if let Some(tail) = &block.tail {
+        walk_expr(tail, visit);
+    }
+}
+
+fn walk_expr(expression: &Expr, visit: &mut impl FnMut(NameRef<'_>)) {
+    match expression {
+        Expr::Variable(name, _) => {
+            visit(NameRef::Function(name));
+            visit(NameRef::Global(name));
+        }
+        Expr::Call { name, args, .. } => {
+            visit(NameRef::Function(name));
+            for argument in args {
+                walk_expr(argument, visit);
+            }
+        }
+        Expr::CallValue { callee, args, .. } => {
+            walk_expr(callee, visit);
+            for argument in args {
+                walk_expr(argument, visit);
+            }
+        }
+        Expr::TraitCall {
+            trait_name, args, ..
+        } => {
+            visit(NameRef::Trait(trait_name));
+            for argument in args {
+                walk_expr(argument, visit);
+            }
+        }
+        Expr::Array(values, _) | Expr::Tuple(values, _) => {
+            for value in values {
+                walk_expr(value, visit);
+            }
+        }
+        Expr::Index { array, index, .. } => {
+            walk_expr(array, visit);
+            walk_expr(index, visit);
+        }
+        Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
+            walk_expr(value, visit)
+        }
+        Expr::Struct { fields, .. } => {
+            for (_, value, _) in fields {
+                walk_expr(value, visit);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            walk_expr(left, visit);
+            walk_expr(right, visit);
+        }
+        Expr::Lambda { body, .. } | Expr::Loop { body, .. } => walk_block(body, visit),
+        Expr::If {
+            condition,
+            then_block,
+            else_block,
+            ..
+        } => {
+            walk_expr(condition, visit);
+            walk_block(then_block, visit);
+            walk_block(else_block, visit);
+        }
+        Expr::Match { value, arms, .. } => {
+            walk_expr(value, visit);
+            for arm in arms {
+                walk_block(&arm.body, visit);
+            }
+        }
+        Expr::Variant { payload, .. } => {
+            if let Some(payload) = payload {
+                for value in payload {
+                    walk_expr(value, visit);
+                }
+            }
+        }
+        Expr::Integer(..)
+        | Expr::Float32(..)
+        | Expr::Float(..)
+        | Expr::Bool(..)
+        | Expr::String(..)
+        | Expr::Null { .. }
+        | Expr::Unit(..) => {}
     }
 }

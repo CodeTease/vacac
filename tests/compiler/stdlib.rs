@@ -1448,6 +1448,116 @@ fn unused_std_functions_and_runtime_are_not_emitted() {
 }
 
 #[test]
+fn unused_std_impl_specializations_are_pruned() {
+    let source = r#"
+        use std::cmp::Eq;
+
+        fn main() -> i64 {
+            if <i64 as Eq>::eq(4, 4) { 1 } else { 0 }
+        }
+    "#;
+    let (directory, result) = run_compiler_with_args(
+        source,
+        "stdlib-prune-impl-specializations",
+        &["-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let ir = std::fs::read_to_string(directory.join("module.ll")).unwrap();
+    let _ = std::fs::remove_dir_all(directory);
+
+    assert!(
+        ir.contains(r#"define i1 @"std::cmp::Eq for i64::eq""#),
+        "{ir}"
+    );
+    assert!(!ir.contains(r#""std::cmp::Eq for bool::eq""#), "{ir}");
+    assert!(!ir.contains(r#""std::cmp::Eq for str::eq""#), "{ir}");
+}
+
+#[test]
+fn std_functions_used_as_values_survive_specialization_pruning() {
+    let result = compile_and_run(
+        r#"
+        use std::str::str_len;
+
+        fn apply(function: fn(str) -> i64, value: str) -> i64 {
+            function(value)
+        }
+
+        fn main() -> i64 {
+            apply(str_len, "vaca")
+        }
+        "#,
+        "stdlib-prune-function-value",
+    );
+    assert_eq!(result.status.code(), Some(4));
+}
+
+#[test]
+fn std_calls_inside_lambdas_survive_specialization_pruning() {
+    let result = compile_and_run(
+        r#"
+        use std::str::{str_len, to_string};
+
+        fn main() -> i64 {
+            const format: fn(i64) -> str = fn(value: i64) -> str { to_string(value) };
+            str_len(format(-42))
+        }
+        "#,
+        "stdlib-prune-lambda-call",
+    );
+    assert_eq!(result.status.code(), Some(3));
+}
+
+#[test]
+fn unused_user_functions_survive_specialization_pruning() {
+    let (directory, result) = run_compiler_with_args(
+        "fn native_entry() -> i64 { 9 } fn main() -> i64 { 0 }",
+        "stdlib-prune-user-entry",
+        &["-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let ir = std::fs::read_to_string(directory.join("module.ll")).unwrap();
+    let _ = std::fs::remove_dir_all(directory);
+
+    assert!(ir.contains("define i64 @native_entry()"), "{ir}");
+}
+
+#[test]
+fn specialization_pruning_preserves_bare_same_module_dependencies() {
+    let gcd = compile_and_run(
+        r#"
+        use std::math::gcd;
+
+        fn main() -> i64 {
+            gcd(48, 18)
+        }
+        "#,
+        "stdlib-prune-bare-global",
+    );
+    assert_eq!(gcd.status.code(), Some(6));
+
+    let lcm = compile_and_run(
+        r#"
+        use std::math::lcm;
+
+        fn main() -> i64 {
+            lcm(21, 6)
+        }
+        "#,
+        "stdlib-prune-bare-function",
+    );
+    assert_eq!(lcm.status.code(), Some(42));
+}
+
+#[test]
 fn builtins_are_emitted_on_demand() {
     for mode in ["precise", "off"] {
         let (directory, result) = run_compiler_with_args(
