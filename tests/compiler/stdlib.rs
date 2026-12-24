@@ -1782,3 +1782,161 @@ fn the_std_namespace_is_reserved() {
         "no module or declaration has that path",
     );
 }
+
+#[test]
+fn vec_reserve_preserves_length_and_elements_across_gc_stress() {
+    let result = compile_and_run(
+        r#"
+        use std::vec::vec_reserve;
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, 7);
+            vec_push(values, 9);
+            vec_reserve(values, 200);
+            if len(values) != 2 || values[0] != 7 || values[1] != 9 { return 1; }
+            let index = 0;
+            while index < 200 {
+                vec_push(values, index);
+                index = index + 1;
+            }
+            if len(values) != 202 || values[201] != 199 { return 2; }
+            vec_reserve(values, 0);
+            if len(values) != 202 || values[0] != 7 { return 3; }
+
+            let names: Vec<str> = vec_new();
+            vec_push(names, "first");
+            vec_reserve(names, 100);
+            if len(names) != 1 || names[0] != "first" { return 4; }
+            index = 0;
+            while index < 100 {
+                let name = if index % 2 == 0 { "even" } else { "odd" };
+                vec_push(names, name);
+                index = index + 1;
+            }
+            if len(names) != 101 || names[100] != "odd" || names[1] != "even" || names[0] != "first" { return 5; }
+            0
+        }
+        "#,
+        "stdlib-vec-reserve",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn deque_ring_handles_wraparound_growth_and_aliases() {
+    let result = compile_and_run(
+        r#"
+        use std::collections::{Deque, deque_new, deque_push_back, deque_push_front, deque_pop_front, deque_pop_back, deque_get, deque_len, deque_clear, deque_is_empty};
+
+        fn main() -> i64 {
+            let queue: Deque<i64> = deque_new();
+            let alias = queue;
+            let index = 0;
+            while index < 10 {
+                deque_push_back(queue, index);
+                index = index + 1;
+            }
+            index = 0;
+            while index < 3 {
+                let value = match deque_pop_front(alias) { Some(value) => { value }, None => { -1 } };
+                if value != index { return 1; }
+                index = index + 1;
+            }
+            deque_push_front(queue, 20);
+            deque_push_front(alias, 21);
+            deque_push_back(queue, 10);
+            deque_push_back(alias, 11);
+            if deque_len(queue) != 11 { return 2; }
+            index = 0;
+            while index < 11 {
+                let expected = if index == 0 { 21 } else { if index == 1 { 20 } else { index + 1 } };
+                let value = match deque_get(queue, index) { Some(value) => { value }, None => { -1 } };
+                if value != expected { return 3; }
+                index = index + 1;
+            }
+            index = 0;
+            while index < 11 {
+                let expected = if index == 0 { 11 } else { if index == 1 { 10 } else { if index < 9 { 11 - index } else { 20 + index - 9 } } };
+                let value = match deque_pop_back(queue) { Some(value) => { value }, None => { -1 } };
+                if value != expected { return 4; }
+                index = index + 1;
+            }
+            if !deque_is_empty(alias) { return 5; }
+            deque_push_front(alias, 42);
+            if deque_len(queue) != 1 { return 6; }
+            let only = match deque_pop_front(queue) { Some(value) => { value }, None => { -1 } };
+            if only != 42 { return 7; }
+            deque_push_back(queue, 1);
+            deque_push_back(queue, 2);
+            deque_clear(queue);
+            if !deque_is_empty(alias) { return 8; }
+            deque_push_back(alias, 99);
+            if deque_len(queue) != 1 { return 9; }
+            0
+        }
+        "#,
+        "stdlib-deque-ring",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn hash_map_compacts_tombstones_under_collision_churn() {
+    let result = compile_and_run(
+        r#"
+        use std::cmp::Eq;
+        use std::collections::{HashMap, hash_map_get, hash_map_insert, hash_map_remove, hash_map_len, hash_map_new};
+        use std::hash::Hash;
+
+        struct Key { id: i64 }
+        impl Hash for Key { fn hash(value: Key) -> i64 { 3 } }
+        impl Eq for Key { fn eq(left: Key, right: Key) -> bool { left.id == right.id } }
+
+        fn main() -> i64 {
+            let map: HashMap<Key, i64> = hash_map_new();
+            let index = 0;
+            while index < 3000 {
+                hash_map_insert(map, Key { id: index }, index);
+                if index >= 100 {
+                    let removed = match hash_map_remove(map, Key { id: index - 100 }) { Some(value) => { value }, None => { -1 } };
+                    if removed != index - 100 { return 1; }
+                }
+                if hash_map_len(map) != if index < 100 { index + 1 } else { 100 } { return 2; }
+                index = index + 1;
+            }
+            index = 0;
+            while index < 2900 {
+                let found = match hash_map_get(map, Key { id: index }) { Some(_) => { true }, None => { false } };
+                if found { return 3; }
+                index = index + 1;
+            }
+            index = 2900;
+            while index < 3000 {
+                let value = match hash_map_get(map, Key { id: index }) { Some(value) => { value }, None => { -1 } };
+                if value != index { return 4; }
+                index = index + 1;
+            }
+            0
+        }
+        "#,
+        "stdlib-hash-map-tombstones",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn vec_reserve_rejects_invalid_capacity_requests() {
+    for (expression, label) in [
+        ("vec_reserve(values, -1)", "negative"),
+        ("vec_reserve(values, 9223372036854775807)", "overflow"),
+    ] {
+        let result = compile_and_run(
+            &format!(
+                "use std::vec::vec_reserve;\nfn main() -> i64 {{ let values: Vec<i64> = vec_new(); vec_push(values, 1); {expression}; 0 }}\n"
+            ),
+            &format!("stdlib-vec-reserve-{label}"),
+        );
+        assert_eq!(result.status.code(), Some(1), "{expression}");
+    }
+}

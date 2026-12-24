@@ -913,6 +913,32 @@ impl Checker {
                     )?;
                     return Ok(ValueType::Unit);
                 }
+                if !local_callee && name == "__std_vec_reserve" {
+                    if args.len() != 2 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `__std_vec_reserve` expects 2 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let vector_type = self.check_expr(&args[0], false)?;
+                    if !matches!(vector_type, ValueType::Vector(_)) {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "argument 1 to `__std_vec_reserve` must be a vector",
+                        ));
+                    }
+                    let additional_type = self.check_expr(&args[1], false)?;
+                    self.expect_type(
+                        additional_type,
+                        ValueType::I64,
+                        span_of_expr(&args[1]),
+                        "additional vector capacity",
+                    )?;
+                    return Ok(ValueType::Unit);
+                }
                 if !local_callee && name == "len" {
                     if args.len() != 1 {
                         return Err(at(

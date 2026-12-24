@@ -106,6 +106,7 @@ the same contents. The library adds:
 | `vec_set(values, index, value) -> bool` | Replaces an existing element. |
 | `vec_pop(values) -> Option<T>` | Removes and returns the last element. |
 | `vec_clear(values) -> unit` | Retains capacity and sets the length to zero. |
+| `vec_reserve(values, additional) -> unit` | Ensures room for `additional` more elements without changing the length. Negative and overflowing requests exit with status 1. Growth may move existing elements. |
 | `vec_insert(values, index, value) -> bool` | Inserts at `0..=len`. |
 | `vec_remove(values, index) -> Option<T>` | Removes and shifts the suffix. |
 | `vec_contains`, `vec_index_of` | Search using `std::cmp::Eq`. |
@@ -278,9 +279,11 @@ Available functions are `hash_map_new`, `hash_map_len`, `hash_map_get`,
 `hash_map_contains_key`, `hash_map_insert`, `hash_map_remove`, `hash_map_keys`,
 `hash_map_values`, `hash_map_entries`, `hash_map_clear`, and
 `hash_map_is_empty`. Capacity starts at eight slots and grows by doubling before
-the occupied load factor reaches three quarters. Removal uses a tombstone so
-later keys in the same probe chain remain reachable. Clear retains capacity.
-Traversal order is unspecified.
+occupied entries reach a three-quarter load factor. Removal uses a tombstone so
+later keys in the same probe chain remain reachable. Tombstones share that probe
+budget: before a new key would exceed it, tombstones are compacted at the same
+capacity unless growth is already required. Clear retains capacity. Traversal
+order is unspecified.
 
 `HashSet<K: Eq + Hash>` is backed by a `HashMap<K, bool>` rather than using
 `unit` as a value. Functions are `hash_set_new`, `hash_set_insert`,
@@ -288,12 +291,13 @@ Traversal order is unspecified.
 `hash_set_clear`, and `hash_set_values`. Insert and remove return whether the
 set changed.
 
-`Deque<T>` supports both stack and queue use. It is backed by a vector plus a
-shared head-index holder. Functions are `deque_new`, `deque_len`,
-`deque_is_empty`, `deque_push_back`, `deque_push_front`, `deque_pop_back`,
-`deque_pop_front`, `deque_get`, and `deque_clear`. Use back push/pop for a
-stack and back push/front pop for a queue. Removed front storage is compacted
-periodically.
+`Deque<T>` supports both stack and queue use. It stores elements in a growable
+ring buffer with shared head and length metadata. Functions are `deque_new`,
+`deque_len`, `deque_is_empty`, `deque_push_back`, `deque_push_front`,
+`deque_pop_back`, `deque_pop_front`, `deque_get`, and `deque_clear`. Use back
+push/pop for a stack and back push/front pop for a queue. End operations do not
+shift the stored elements; clear releases the elements but retains ring
+capacity.
 
 ## `std::gc`
 

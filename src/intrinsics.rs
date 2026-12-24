@@ -98,6 +98,11 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         module: "std::vec",
         signature: None,
     },
+    IntrinsicSpec {
+        name: "__std_vec_reserve",
+        module: "std::vec",
+        signature: None,
+    },
     fixed(
         "__std_sqrt_f64",
         "std::math",

@@ -424,6 +424,267 @@ impl<'ctx> Codegen<'ctx> {
             i64_type,
         )?;
 
+        let reserve = self.module.add_function(
+            "vaca_vec_reserve",
+            self.context
+                .void_type()
+                .fn_type(&[pointer.into(), i64_type.into()], false),
+            None,
+        );
+        let entry = self.context.append_basic_block(reserve, "entry");
+        let ready = self
+            .context
+            .append_basic_block(reserve, "vec.reserve.ready");
+        let resize = self
+            .context
+            .append_basic_block(reserve, "vec.reserve.resize");
+        let copied = self
+            .context
+            .append_basic_block(reserve, "vec.reserve.copied");
+        let done = self.context.append_basic_block(reserve, "vec.reserve.done");
+        let failure = self
+            .context
+            .append_basic_block(reserve, "vec.reserve.error");
+        self.builder.position_at_end(entry);
+        let reserve_header = reserve
+            .get_nth_param(0)
+            .ok_or("missing vector header")?
+            .into_pointer_value();
+        let additional = reserve
+            .get_nth_param(1)
+            .ok_or("missing additional capacity")?
+            .into_int_value();
+        let data_ptr = self
+            .builder
+            .build_struct_gep(header_type, reserve_header, 0, "vec.reserve.data.ptr")
+            .map_err(|error| error.to_string())?;
+        let len_ptr = self
+            .builder
+            .build_struct_gep(header_type, reserve_header, 1, "vec.reserve.len.ptr")
+            .map_err(|error| error.to_string())?;
+        let cap_ptr = self
+            .builder
+            .build_struct_gep(header_type, reserve_header, 2, "vec.reserve.cap.ptr")
+            .map_err(|error| error.to_string())?;
+        let stride_ptr = self
+            .builder
+            .build_struct_gep(header_type, reserve_header, 3, "vec.reserve.stride.ptr")
+            .map_err(|error| error.to_string())?;
+        let current_len = self
+            .builder
+            .build_load(i64_type, len_ptr, "vec.reserve.len")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let current_cap = self
+            .builder
+            .build_load(i64_type, cap_ptr, "vec.reserve.cap")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let storage_stride = self
+            .builder
+            .build_load(i64_type, stride_ptr, "vec.reserve.stride")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let negative = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLT,
+                additional,
+                i64_type.const_zero(),
+                "vec.reserve.negative",
+            )
+            .map_err(|error| error.to_string())?;
+        let required = self
+            .builder
+            .build_int_add(current_len, additional, "vec.reserve.required")
+            .map_err(|error| error.to_string())?;
+        let overflow = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLT,
+                required,
+                current_len,
+                "vec.reserve.overflow",
+            )
+            .map_err(|error| error.to_string())?;
+        let invalid = self
+            .builder
+            .build_or(negative, overflow, "vec.reserve.invalid")
+            .map_err(|error| error.to_string())?;
+        let already_ready = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLE,
+                required,
+                current_cap,
+                "vec.reserve.has.capacity",
+            )
+            .map_err(|error| error.to_string())?;
+        let noop = self.context.append_basic_block(reserve, "vec.reserve.noop");
+        self.builder
+            .build_conditional_branch(invalid, failure, ready)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(ready);
+        self.builder
+            .build_conditional_branch(already_ready, noop, resize)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(noop);
+        self.builder
+            .build_return(None)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(resize);
+        let below_minimum = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLT,
+                required,
+                i64_type.const_int(4, false),
+                "vec.reserve.below.minimum",
+            )
+            .map_err(|error| error.to_string())?;
+        let new_cap = self
+            .builder
+            .build_select(
+                below_minimum,
+                i64_type.const_int(4, false),
+                required,
+                "vec.reserve.capacity",
+            )
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let safe_stride = self
+            .builder
+            .build_select(
+                self.builder
+                    .build_int_compare(
+                        IntPredicate::EQ,
+                        storage_stride,
+                        i64_type.const_zero(),
+                        "vec.reserve.zero.stride",
+                    )
+                    .map_err(|error| error.to_string())?,
+                i64_type.const_int(1, false),
+                storage_stride,
+                "vec.reserve.safe.stride",
+            )
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let maximum_count = self
+            .builder
+            .build_int_unsigned_div(
+                i64_type.const_all_ones(),
+                safe_stride,
+                "vec.reserve.max.count",
+            )
+            .map_err(|error| error.to_string())?;
+        let size_overflow = self
+            .builder
+            .build_int_compare(
+                IntPredicate::UGT,
+                new_cap,
+                maximum_count,
+                "vec.reserve.size.overflow",
+            )
+            .map_err(|error| error.to_string())?;
+        let allocation_size = self
+            .builder
+            .build_int_mul(new_cap, safe_stride, "vec.reserve.allocation.size")
+            .map_err(|error| error.to_string())?;
+        let valid_allocation = self
+            .context
+            .append_basic_block(reserve, "vec.reserve.allocate");
+        self.builder
+            .build_conditional_branch(size_overflow, failure, valid_allocation)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(valid_allocation);
+        let old_data = self
+            .builder
+            .build_load(pointer, data_ptr, "vec.reserve.old.data")
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let inline_field = self
+            .builder
+            .build_struct_gep(header_type, reserve_header, 4, "vec.reserve.inline.field")
+            .map_err(|error| error.to_string())?;
+        let inline_pointer = self
+            .builder
+            .build_pointer_cast(inline_field, pointer, "vec.reserve.inline.pointer")
+            .map_err(|error| error.to_string())?;
+        let old_inline = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                self.builder
+                    .build_ptr_to_int(old_data, i64_type, "vec.reserve.old.inline.address")
+                    .map_err(|error| error.to_string())?,
+                self.builder
+                    .build_ptr_to_int(inline_pointer, i64_type, "vec.reserve.inline.address")
+                    .map_err(|error| error.to_string())?,
+                "vec.reserve.old.inline",
+            )
+            .map_err(|error| error.to_string())?;
+        let allocation_previous = self
+            .builder
+            .build_select(
+                old_inline,
+                pointer.const_null(),
+                old_data,
+                "vec.reserve.allocation.previous",
+            )
+            .map_err(|error| error.to_string())?
+            .into_pointer_value();
+        let new_data = self
+            .builder
+            .build_call(
+                allocate,
+                &[allocation_previous.into(), allocation_size.into()],
+                "vec.reserve.allocation",
+            )
+            .map_err(|error| error.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("allocator returned void")?
+            .into_pointer_value();
+        self.builder
+            .build_conditional_branch(old_inline, copied, done)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(copied);
+        let inline_bytes = self
+            .builder
+            .build_int_mul(current_len, safe_stride, "vec.reserve.inline.bytes")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_call(
+                self.memcpy_function(),
+                &[new_data.into(), old_data.into(), inline_bytes.into()],
+                "vec.reserve.copy.inline",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(done)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(done);
+        self.builder
+            .build_store(data_ptr, new_data)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(cap_ptr, new_cap)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_return(None)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(failure);
+        self.builder
+            .build_call(
+                exit,
+                &[self.context.i32_type().const_int(1, false).into()],
+                "vec.reserve.exit",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|error| error.to_string())?;
+
         let truncate = self.module.add_function(
             "vaca_vec_truncate",
             self.context
