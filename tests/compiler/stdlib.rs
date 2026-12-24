@@ -1531,6 +1531,33 @@ fn unused_user_functions_survive_specialization_pruning() {
 }
 
 #[test]
+fn specialization_pruning_preserves_bare_same_module_dependencies() {
+    let gcd = compile_and_run(
+        r#"
+        use std::math::gcd;
+
+        fn main() -> i64 {
+            gcd(48, 18)
+        }
+        "#,
+        "stdlib-prune-bare-global",
+    );
+    assert_eq!(gcd.status.code(), Some(6));
+
+    let lcm = compile_and_run(
+        r#"
+        use std::math::lcm;
+
+        fn main() -> i64 {
+            lcm(21, 6)
+        }
+        "#,
+        "stdlib-prune-bare-function",
+    );
+    assert_eq!(lcm.status.code(), Some(42));
+}
+
+#[test]
 fn builtins_are_emitted_on_demand() {
     for mode in ["precise", "off"] {
         let (directory, result) = run_compiler_with_args(
