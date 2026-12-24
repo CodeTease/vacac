@@ -533,23 +533,97 @@ impl<'ctx> Codegen<'ctx> {
             .build_return(None)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(resize);
-        let below_minimum = self
+        let minimum_capacity = i64_type.const_int(4, false);
+        let capacity_below_minimum = self
             .builder
             .build_int_compare(
                 IntPredicate::SLT,
-                required,
-                i64_type.const_int(4, false),
-                "vec.reserve.below.minimum",
+                current_cap,
+                minimum_capacity,
+                "vec.reserve.grow.below.minimum",
             )
             .map_err(|error| error.to_string())?;
-        let new_cap = self
+        let initial_capacity = self
             .builder
             .build_select(
-                below_minimum,
-                i64_type.const_int(4, false),
-                required,
-                "vec.reserve.capacity",
+                capacity_below_minimum,
+                minimum_capacity,
+                current_cap,
+                "vec.reserve.grow.initial",
             )
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let grow_loop = self
+            .context
+            .append_basic_block(reserve, "vec.reserve.grow.loop");
+        let grow_step = self
+            .context
+            .append_basic_block(reserve, "vec.reserve.grow.step");
+        let grow_done = self
+            .context
+            .append_basic_block(reserve, "vec.reserve.grow.done");
+        let grow_slot = self
+            .builder
+            .build_alloca(i64_type, "vec.reserve.grow.slot")
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_store(grow_slot, initial_capacity)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(grow_loop)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(grow_loop);
+        let candidate = self
+            .builder
+            .build_load(i64_type, grow_slot, "vec.reserve.grow.candidate")
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        let grown_enough = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGE,
+                candidate,
+                required,
+                "vec.reserve.grow.enough",
+            )
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_conditional_branch(grown_enough, grow_done, grow_step)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(grow_step);
+        let doubled_capacity = self
+            .builder
+            .build_int_add(candidate, candidate, "vec.reserve.grow.doubled")
+            .map_err(|error| error.to_string())?;
+        let doubling_overflow = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGT,
+                candidate,
+                i64_type.const_int(0x3fff_ffff_ffff_ffff, false),
+                "vec.reserve.grow.overflow",
+            )
+            .map_err(|error| error.to_string())?;
+        let next_capacity = self
+            .builder
+            .build_select(
+                doubling_overflow,
+                required,
+                doubled_capacity,
+                "vec.reserve.grow.next",
+            )
+            .map_err(|error| error.to_string())?
+            .into_int_value();
+        self.builder
+            .build_store(grow_slot, next_capacity)
+            .map_err(|error| error.to_string())?;
+        self.builder
+            .build_unconditional_branch(grow_loop)
+            .map_err(|error| error.to_string())?;
+        self.builder.position_at_end(grow_done);
+        let new_cap = self
+            .builder
+            .build_load(i64_type, grow_slot, "vec.reserve.capacity")
             .map_err(|error| error.to_string())?
             .into_int_value();
         let safe_stride = self

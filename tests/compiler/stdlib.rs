@@ -1926,6 +1926,43 @@ fn hash_map_compacts_tombstones_under_collision_churn() {
 }
 
 #[test]
+fn vec_reserve_grows_geometrically_without_precise_gc() {
+    let source = r#"
+        use std::vec::vec_reserve;
+
+        fn main() -> i64 {
+            let values: Vec<i64> = vec_new();
+            let index = 0;
+            while index < 100 {
+                vec_reserve(values, 1);
+                vec_push(values, index);
+                index = index + 1;
+            }
+            if len(values) != 100 || values[99] != 99 { return 1; }
+            0
+        }
+    "#;
+    let (run_directory, run) =
+        run_compiler_with_args(source, "stdlib-vec-reserve-growth", &["--gc=off", "--run"]);
+    let _ = std::fs::remove_dir_all(run_directory);
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let (directory, emitted) = run_compiler_with_args(
+        source,
+        "stdlib-vec-reserve-growth-ir",
+        &["--gc=off", "--emit-llvm", "program.ll", "--quiet"],
+    );
+    assert!(
+        emitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+    let ir = std::fs::read_to_string(directory.join("program.ll")).unwrap();
+    let _ = std::fs::remove_dir_all(directory);
+    assert!(ir.contains("vec.reserve.grow.loop"), "{ir}");
+    assert!(ir.contains("vec.reserve.grow.doubled"), "{ir}");
+}
+
+#[test]
 fn vec_reserve_rejects_invalid_capacity_requests() {
     for (setup, expression, label) in [
         (
