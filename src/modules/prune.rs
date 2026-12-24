@@ -344,132 +344,154 @@ impl References {
     }
 
     fn block(&mut self, block: &Block) {
-        for statement in &block.statements {
-            match statement {
-                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
-                    self.expr(value)
-                }
-                Stmt::If {
-                    condition,
-                    then_block,
-                    else_block,
-                } => {
-                    self.expr(condition);
-                    self.block(then_block);
-                    if let Some(block) = else_block {
-                        self.block(block);
-                    }
-                }
-                Stmt::While { condition, body } => {
-                    self.expr(condition);
-                    self.block(body);
-                }
-                Stmt::For {
-                    start, end, body, ..
-                } => {
-                    self.expr(start);
-                    self.expr(end);
-                    self.block(body);
-                }
-                Stmt::ForArray { array, body, .. } => {
-                    self.expr(array);
-                    self.block(body);
-                }
-                Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
-                    if let Some(value) = value {
-                        self.expr(value);
-                    }
-                }
-                Stmt::Continue { .. } => {}
-                Stmt::AssignPlace { target, value, .. } => {
-                    self.expr(target);
-                    self.expr(value);
-                }
-            }
-        }
-        if let Some(tail) = &block.tail {
-            self.expr(tail);
-        }
+        walk_block(block, &mut |name| self.reference(name));
     }
 
     fn expr(&mut self, expression: &Expr) {
-        match expression {
-            Expr::Variable(name, _) => {
-                self.mark(name);
-                self.mark_global(name);
+        walk_expr(expression, &mut |name| self.reference(name));
+    }
+
+    fn reference(&mut self, name: NameRef<'_>) {
+        match name {
+            NameRef::Function(name) => self.mark(name),
+            NameRef::Global(name) => self.mark_global(name),
+            NameRef::Trait(name) => self.trait_name(name),
+        }
+    }
+}
+
+enum NameRef<'a> {
+    Function(&'a str),
+    Global(&'a str),
+    Trait(&'a str),
+}
+
+fn walk_block(block: &Block, visit: &mut impl FnMut(NameRef<'_>)) {
+    for statement in &block.statements {
+        match statement {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                walk_expr(value, visit)
             }
-            Expr::Call { name, args, .. } => {
-                self.mark(name);
-                for argument in args {
-                    self.expr(argument);
-                }
-            }
-            Expr::CallValue { callee, args, .. } => {
-                self.expr(callee);
-                for argument in args {
-                    self.expr(argument);
-                }
-            }
-            Expr::TraitCall {
-                trait_name, args, ..
-            } => {
-                self.trait_name(trait_name);
-                for argument in args {
-                    self.expr(argument);
-                }
-            }
-            Expr::Array(values, _) | Expr::Tuple(values, _) => {
-                for value in values {
-                    self.expr(value);
-                }
-            }
-            Expr::Index { array, index, .. } => {
-                self.expr(array);
-                self.expr(index);
-            }
-            Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
-                self.expr(value)
-            }
-            Expr::Struct { fields, .. } => {
-                for (_, value, _) in fields {
-                    self.expr(value);
-                }
-            }
-            Expr::Binary { left, right, .. } => {
-                self.expr(left);
-                self.expr(right);
-            }
-            Expr::Lambda { body, .. } | Expr::Loop { body, .. } => self.block(body),
-            Expr::If {
+            Stmt::If {
                 condition,
                 then_block,
                 else_block,
-                ..
             } => {
-                self.expr(condition);
-                self.block(then_block);
-                self.block(else_block);
-            }
-            Expr::Match { value, arms, .. } => {
-                self.expr(value);
-                for arm in arms {
-                    self.block(&arm.body);
+                walk_expr(condition, visit);
+                walk_block(then_block, visit);
+                if let Some(block) = else_block {
+                    walk_block(block, visit);
                 }
             }
-            Expr::Variant { payload, .. } => {
-                if let Some(payload) = payload {
-                    for value in payload {
-                        self.expr(value);
-                    }
+            Stmt::While { condition, body } => {
+                walk_expr(condition, visit);
+                walk_block(body, visit);
+            }
+            Stmt::For {
+                start, end, body, ..
+            } => {
+                walk_expr(start, visit);
+                walk_expr(end, visit);
+                walk_block(body, visit);
+            }
+            Stmt::ForArray { array, body, .. } => {
+                walk_expr(array, visit);
+                walk_block(body, visit);
+            }
+            Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    walk_expr(value, visit);
                 }
             }
-            Expr::Integer(..)
-            | Expr::Float32(..)
-            | Expr::Float(..)
-            | Expr::Bool(..)
-            | Expr::String(..)
-            | Expr::Null { .. }
-            | Expr::Unit(..) => {}
+            Stmt::Continue { .. } => {}
+            Stmt::AssignPlace { target, value, .. } => {
+                walk_expr(target, visit);
+                walk_expr(value, visit);
+            }
         }
+    }
+    if let Some(tail) = &block.tail {
+        walk_expr(tail, visit);
+    }
+}
+
+fn walk_expr(expression: &Expr, visit: &mut impl FnMut(NameRef<'_>)) {
+    match expression {
+        Expr::Variable(name, _) => {
+            visit(NameRef::Function(name));
+            visit(NameRef::Global(name));
+        }
+        Expr::Call { name, args, .. } => {
+            visit(NameRef::Function(name));
+            for argument in args {
+                walk_expr(argument, visit);
+            }
+        }
+        Expr::CallValue { callee, args, .. } => {
+            walk_expr(callee, visit);
+            for argument in args {
+                walk_expr(argument, visit);
+            }
+        }
+        Expr::TraitCall {
+            trait_name, args, ..
+        } => {
+            visit(NameRef::Trait(trait_name));
+            for argument in args {
+                walk_expr(argument, visit);
+            }
+        }
+        Expr::Array(values, _) | Expr::Tuple(values, _) => {
+            for value in values {
+                walk_expr(value, visit);
+            }
+        }
+        Expr::Index { array, index, .. } => {
+            walk_expr(array, visit);
+            walk_expr(index, visit);
+        }
+        Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
+            walk_expr(value, visit)
+        }
+        Expr::Struct { fields, .. } => {
+            for (_, value, _) in fields {
+                walk_expr(value, visit);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            walk_expr(left, visit);
+            walk_expr(right, visit);
+        }
+        Expr::Lambda { body, .. } | Expr::Loop { body, .. } => walk_block(body, visit),
+        Expr::If {
+            condition,
+            then_block,
+            else_block,
+            ..
+        } => {
+            walk_expr(condition, visit);
+            walk_block(then_block, visit);
+            walk_block(else_block, visit);
+        }
+        Expr::Match { value, arms, .. } => {
+            walk_expr(value, visit);
+            for arm in arms {
+                walk_block(&arm.body, visit);
+            }
+        }
+        Expr::Variant { payload, .. } => {
+            if let Some(payload) = payload {
+                for value in payload {
+                    walk_expr(value, visit);
+                }
+            }
+        }
+        Expr::Integer(..)
+        | Expr::Float32(..)
+        | Expr::Float(..)
+        | Expr::Bool(..)
+        | Expr::String(..)
+        | Expr::Null { .. }
+        | Expr::Unit(..) => {}
     }
 }
