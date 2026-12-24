@@ -1,4 +1,6 @@
 use super::*;
+use crate::modules::is_std_module;
+use std::collections::HashSet;
 
 impl<'ctx> Codegen<'ctx> {
     pub(super) fn build_module(
@@ -57,6 +59,7 @@ impl<'ctx> Codegen<'ctx> {
         }
         codegen.emit_c_main_wrapper(program)?;
         codegen.emit_pending_gc_frames()?;
+        codegen.internalize_compiler_functions(program);
         codegen
             .module
             .verify()
@@ -1409,6 +1412,45 @@ impl<'ctx> Codegen<'ctx> {
                 .or_insert(function.span);
         }
     }
+
+    /// Compiler-owned definitions use internal linkage so LLVM can inline and
+    /// remove them without assuming an external ABI. User functions and both
+    /// entry-point wrappers stay external because native code can enter them by
+    /// symbol. Bodyless declarations name runtime C and libc functions and must
+    /// remain externally resolvable.
+    fn internalize_compiler_functions(&self, program: &Program) {
+        let exported = external_function_symbols(program);
+        for function in self.module.get_functions() {
+            if function.count_basic_blocks() == 0 {
+                continue;
+            }
+            let Ok(name) = function.get_name().to_str() else {
+                continue;
+            };
+            if exported.contains(name) {
+                continue;
+            }
+            match function.get_linkage() {
+                Linkage::Internal | Linkage::Private => {}
+                _ => function.set_linkage(Linkage::Internal),
+            }
+        }
+    }
+}
+
+fn external_function_symbols(program: &Program) -> HashSet<String> {
+    let mut exported = HashSet::from(["main".to_owned(), "vaca_main".to_owned()]);
+    for function in &program.functions {
+        if !is_std_module(&function.module) {
+            let symbol = if function.name == "main" {
+                "vaca_main"
+            } else {
+                function.name.as_str()
+            };
+            exported.insert(symbol.to_owned());
+        }
+    }
+    exported
 }
 
 fn codegen_reference_lifetime(ty: &Type) -> Option<String> {
