@@ -1600,6 +1600,79 @@ fn precise_gc_is_the_default_mode() {
     assert!(ir.contains("@vaca_gc_enter"), "{ir}");
 }
 
+fn ir_function<'a>(ir: &'a str, name: &str) -> &'a str {
+    let needle = format!(" @{name}(");
+    for definition in ir.split("\ndefine ") {
+        if definition
+            .lines()
+            .next()
+            .is_some_and(|line| line.contains(&needle))
+        {
+            return definition.split("\n}").next().unwrap();
+        }
+    }
+    panic!("missing IR function `{name}`:\n{ir}");
+}
+
+#[test]
+fn root_frames_cover_only_functions_that_can_reach_a_collection() {
+    let source = r#"
+        use std::gc::collect;
+        use std::str::str_len;
+
+        extern "C" fn native_hook(value: str) -> i64;
+
+        fn inert(value: str) -> i64 {
+            str_len(value)
+        }
+
+        fn through_value(call: fn(str) -> i64, value: str) -> i64 {
+            call(value)
+        }
+
+        fn native(value: str) -> i64 {
+            native_hook(value)
+        }
+
+        fn allocates(value: str) -> Vec<i64> {
+            let values: Vec<i64> = vec_new();
+            vec_push(values, str_len(value));
+            values
+        }
+
+        fn collects(value: str) -> i64 {
+            collect();
+            str_len(value)
+        }
+
+        fn main() -> i64 {
+            inert("x");
+            through_value(inert, "x");
+            native("x");
+            len(allocates("x"));
+            collects("x")
+        }
+    "#;
+    let (dir, compile) = run_compiler_with_args(
+        source,
+        "root-frame-effects",
+        &["--gc=precise", "-O0", "--emit-llvm", "module.ll", "--quiet"],
+    );
+    assert!(compile.status.success(), "{compile:?}");
+    let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+
+    let inert = ir_function(&ir, "inert");
+    assert!(!inert.contains("@vaca_gc_enter"), "{inert}");
+    assert!(!inert.contains("@vaca_gc_leave"), "{inert}");
+    assert!(!inert.contains("gc.roots"), "{inert}");
+    for name in ["through_value", "native", "allocates", "collects"] {
+        let body = ir_function(&ir, name);
+        assert!(body.contains("@vaca_gc_enter"), "{name}:\n{body}");
+        assert!(body.contains("@vaca_gc_leave"), "{name}:\n{body}");
+    }
+}
+
 #[test]
 fn precise_gc_api_degrades_safely_without_precise_gc() {
     let (dir, compile) = run_compiler_with_args(

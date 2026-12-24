@@ -123,6 +123,13 @@ the typed scanners and root metadata that the C runtime walks, and
 `runtime/vaca_gc.h` exposes pins, native root scopes, and the native write
 barrier. Standard-library growable byte buffers push a native root slot for the
 whole helper call so an incremental cycle cannot free them between growths.
+`src/codegen/gc_effect.rs` computes which generated functions can reach a
+collection and omits root frames from the rest. Collection is cooperative, so a
+function without an allocation or collection call needs no published roots.
+Calls through function values, user FFI, and unknown declarations stay
+may-collect; compiler-owned helpers classified as GC-inert must never allocate
+from the managed heap, trigger collection, or invoke generated or arbitrary
+native callbacks.
 
 `runtime/stdlib.c` is the small native support layer for the standard library.
 `build.rs` compiles it into an object file that `src/main.rs` embeds with
