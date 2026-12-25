@@ -1,6 +1,7 @@
 mod aggregate_validation;
 mod ast;
 mod codegen;
+mod collections;
 mod diagnostic;
 mod intrinsics;
 mod lexer;
@@ -736,7 +737,7 @@ mod tests {
                 ),
             ],
             functions_are_qualified: true,
-            lambda_captures: std::collections::HashMap::new(),
+            lambda_captures: crate::collections::HashMap::default(),
         };
         let diagnostic = Diagnostic::at(
             diagnostic::SourceSpan {

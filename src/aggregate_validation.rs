@@ -1,6 +1,6 @@
 use crate::ast::{EnumDecl, Span, StructDecl, Type};
+use crate::collections::HashMap;
 use crate::diagnostic::Diagnostic;
-use std::collections::HashMap;
 
 /// Reject aggregate layouts that recursively contain themselves by value.
 /// Arrays are also by-value, so their element types participate in the graph.
@@ -8,7 +8,7 @@ pub(crate) fn validate_aggregate_cycles(
     enums: &[EnumDecl],
     structs: &[StructDecl],
 ) -> Result<(), Diagnostic> {
-    let mut type_ids = HashMap::new();
+    let mut type_ids = HashMap::default();
     for (index, declaration) in enums.iter().enumerate() {
         type_ids.insert(declaration.name.as_str(), index);
     }

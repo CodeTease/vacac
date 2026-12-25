@@ -104,7 +104,7 @@ impl Checker {
                 .get(&(span.file, span.line, span.column))
                 .cloned()),
             Expr::Array(elements, _) | Expr::Tuple(elements, _) => {
-                let mut components = HashMap::new();
+                let mut components = HashMap::default();
                 for (index, element) in elements.iter().enumerate() {
                     components.insert(
                         OriginComponent::Element(index),
@@ -114,7 +114,7 @@ impl Checker {
                 Ok(Some(ReferenceProvenance::product(components)))
             }
             Expr::Struct { fields, .. } => {
-                let mut components = HashMap::new();
+                let mut components = HashMap::default();
                 for (name, value, _) in fields {
                     components.insert(
                         OriginComponent::Field(name.clone()),
@@ -128,7 +128,7 @@ impl Checker {
                 payload,
                 ..
             } => {
-                let mut components = HashMap::new();
+                let mut components = HashMap::default();
                 for (index, value) in payload.iter().flatten().enumerate() {
                     components.insert(
                         OriginComponent::Payload(variant_name.clone(), index),
@@ -392,7 +392,7 @@ impl Checker {
                     "a lambda cannot return a reference that does not originate from one of its parameters",
                 ));
             };
-            let mut parameter_indices = std::collections::HashSet::new();
+            let mut parameter_indices = crate::collections::HashSet::default();
             for source in &origin.sources {
                 match source {
                     ReferenceSource::Parameter { index, place, .. }
@@ -497,7 +497,7 @@ impl Checker {
                 "cannot return a reference that does not originate from a parameter with the declared lifetime",
             ));
         };
-        let mut parameter_indices = std::collections::HashSet::new();
+        let mut parameter_indices = crate::collections::HashSet::default();
         let mut parameter_lifetimes = Vec::new();
         let mut saw_non_parameter = false;
         for source in &origin.sources {
@@ -667,9 +667,10 @@ impl Checker {
                 ) {
                     return Err(at(span, "references to references are not supported"));
                 }
-                if !self
-                    .reference_target_is_supported(element, &mut std::collections::HashSet::new())?
-                {
+                if !self.reference_target_is_supported(
+                    element,
+                    &mut crate::collections::HashSet::default(),
+                )? {
                     return Err(at(
                         span,
                         "references to values containing vectors are not supported",
@@ -688,9 +689,10 @@ impl Checker {
                 ) {
                     return Err(at(span, "references to references are not supported"));
                 }
-                if !self
-                    .reference_target_is_supported(element, &mut std::collections::HashSet::new())?
-                {
+                if !self.reference_target_is_supported(
+                    element,
+                    &mut crate::collections::HashSet::default(),
+                )? {
                     return Err(at(
                         span,
                         "references to values containing vectors are not supported",
@@ -1145,7 +1147,7 @@ impl Checker {
             // still active; the fields that close the cycle add no new kinds.
             return Ok((false, false));
         }
-        let result = self.type_reference_flags(ty, &mut std::collections::HashSet::new());
+        let result = self.type_reference_flags(ty, &mut crate::collections::HashSet::default());
         self.reference_checks_in_progress.remove(&ty);
         if let Ok(kinds) = &result {
             self.reference_kinds.insert(ty, *kinds);
@@ -1188,7 +1190,7 @@ impl Checker {
             return Ok(*contains_function);
         }
         let contains_function =
-            self.type_function_flags(ty, &mut std::collections::HashSet::new())?;
+            self.type_function_flags(ty, &mut crate::collections::HashSet::default())?;
         self.function_flags.insert(ty, contains_function);
         Ok(contains_function)
     }
@@ -1197,7 +1199,7 @@ impl Checker {
         &mut self,
         ty: ValueType,
         vector: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         if ty == vector {
             return Ok(true);
@@ -1262,7 +1264,7 @@ impl Checker {
         &mut self,
         element: ArrayElementType,
         vector: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         self.type_may_hold_vector(ValueType::from(element), vector, visited)
     }
@@ -1270,7 +1272,7 @@ impl Checker {
     fn type_function_flags(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         if !visited.insert(ty) {
             return Ok(false);
@@ -1327,7 +1329,7 @@ impl Checker {
     fn element_contains_function(
         &mut self,
         element: ArrayElementType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         match element {
             ArrayElementType::Function(_) => Ok(true),
@@ -1338,7 +1340,7 @@ impl Checker {
     fn type_reference_flags(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<(bool, bool), Diagnostic> {
         if !visited.insert(ty) {
             return Ok((false, false));
@@ -1401,7 +1403,7 @@ impl Checker {
     fn type_reference_flags_in_type(
         &mut self,
         ty: &Type,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> (bool, bool) {
         match ty {
             Type::Reference(_, _) => (true, false),
@@ -1472,7 +1474,7 @@ impl Checker {
     fn element_reference_flags(
         &mut self,
         element: ArrayElementType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<(bool, bool), Diagnostic> {
         match element {
             ArrayElementType::Reference(_) => Ok((true, false)),
@@ -1484,7 +1486,7 @@ impl Checker {
     pub(super) fn reference_target_is_supported(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         if self.reference_targets_in_progress.contains(&ty) {
             return Ok(true);
@@ -1501,7 +1503,7 @@ impl Checker {
     fn reference_target_is_supported_inner(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         match ty {
             ValueType::Vector(_) => Ok(false),
@@ -1553,7 +1555,7 @@ impl Checker {
     fn reference_element_is_supported(
         &mut self,
         element: ArrayElementType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         self.reference_target_is_supported(ValueType::from(element), visited)
     }
@@ -1647,10 +1649,12 @@ impl Checker {
         block: &Block,
         span: Span,
     ) -> Result<(ValueType, ReferenceProvenance), Diagnostic> {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
         let exited_scope = self.scopes.len() - 1;
-        self.immutable_scopes.push(std::collections::HashSet::new());
-        self.loop_scopes.push(std::collections::HashSet::new());
+        self.immutable_scopes
+            .push(crate::collections::HashSet::default());
+        self.loop_scopes
+            .push(crate::collections::HashSet::default());
         self.push_loan_scope();
         let result = (|| {
             for statement in &block.statements {
@@ -2058,7 +2062,7 @@ impl Checker {
     pub(super) fn contains_raw_pointer(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         if matches!(ty, ValueType::RawPointer(_)) {
             return Ok(true);
@@ -2196,7 +2200,7 @@ impl Checker {
     pub(super) fn global_type_is_static(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         if !visited.insert(ty) {
             return Ok(true);
@@ -2254,7 +2258,7 @@ impl Checker {
     fn global_element_is_static(
         &mut self,
         element: ArrayElementType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         self.global_type_is_static(ValueType::from(element), visited)
     }

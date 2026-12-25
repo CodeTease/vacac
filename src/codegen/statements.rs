@@ -21,7 +21,7 @@ impl<'ctx> Codegen<'ctx> {
         self.return_type = self.resolve_type(&function.return_type, function.span)?;
         self.scopes.clear();
         self.loop_targets.clear();
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
 
         let is_lambda = function.name.starts_with("vaca.lambda.");
         let captures = self
@@ -151,7 +151,7 @@ impl<'ctx> Codegen<'ctx> {
         block: &Block,
         tail_mode: BlockTail,
     ) -> Result<(bool, Option<TypedValue<'ctx>>), Diagnostic> {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
         let scope_roots = self.root_depth();
         let mut terminated = false;
         for statement in &block.statements {

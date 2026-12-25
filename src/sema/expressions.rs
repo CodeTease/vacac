@@ -331,7 +331,7 @@ impl Checker {
                 }
                 self.reject_opaque_std_struct(&self.structs[struct_id], *span)?;
                 let declaration = self.structs[struct_id].clone();
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = crate::collections::HashSet::default();
                 for (field_name, value, field_span) in fields {
                     if !seen.insert(field_name.as_str()) {
                         return Err(at(
@@ -480,7 +480,7 @@ impl Checker {
                     }
                     if !self.reference_target_is_supported(
                         target_type,
-                        &mut std::collections::HashSet::new(),
+                        &mut crate::collections::HashSet::default(),
                     )? {
                         return Err(at(
                             *span,
@@ -570,7 +570,7 @@ impl Checker {
                     }
                     if !self.reference_target_is_supported(
                         target_type,
-                        &mut std::collections::HashSet::new(),
+                        &mut crate::collections::HashSet::default(),
                     )? {
                         return Err(at(
                             *span,
@@ -747,7 +747,7 @@ impl Checker {
                         if !matches!(left_type, ValueType::RawPointer(_))
                             && self.contains_raw_pointer(
                                 left_type,
-                                &mut std::collections::HashSet::new(),
+                                &mut crate::collections::HashSet::default(),
                             )?
                         {
                             return Err(at(
@@ -1070,7 +1070,7 @@ impl Checker {
                 span,
             } => {
                 let mut param_types = Vec::with_capacity(params.len());
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = crate::collections::HashSet::default();
                 for param in params {
                     if !seen.insert(param.name.as_str()) {
                         return Err(at(
@@ -1136,10 +1136,12 @@ impl Checker {
                 self.lambda_scope_boundaries.push(boundary);
                 self.lambda_capture_scopes.push(Vec::new());
                 self.lambda_capture_borrow_snapshots.push(borrow_snapshot);
-                self.scopes.push(HashMap::new());
+                self.scopes.push(HashMap::default());
                 let lambda_scope = self.scopes.len() - 1;
-                self.immutable_scopes.push(std::collections::HashSet::new());
-                self.loop_scopes.push(std::collections::HashSet::new());
+                self.immutable_scopes
+                    .push(crate::collections::HashSet::default());
+                self.loop_scopes
+                    .push(crate::collections::HashSet::default());
                 self.push_loan_scope();
                 let previous_callable_id = self.current_callable_id;
                 self.current_callable_id = self.next_callable_id;
@@ -1784,7 +1786,7 @@ impl Checker {
             matches!(vector, Expr::Variable(..)).then_some((scope, root)),
             ty,
         )?;
-        let mut checked_scopes = std::collections::HashSet::new();
+        let mut checked_scopes = crate::collections::HashSet::default();
         for (scope, _) in &destinations {
             if checked_scopes.insert(*scope) {
                 self.validate_assignment_origin(&pushed, *scope, span)?;
@@ -1835,7 +1837,11 @@ impl Checker {
             {
                 continue;
             }
-            if self.type_may_hold_vector(binding_type, ty, &mut std::collections::HashSet::new())? {
+            if self.type_may_hold_vector(
+                binding_type,
+                ty,
+                &mut crate::collections::HashSet::default(),
+            )? {
                 aliases.push((scope, name));
             }
         }

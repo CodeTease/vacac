@@ -1,6 +1,7 @@
 use crate::ast::*;
+use crate::collections::HashMap;
 use crate::diagnostic::Diagnostic;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 mod expected;
 
@@ -14,7 +15,7 @@ struct PendingFunction {
 struct Specializer {
     traits: crate::modules::traits::TraitRegistry,
     trait_selections: HashMap<(usize, String, Vec<String>), (usize, Substitution)>,
-    active_trait_selections: std::collections::HashSet<(usize, String, Vec<String>)>,
+    active_trait_selections: crate::collections::HashSet<(usize, String, Vec<String>)>,
     trait_proof_depth: usize,
     global_declarations: HashMap<String, GlobalDecl>,
     module_context: String,
@@ -27,7 +28,7 @@ struct Specializer {
     generic_functions: HashMap<String, Function>,
     generic_structs: HashMap<String, StructDecl>,
     generic_enums: HashMap<String, EnumDecl>,
-    enum_names: std::collections::HashSet<String>,
+    enum_names: crate::collections::HashSet<String>,
     enum_declarations: HashMap<String, EnumDecl>,
     concrete_structs: HashMap<String, StructDecl>,
     function_instances: HashMap<(String, Vec<String>), String>,
@@ -99,8 +100,8 @@ pub(super) fn monomorphize(
     }
     let mut specializer = Specializer {
         traits: traits.clone(),
-        trait_selections: HashMap::new(),
-        active_trait_selections: std::collections::HashSet::new(),
+        trait_selections: HashMap::default(),
+        active_trait_selections: crate::collections::HashSet::default(),
         trait_proof_depth: 0,
         global_declarations: program
             .globals
@@ -144,10 +145,10 @@ pub(super) fn monomorphize(
             .filter(|declaration| declaration.generic_params.is_empty())
             .map(|declaration| (declaration.name.clone(), declaration.clone()))
             .collect(),
-        function_instances: HashMap::new(),
-        struct_instances: HashMap::new(),
-        enum_instances: HashMap::new(),
-        signatures: HashMap::new(),
+        function_instances: HashMap::default(),
+        struct_instances: HashMap::default(),
+        enum_instances: HashMap::default(),
+        signatures: HashMap::default(),
         function_queue: VecDeque::new(),
         generated_structs: Vec::new(),
         generated_enums: Vec::new(),
@@ -169,8 +170,11 @@ pub(super) fn monomorphize(
     // snapshots taken from the program, so refresh them afterwards.
     for declaration in &mut program.structs {
         for field in &mut declaration.fields {
-            field.ty =
-                specializer.normalize_type(field.ty.clone(), &Substitution::new(), field.span)?;
+            field.ty = specializer.normalize_type(
+                field.ty.clone(),
+                &Substitution::default(),
+                field.span,
+            )?;
         }
     }
     for declaration in &mut program.enums {
@@ -178,7 +182,7 @@ pub(super) fn monomorphize(
             for payload in &mut variant.payload {
                 *payload = specializer.normalize_type(
                     payload.clone(),
-                    &Substitution::new(),
+                    &Substitution::default(),
                     variant.span,
                 )?;
             }
@@ -198,11 +202,11 @@ pub(super) fn monomorphize(
     for global in &mut program.globals {
         specializer.module_context = global.module.clone();
         if let Some(ty) = global.ty.take() {
-            let ty = specializer.normalize_type(ty, &Substitution::new(), global.span)?;
+            let ty = specializer.normalize_type(ty, &Substitution::default(), global.span)?;
             specializer.process_expr_with_expected(
                 &mut global.value,
-                &Substitution::new(),
-                &mut HashMap::new(),
+                &Substitution::default(),
+                &mut HashMap::default(),
                 &ty,
                 global.span,
             )?;
@@ -210,8 +214,8 @@ pub(super) fn monomorphize(
         } else {
             specializer.process_expr(
                 &mut global.value,
-                &Substitution::new(),
-                &mut HashMap::new(),
+                &Substitution::default(),
+                &mut HashMap::default(),
             )?;
         }
     }
@@ -220,12 +224,15 @@ pub(super) fn monomorphize(
     // Register every concrete signature before visiting any body, permitting forward calls.
     for function in &mut program.functions {
         for param in &mut function.params {
-            param.ty =
-                specializer.normalize_type(param.ty.clone(), &Substitution::new(), param.span)?;
+            param.ty = specializer.normalize_type(
+                param.ty.clone(),
+                &Substitution::default(),
+                param.span,
+            )?;
         }
         function.return_type = specializer.normalize_type(
             function.return_type.clone(),
-            &Substitution::new(),
+            &Substitution::default(),
             function.span,
         )?;
         specializer.signatures.insert(
@@ -241,17 +248,20 @@ pub(super) fn monomorphize(
         );
         specializer.function_queue.push_back(PendingFunction {
             function: function.clone(),
-            substitutions: Substitution::new(),
+            substitutions: Substitution::default(),
         });
     }
     for function in &mut program.extern_functions {
         for param in &mut function.params {
-            param.ty =
-                specializer.normalize_type(param.ty.clone(), &Substitution::new(), param.span)?;
+            param.ty = specializer.normalize_type(
+                param.ty.clone(),
+                &Substitution::default(),
+                param.span,
+            )?;
         }
         function.return_type = specializer.normalize_type(
             function.return_type.clone(),
-            &Substitution::new(),
+            &Substitution::default(),
             function.span,
         )?;
         specializer.signatures.insert(

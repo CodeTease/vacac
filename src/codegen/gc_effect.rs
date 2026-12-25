@@ -1,6 +1,7 @@
+use crate::collections::{HashMap, HashSet};
 use inkwell::module::Module;
 use inkwell::values::{CallSiteValue, FunctionValue, InstructionOpcode};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// External declarations whose implementations are guaranteed not to allocate
 /// from the managed heap, trigger a collection, or call back into generated
@@ -51,15 +52,15 @@ impl GcEffects {
     /// between functions defined in this module. Any unknown call boundary is
     /// may-collect, including calls through function values and user FFI.
     pub(super) fn analyze(module: &Module<'_>) -> Self {
-        let mut defined = HashSet::new();
+        let mut defined = HashSet::default();
         for function in module.get_functions() {
             if function.count_basic_blocks() > 0 {
                 defined.insert(function.get_name().to_string_lossy().into_owned());
             }
         }
 
-        let mut callers: HashMap<String, Vec<String>> = HashMap::new();
-        let mut may_collect = HashSet::new();
+        let mut callers: HashMap<String, Vec<String>> = HashMap::default();
+        let mut may_collect = HashSet::default();
         for function in module.get_functions() {
             if function.count_basic_blocks() == 0 {
                 continue;

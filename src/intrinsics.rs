@@ -489,11 +489,11 @@ pub fn is_intrinsic(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use crate::collections::HashSet;
 
     #[test]
     fn intrinsic_names_are_unique_and_live_in_std_modules() {
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         for spec in INTRINSICS {
             assert!(names.insert(spec.name), "duplicate intrinsic {}", spec.name);
             assert!(

@@ -1,6 +1,6 @@
+use crate::collections::{HashMap, HashSet};
 use crate::diagnostic::{Applicability, Diagnostic, SourceSpan, TextEdit};
 use crate::lexer::{Token, TokenKind, unexpected};
-use std::collections::{HashMap, HashSet};
 
 pub use crate::ast::*;
 
@@ -82,8 +82,8 @@ impl Parser {
             module,
             suppress_struct_literal: false,
             type_close_debt: 0,
-            type_parameters: HashSet::new(),
-            lifetime_parameters: HashSet::new(),
+            type_parameters: HashSet::default(),
+            lifetime_parameters: HashSet::default(),
             self_type_allowed: false,
             diagnostics: Vec::new(),
             nesting_depth: 0,
@@ -181,7 +181,7 @@ impl Parser {
                 uses,
                 sources: Vec::new(),
                 functions_are_qualified: false,
-                lambda_captures: HashMap::new(),
+                lambda_captures: HashMap::default(),
             },
             diagnostics,
         )
@@ -480,7 +480,7 @@ fn collect_import_names(tokens: &[Token]) -> HashSet<String> {
         }
     }
 
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     let mut index = 0;
     while index < tokens.len() {
         if !matches!(tokens[index].kind, TokenKind::Use) {

@@ -22,7 +22,9 @@ impl<'ctx> Codegen<'ctx> {
                         .to_string(),
                 ));
             }
-            if self.global_type_contains_raw_pointer(ty, &mut std::collections::HashSet::new())? {
+            if self
+                .global_type_contains_raw_pointer(ty, &mut crate::collections::HashSet::default())?
+            {
                 return Err(Diagnostic::at(
                     declaration.span.into(),
                     "global initializers cannot contain raw pointers".to_string(),
@@ -51,7 +53,7 @@ impl<'ctx> Codegen<'ctx> {
     fn global_type_contains_raw_pointer(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         if matches!(ty, ValueType::RawPointer(_)) {
             return Ok(true);
@@ -111,7 +113,7 @@ impl<'ctx> Codegen<'ctx> {
     fn global_element_contains_raw_pointer(
         &mut self,
         element: ArrayElementType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         self.global_type_contains_raw_pointer(ValueType::from(element), visited)
     }

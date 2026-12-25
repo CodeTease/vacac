@@ -1,3 +1,4 @@
+use crate::collections::HashMap;
 use crate::diagnostic::Diagnostic;
 use crate::parser::{
     ArrayElementType, BinaryOp, Block, EnumDecl, Expr, ExternFunction, Function, GlobalDecl,
@@ -18,7 +19,6 @@ use inkwell::values::{
     GlobalValue, IntValue, PointerValue,
 };
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
-use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -180,7 +180,7 @@ struct Codegen<'ctx> {
     function_shape_ids: HashMap<FunctionShape, usize>,
     reference_types: Vec<ValueType>,
     reference_type_ids: HashMap<ValueType, usize>,
-    reference_targets_in_progress: std::collections::HashSet<ValueType>,
+    reference_targets_in_progress: crate::collections::HashSet<ValueType>,
     mutable_reference_types: Vec<ValueType>,
     mutable_reference_type_ids: HashMap<ValueType, usize>,
     weak_types: Vec<ValueType>,

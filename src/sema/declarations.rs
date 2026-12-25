@@ -61,7 +61,7 @@ impl Checker {
                     format!("enum `{}` is defined more than once", declaration.name),
                 ));
             }
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = crate::collections::HashSet::default();
             for variant in &declaration.variants {
                 if !seen.insert(variant.name.as_str()) {
                     return Err(at(
@@ -85,7 +85,7 @@ impl Checker {
                     format!("type `{}` is defined more than once", declaration.name),
                 ));
             }
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = crate::collections::HashSet::default();
             for field in &declaration.fields {
                 if !seen.insert(field.name.as_str()) {
                     return Err(at(
@@ -127,7 +127,7 @@ impl Checker {
         }
         crate::aggregate_validation::validate_aggregate_cycles(&self.enums, &self.structs)?;
         let mut saw_main = false;
-        let mut visibility = HashMap::<String, (String, bool)>::new();
+        let mut visibility = HashMap::<String, (String, bool)>::default();
         for function in &program.functions {
             self.module_context = function.module.clone();
             if program.functions_are_qualified
@@ -182,7 +182,7 @@ impl Checker {
                 ));
             }
 
-            let mut params_seen = std::collections::HashSet::new();
+            let mut params_seen = crate::collections::HashSet::default();
             for param in &function.params {
                 if param.ty == Type::Unit {
                     return Err(at(param.span, "parameters cannot have type `unit`"));
@@ -267,7 +267,7 @@ impl Checker {
                 saw_main = true;
             }
         }
-        let mut c_symbols = std::collections::HashMap::<&str, Span>::new();
+        let mut c_symbols = crate::collections::HashMap::<&str, Span>::default();
         for function in &program.functions {
             let symbol = if function.name == "main" {
                 "vaca_main"
@@ -306,7 +306,7 @@ impl Checker {
         ];
         for function in &program.extern_functions {
             self.module_context = function.module.clone();
-            let mut params_seen = std::collections::HashSet::new();
+            let mut params_seen = crate::collections::HashSet::default();
             for param in &function.params {
                 if !params_seen.insert(param.name.as_str()) {
                     return Err(at(
@@ -584,13 +584,13 @@ impl Checker {
                 span_of_expr(&declaration.value),
                 &format!("initializer for global `{name}`"),
             )?;
-            if self.contains_raw_pointer(ty, &mut std::collections::HashSet::new())? {
+            if self.contains_raw_pointer(ty, &mut crate::collections::HashSet::default())? {
                 return Err(at(
                     declaration.span,
                     "global initializers cannot contain raw pointers",
                 ));
             }
-            if !self.global_type_is_static(ty, &mut std::collections::HashSet::new())? {
+            if !self.global_type_is_static(ty, &mut crate::collections::HashSet::default())? {
                 return Err(at(
                     declaration.span,
                     "global type must be statically storable (vectors and `unit` are not supported)",
@@ -804,8 +804,9 @@ impl Checker {
         {
             return Ok(vec![(lifetime, kind)]);
         }
-        let mut visited = std::collections::HashSet::new();
-        let mut result = self.collect_type_reference_lifetimes(ty, &HashMap::new(), &mut visited);
+        let mut visited = crate::collections::HashSet::default();
+        let mut result =
+            self.collect_type_reference_lifetimes(ty, &HashMap::default(), &mut visited);
         result.sort_by(|left, right| {
             left.0.cmp(&right.0).then_with(|| {
                 matches!(left.1, BorrowKind::Mutable).cmp(&matches!(right.1, BorrowKind::Mutable))
@@ -819,7 +820,7 @@ impl Checker {
         &mut self,
         ty: &Type,
         substitutions: &HashMap<String, String>,
-        visited: &mut std::collections::HashSet<(ValueType, Vec<(String, String)>)>,
+        visited: &mut crate::collections::HashSet<(ValueType, Vec<(String, String)>)>,
     ) -> Vec<(String, BorrowKind)> {
         let resolve = |lifetime: &str| {
             substitutions
@@ -941,9 +942,11 @@ impl Checker {
         self.conditional_depth = 0;
         self.allow_shared_borrow = false;
         self.allow_mutable_borrow_initializer = false;
-        self.scopes.push(HashMap::new());
-        self.immutable_scopes.push(std::collections::HashSet::new());
-        self.loop_scopes.push(std::collections::HashSet::new());
+        self.scopes.push(HashMap::default());
+        self.immutable_scopes
+            .push(crate::collections::HashSet::default());
+        self.loop_scopes
+            .push(crate::collections::HashSet::default());
         self.push_loan_scope();
         let declared_signature = self.signatures.get(&function.name).cloned();
         self.return_parameter_indices = declared_signature

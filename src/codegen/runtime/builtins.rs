@@ -135,11 +135,11 @@ impl<'ctx> Codegen<'ctx> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use crate::collections::HashSet;
 
     #[test]
     fn lazy_builtin_dispatcher_covers_every_intrinsic_and_reserved_builtin() {
-        let mut reserved = HashSet::new();
+        let mut reserved = HashSet::default();
         for spec in crate::intrinsics::INTRINSICS {
             assert!(
                 builtin_kind(spec.name).is_some(),

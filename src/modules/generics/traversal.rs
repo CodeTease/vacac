@@ -356,8 +356,8 @@ impl Specializer {
                     *argument = self.normalize_type(argument.clone(), substitutions, *span)?;
                 }
                 let explicit_type_arguments = !type_arguments.is_empty();
-                let mut explicit_arguments = HashMap::new();
-                let mut inferred = HashMap::new();
+                let mut explicit_arguments = HashMap::default();
+                let mut inferred = HashMap::default();
                 if let Some(template) = &generic_template {
                     if explicit_type_arguments {
                         if type_arguments.len() != template.generic_params.len() {
@@ -573,7 +573,7 @@ impl Specializer {
                             format!("enum `{enum_name}` has no variant `{variant_name}`"),
                         )
                     })?;
-                let mut inferred = HashMap::new();
+                let mut inferred = HashMap::default();
                 if let Some(values) = payload {
                     if values.len() != variant.payload.len() {
                         return Err(Diagnostic::at(

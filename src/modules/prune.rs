@@ -1,6 +1,6 @@
 use super::is_std_module;
 use crate::ast::{Block, Expr, Function, GenericParam, Program, Stmt, TraitRef, Type};
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 /// Whether a declared type mentions one of the given named types anywhere in
 /// its structure.
@@ -73,11 +73,11 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         std_names,
         std_traits,
         std_globals,
-        reachable: HashSet::new(),
+        reachable: HashSet::default(),
         pending: Vec::new(),
-        reachable_globals: HashSet::new(),
+        reachable_globals: HashSet::default(),
         pending_globals: Vec::new(),
-        traits: HashSet::new(),
+        traits: HashSet::default(),
         module: String::new(),
         qualified: String::new(),
     };
@@ -690,8 +690,8 @@ mod tests {
 
     #[test]
     fn record_reference_only_tracks_std_matches_once() {
-        let std_names = HashSet::from(["std::a".to_owned()]);
-        let mut reachable = HashSet::new();
+        let std_names = crate::collections::set_from(["std::a".to_owned()]);
+        let mut reachable = HashSet::default();
         let mut pending = Vec::new();
         record_reference(&std_names, &mut reachable, &mut pending, "user");
         record_reference(&std_names, &mut reachable, &mut pending, "std::a");
@@ -701,7 +701,8 @@ mod tests {
 
     #[test]
     fn find_reference_matches_bare_and_qualified_std_names() {
-        let declarations: HashMap<&str, usize> = HashMap::from([("std::m::a", 1), ("b", 2)]);
+        let declarations: HashMap<&str, usize> =
+            crate::collections::map_from([("std::m::a", 1), ("b", 2)]);
         let mut qualified = String::from("stale");
         assert_eq!(
             find_reference(&declarations, "std::m", "a", &mut qualified),

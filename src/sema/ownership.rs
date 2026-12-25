@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use crate::collections::HashSet;
 
 /// A field or fixed-array index along an owned aggregate place. Dynamic
 /// indices and projections through references are represented separately and
@@ -183,7 +183,7 @@ impl Checker {
     pub(super) fn begin_conditional_branch(&mut self, context: &ConditionalContext) {
         self.loans = context.loans.clone();
         if let Some(frame) = self.conditional_assignments.last_mut() {
-            frame.branches.push(HashSet::new());
+            frame.branches.push(HashSet::default());
         }
     }
 
@@ -241,7 +241,7 @@ impl Checker {
             for (index, loans) in branch.into_iter().enumerate() {
                 if merged.len() <= index {
                     merged.push(Vec::new());
-                    seen.push(HashSet::new());
+                    seen.push(HashSet::default());
                 }
                 for loan in loans {
                     if seen[index].insert(loan.id) {
@@ -471,7 +471,7 @@ impl Checker {
 
     fn reference_paths_of_root(&mut self, ty: ValueType) -> Result<Vec<MovePath>, Diagnostic> {
         let mut paths = Vec::new();
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         self.reference_paths_in_type(ty, &Vec::new(), &mut paths, &mut visited)?;
         Ok(paths)
     }
