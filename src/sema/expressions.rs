@@ -1462,7 +1462,9 @@ impl Checker {
                             "built-in `Option<T>` must have one payload in `Some`",
                         ));
                     }
-                    return self.resolve_type(&some.payload[0], *span);
+                    let payload_type = self.resolve_type(&some.payload[0], *span)?;
+                    self.record_try_payload_origin(value, *span, "Some", payload_type)?;
+                    return Ok(payload_type);
                 }
                 let ok = operand.variants.iter().find(|variant| variant.name == "Ok");
                 let err = operand
@@ -1510,7 +1512,9 @@ impl Checker {
                     })?;
                 let return_error_type = self.resolve_type(&return_error, *span)?;
                 self.expect_type(error_type, return_error_type, *span, "error propagation")?;
-                self.resolve_type(&ok.payload[0], *span)
+                let payload_type = self.resolve_type(&ok.payload[0], *span)?;
+                self.record_try_payload_origin(value, *span, "Ok", payload_type)?;
+                Ok(payload_type)
             }
             Expr::Match { value, arms, span } => self.check_match_expr(value, arms, *span),
             Expr::Loop { body, span } => {
@@ -1554,6 +1558,27 @@ impl Checker {
                 })
             }
         }
+    }
+
+    fn record_try_payload_origin(
+        &mut self,
+        value: &Expr,
+        span: Span,
+        variant_name: &str,
+        payload_type: ValueType,
+    ) -> Result<(), Diagnostic> {
+        let has_references = self.type_has_references(payload_type)?;
+        if has_references || self.type_contains_function(payload_type)? {
+            let origin = match self.reference_origin(value)? {
+                Some(origin) => origin,
+                None if has_references => ReferenceProvenance::unknown(),
+                None => ReferenceProvenance::default(),
+            }
+            .project(&OriginComponent::Payload(variant_name.to_owned(), 0));
+            self.expression_reference_origins
+                .insert((span.file, span.line, span.column), origin);
+        }
+        Ok(())
     }
 
     fn check_function_value_call(

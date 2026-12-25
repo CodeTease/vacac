@@ -262,6 +262,7 @@ impl Checker {
             }
             Expr::If { span, .. }
             | Expr::Match { span, .. }
+            | Expr::Try { span, .. }
             | Expr::Lambda { span, .. }
             | Expr::CallValue { span, .. } => Ok(self
                 .expression_reference_origins

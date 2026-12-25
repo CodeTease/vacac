@@ -2366,6 +2366,82 @@ fn short_circuit_operands_merge_skipped_right_origins() {
 }
 
 #[test]
+fn try_payloads_preserve_reference_and_capture_origins() {
+    assert_compile_error(
+        r#"
+        fn leak() -> Result<fn() -> i64, i64> {
+            let value = 42;
+            const reference: &i64 = &value;
+            let result: Result<fn() -> i64, i64> =
+                Result::Ok(fn() -> i64 { *reference });
+            let callback = result?;
+            Result::Ok(callback)
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-try-result-callback-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_compile_error(
+        r#"
+        fn leak() -> Option<fn() -> i64> {
+            let value = 42;
+            const reference: &i64 = &value;
+            let result: Option<fn() -> i64> = Some(fn() -> i64 { *reference });
+            let callback = result?;
+            Some(callback)
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-try-option-callback-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        fn leak() -> Result<Holder, i64> {
+            let value = 42;
+            let holder = Holder { reference: &value };
+            let result: Result<Holder, i64> = Result::Ok(holder);
+            let out = result?;
+            Result::Ok(out)
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-try-aggregate-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+
+    let result = compile_and_run(
+        r#"
+        enum Fault { Bad }
+        fn passthrough<'a>(
+            value: &'a i64,
+            result: Result<&'a i64, Fault>,
+        ) -> Result<&'a i64, Fault> {
+            const selected = result?;
+            if *selected == *value {
+                Result::Ok(selected)
+            } else {
+                Result::Err(Fault::Bad)
+            }
+        }
+        fn main() -> i64 {
+            const VALUE: i64 = 42;
+            const reference: &i64 = &VALUE;
+            const input: Result<&i64, Fault> = Result::Ok(reference);
+            match passthrough(reference, input) {
+                Result::Ok(out) => { *out - 42 },
+                Result::Err(_) => { 1 },
+            }
+        }
+        "#,
+        "references-try-parameter-origin",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn self_referential_reference_fields_do_not_recurse() {
     let result = compile_and_run(
         r#"
