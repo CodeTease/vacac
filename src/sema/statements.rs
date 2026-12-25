@@ -800,11 +800,11 @@ impl Checker {
                         "array iteration cannot move elements containing mutable references",
                     ));
                 }
+                let mut element_origin = self.component_origin(array)?.element_origin();
                 let header = self.nll.fork();
-                self.scopes.push(crate::collections::map_from([(
-                    name.clone(),
-                    ValueType::from(element),
-                )]));
+                let element_type = ValueType::from(element);
+                self.scopes
+                    .push(crate::collections::map_from([(name.clone(), element_type)]));
                 self.immutable_scopes
                     .push(crate::collections::set_from([name.clone()]));
                 self.loop_scopes
@@ -819,6 +819,22 @@ impl Checker {
                 self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
                 let snapshot = self.reference_origins.clone();
+                if self.type_has_references(element_type)?
+                    || matches!(element_type, ValueType::Vector(_) | ValueType::Weak(_))
+                    || (self.type_contains_function(element_type)?
+                        && (!element_origin.sources.is_empty()
+                            || element_origin.capture_effect.is_some()))
+                {
+                    element_origin.strip_owned_capabilities();
+                    let (bound, fresh_loans) = self.bind_reference_with_fresh_loans(
+                        element_origin,
+                        BorrowKind::Shared,
+                        *span,
+                    )?;
+                    self.reference_origins
+                        .insert((loop_scope, name.clone()), bound);
+                    self.nll_record_reference_loans(loop_scope, name, &fresh_loans);
+                }
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
@@ -844,6 +860,8 @@ impl Checker {
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
                 self.finish_loop_moves(&context.moves, body_moves.as_ref(), *span)?;
+                self.reference_origins
+                    .retain(|(scope, _), _| *scope < loop_scope);
                 self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)
             }

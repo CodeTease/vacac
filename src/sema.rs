@@ -290,6 +290,45 @@ impl ReferenceProvenance {
         }
     }
 
+    /// Origin of an arbitrary element of an array/vector value. Every possible
+    /// element contributes so a loop binding cannot drop the captures of the
+    /// element it may hold.
+    fn element_origin(&self) -> Self {
+        let Some(components) = &self.components else {
+            return Self {
+                sources: self.sources.clone(),
+                capture_effect: self.capture_effect.clone(),
+                owned_capability: self.owned_capability,
+                ..Self::default()
+            };
+        };
+        let mut elements = components
+            .iter()
+            .filter(|(component, _)| matches!(component, OriginComponent::Element(_)))
+            .map(|(_, child)| child);
+        let Some(first) = elements.next() else {
+            return Self {
+                sources: self.sources.clone(),
+                capture_effect: self.capture_effect.clone(),
+                owned_capability: self.owned_capability,
+                ..Self::default()
+            };
+        };
+        let mut origin = first.clone();
+        origin.include_sources(self.sources.iter().cloned());
+        if let Some(effect) = &self.capture_effect {
+            origin.capture_effect = Some(match origin.capture_effect.take() {
+                Some(current) => current.merge(effect.clone()),
+                None => effect.clone().merge(CaptureEffect::all()),
+            });
+        }
+        origin.owned_capability |= self.owned_capability;
+        for child in elements {
+            origin.extend(child.clone());
+        }
+        origin
+    }
+
     fn mark_owned_capability(&mut self) {
         self.owned_capability = true;
         if let Some(children) = &mut self.components {
