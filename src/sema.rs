@@ -263,7 +263,7 @@ impl ReferenceProvenance {
     fn merge_capture_effect(&mut self, effect: CaptureEffect) {
         self.capture_effect = Some(match self.capture_effect.take() {
             Some(current) => current.merge(effect.clone()),
-            None => effect.clone(),
+            None => effect.clone().merge(CaptureEffect::all()),
         });
         if let Some(components) = &mut self.components {
             for child in components.values_mut() {
@@ -915,6 +915,30 @@ mod pointer_mutability_tests {
         assert!(diagnostics.is_empty(), "parse diagnostics: {diagnostics:?}");
         let error = check(&mut program).expect_err("sema must reject the store");
         assert_eq!(error.message, "cannot assign through an immutable pointer");
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::{CaptureEffect, HashMap, OriginComponent, ReferenceProvenance};
+
+    #[test]
+    fn merging_capture_effect_widens_missing_component_effect() {
+        let mut components = HashMap::default();
+        components.insert(OriginComponent::Element(0), ReferenceProvenance::default());
+        let mut origin = ReferenceProvenance::product(components);
+        origin.merge_capture_effect(CaptureEffect::default());
+        assert_eq!(origin.capture_effect, Some(CaptureEffect::all()));
+        assert_eq!(
+            origin
+                .components
+                .as_ref()
+                .unwrap()
+                .get(&OriginComponent::Element(0))
+                .unwrap()
+                .capture_effect,
+            Some(CaptureEffect::all())
+        );
     }
 }
 
