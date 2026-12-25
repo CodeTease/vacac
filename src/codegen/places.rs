@@ -722,6 +722,11 @@ impl<'ctx> Codegen<'ctx> {
                 if heap_store {
                     if let Some(vector) = vector_owner {
                         self.emit_gc_vec_slot_barrier(vector, target_pointer, target_type)?;
+                    } else if through_pointer {
+                        // A dereference targets an allocation unrelated to the
+                        // root local's heap owner (for example a raw pointer
+                        // captured in a closure), so look up the real owner.
+                        self.emit_gc_slot_barrier(target_pointer, target_type)?;
                     } else if let Some(owner) = heap_owner {
                         self.emit_gc_owner_slot_barrier(owner, target_pointer, target_type)?;
                     } else {
