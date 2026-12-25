@@ -353,10 +353,14 @@ impl<'ctx> Codegen<'ctx> {
         }
         if self.precise_gc {
             let globals = self.gc_global_scanner(program)?;
+            let finalize = self
+                .context
+                .i32_type()
+                .const_int(self.finalize_gc as u64, false);
             self.builder
                 .build_call(
                     self.gc_runtime("vaca_gc_init"),
-                    &[self.gc_scanner_pointer(globals).into()],
+                    &[self.gc_scanner_pointer(globals).into(), finalize.into()],
                     "",
                 )
                 .map_err(|e| e.to_string())?;

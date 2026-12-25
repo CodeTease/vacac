@@ -62,6 +62,12 @@ select the legacy leak-until-exit allocation mode. The mode works with
 executable builds, `--run`, `--check`, and `--emit-llvm`; `--gc=precise` remains
 available as an explicit selection. There is no `--gc=auto` mode.
 
+Precise builds skip the final heap drain by default and let the operating
+system reclaim managed memory at process exit. Add `--gc-finalize` to an
+executable build, a `--run` invocation, or `--emit-llvm` to request full cleanup
+instead. The flag is rejected with `--gc=off` and `--check`. GC diagnostics
+force the same complete cleanup regardless of this setting.
+
 The precise collector also contains a generational nursery and an incremental
 major cycle. It allocates small, cheap-to-scan objects young and promotes
 survivors in place on a minor collection. Major marking and sweeping are split
@@ -80,11 +86,15 @@ target/release/vacac app.vca --gc=off -O3 -o app-legacy
 The collector traces reachable vectors and their initialized elements, owned
 strings, closure environments, and managed values inside structs, tuples, fixed
 arrays, and the active payload of an enum. It reclaims unreachable cycles.
-Allocations and buffer growth can trigger collection. The heap is drained on
-return from `main`, `std::process::exit`, and compiler-generated traps; the exit
-summary's `objects_at_exit` counts the live set immediately before that drain.
-The drain happens before libc runs C `atexit` handlers, and a pin prevents
-collection only while Vaca is running, not final teardown.
+Allocations and buffer growth can trigger collection. By default, managed heap
+memory is left for the operating system to reclaim when the program exits,
+including returns from `main`, `std::process::exit`, compiler-generated traps,
+and allocator failures. Pass `--gc-finalize` when building the program to drain
+the heap on exit instead. GC diagnostics also force a complete drain so their
+exit summaries and verification inspect the emptied heap; when a drain runs it
+happens before libc runs C `atexit` handlers. The exit summary's
+`objects_at_exit` counts the live set immediately before that drain. A pin
+prevents collection only while Vaca is running, not final teardown.
 Standard-library byte buffers, such as those used by `read_line`,
 `read_to_string`, and `slice`, keep their old allocation rooted while growing,
 so long lines and files remain valid across forced collections.
@@ -196,14 +206,16 @@ The numeric settings are parsed strictly at startup. Empty values, signs,
 non-decimal characters, overflow, and zero where a positive byte count is
 required are rejected with a diagnostic rather than ignored. The hard limit
 wins when it is smaller than the threshold, soft limit, or growth-derived
-budget.
+budget. Enabling `VACA_GC_STATS`, `VACA_GC_TRACE`, `VACA_GC_TRACE_SLICES`,
+`VACA_GC_VERIFY`, or any stress setting forces the complete exit drain even
+when the program was built without `--gc-finalize`.
 
 Allocator and metadata failures identify the failing operation with `site`,
 the allocation size with `requested_bytes`, and the heap state at failure with
 `live_bytes` and `objects`. A hard-limit failure adds `VACA_GC_MAX_HEAP`.
-These diagnostics still take the normal exit path, so the heap is drained and
-the optional `VACA_GC_STATS` summary is printed before the process exits with
-status 1.
+These diagnostics still take the normal exit path, so `--gc-finalize` or a GC
+diagnostic setting drains the heap and the optional `VACA_GC_STATS` summary is
+printed before the process exits with status 1.
 
 The stats output reports `pause_ms`, the wall-clock time spent inside the
 collector, and `max_pause_ms`, the longest uninterrupted collector slice. These
@@ -212,11 +224,11 @@ are wall-clock durations, not CPU time or mutator time. The summary and
 `promoted_objects`, `remembered_slots`, `young_bytes`, `old_bytes`, and
 `incremental_slices`; `std::gc::stats` additionally exposes
 `address_index_builds` and `base_index_builds`. The generation fields stay at
-their legacy values when the generational and incremental modes are disabled. `vaca_gc_finish` clears
-`remembered_slots`, `young_bytes`, and `old_bytes` before printing the exit
-summary, so those summary fields may be zero even when objects existed before
-the final drain. Call `std::gc::stats()` before exit to read their current
-values.
+their legacy values when the generational and incremental modes are disabled.
+When a final drain runs, `vaca_gc_finish` clears `remembered_slots`,
+`young_bytes`, and `old_bytes` before printing the exit summary, so those
+summary fields may be zero even when objects existed before the drain. Call
+`std::gc::stats()` before exit to read their current values.
 
 With `VACA_GC_TRACE=1`, each completed collection writes a line such as:
 

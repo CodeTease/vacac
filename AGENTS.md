@@ -170,7 +170,10 @@ leak-until-exit allocation behavior. Executable and `--run` builds link the
 embedded object built by `build.rs` from `runtime/gc.c` when precise GC is
 enabled and the embedded object built from `runtime/stdlib.c` when the program
 uses native standard-library helpers; `--check` and `--emit-llvm` declare the
-same runtime ABI without linking it. The mode may be specified only once.
+same runtime ABI without linking it. The mode may be specified only once. By
+default a precise build leaves its heap for the OS to reclaim at process exit;
+`--gc-finalize` requests the full drain, and GC diagnostics force it. The flag
+is rejected with `--gc=off` and `--check`.
 
 The default executable is `a.out`. The object file is derived from the
 executable path unless `--emit-obj` is given (`-o bar` writes `bar.o`).

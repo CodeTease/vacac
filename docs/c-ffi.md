@@ -191,10 +191,12 @@ addresses, literals, or native allocations. Raw pointers to Vaca locals are vali
 only while their lexical storage is live. Native code must release its own
 resources, must not free or directly resize Vaca-managed storage, and must finish
 using pinned addresses before Vaca exits. A pin prevents collection while Vaca
-runs; it does not extend the allocation into process teardown. Vaca drains the
-managed heap before returning from `main` or `std::process::exit` and before libc
-runs C `atexit` handlers, so native cleanup that needs managed addresses must
-run before Vaca shuts down. Unwinding across Vaca frames (e.g. with
+runs; it does not extend the allocation into process teardown. By default Vaca
+leaves the managed heap for the OS to reclaim instead of draining it at process
+exit. A build with `--gc-finalize`, or a run with GC diagnostics enabled,
+drains before libc `atexit` handlers run. Native cleanup must not rely on
+managed addresses surviving or being freed in an `atexit` handler; finish it
+before Vaca shuts down. Unwinding across Vaca frames (e.g. with
 `longjmp`) and reentry from another thread are unsupported. The collector and
 all native hooks are single-threaded; see
 [Threading and root frames](usage.md#threading-and-root-frames).

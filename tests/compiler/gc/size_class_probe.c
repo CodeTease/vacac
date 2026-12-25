@@ -12,7 +12,7 @@
 
 #include "vaca_gc.h"
 
-void vaca_gc_init(void (*globals)(const void *));
+void vaca_gc_init(void (*globals)(const void *), int finalize);
 void *vaca_gc_alloc(uint64_t size, void (*scan)(const void *));
 _Noreturn void vaca_gc_exit(int status);
 
@@ -45,7 +45,7 @@ static int contains(const uintptr_t *values, size_t count, uintptr_t value) {
 }
 
 int main(void) {
-    vaca_gc_init(NULL);
+    vaca_gc_init(NULL, 1);
 
     unsigned char *first = vaca_gc_alloc(1, NULL);
     int64_t short_live = vaca_gc_stat(VACA_GC_STAT_LIVE_BYTES);

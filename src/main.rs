@@ -40,6 +40,7 @@ Options:
   -O0, -O1, -O2, -O3  Set emitted-code optimization (--run defaults to -O1;
                        not with --check)
   --gc=precise|off     Select precise tracing or legacy allocation (default: precise)
+  --gc-finalize        Drain the GC heap on exit instead of letting the OS reclaim it
   --json               Output diagnostics as JSON on errors
   -q, --quiet          Suppress successful compiler status messages
   -h, --help           Show this help
@@ -71,6 +72,7 @@ struct Options {
     json: bool,
     optimization_level: Option<codegen::OptLevel>,
     precise_gc: bool,
+    finalize_gc: bool,
     link_objects: Vec<PathBuf>,
     link_search: Vec<PathBuf>,
     link_libs: Vec<OsString>,
@@ -136,6 +138,7 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
     let mut quiet = false;
     let mut optimization_level = None;
     let mut precise_gc = None;
+    let mut finalize_gc = false;
     macro_rules! fail {
         ($($arg:tt)*) => {
             return Err(ParseError::new(json, format!($($arg)*)))
@@ -232,6 +235,10 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
                     continue;
                 }
                 Some("--json") => continue,
+                Some("--gc-finalize") => {
+                    finalize_gc = true;
+                    continue;
+                }
                 Some("--gc=precise" | "--gc=off") => {
                     if precise_gc.replace(arg == "--gc=precise").is_some() {
                         fail!("--gc may be specified only once");
@@ -285,6 +292,9 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
             if optimization_level.is_some() {
                 fail!("optimization levels cannot be used with {flag}");
             }
+            if finalize_gc {
+                fail!("--gc-finalize cannot be used with {flag}");
+            }
             if check_frontend {
                 OutputMode::CheckFrontend
             } else {
@@ -309,13 +319,18 @@ fn parse_args() -> Result<ParseArgs, ParseError> {
         None => OutputMode::Executable { output, object },
         Some(OutputMode::Executable { .. }) => unreachable!(),
     };
+    let precise_gc = precise_gc.unwrap_or(true);
+    if finalize_gc && !precise_gc {
+        fail!("--gc-finalize cannot be used with --gc=off");
+    }
     Ok(ParseArgs::Options(Options {
         source,
         mode,
         quiet,
         json,
         optimization_level,
-        precise_gc: precise_gc.unwrap_or(true),
+        precise_gc,
+        finalize_gc,
         link_objects,
         link_search,
         link_libs,
@@ -484,6 +499,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
         json: _,
         optimization_level,
         precise_gc,
+        finalize_gc,
         link_objects,
         link_search,
         link_libs,
@@ -516,19 +532,24 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
             }
         }
         OutputMode::EmitLlvm(path) => {
-            codegen::emit_llvm(&program, &path, optimization_level, precise_gc).map_err(|e| {
-                backend_diagnostic(&program, &source_path, "LLVM IR emission failed", e)
-            })?;
+            codegen::emit_llvm(&program, &path, optimization_level, precise_gc, finalize_gc)
+                .map_err(|e| {
+                    backend_diagnostic(&program, &source_path, "LLVM IR emission failed", e)
+                })?;
             if !quiet {
                 println!("wrote {}", path.display());
             }
         }
         OutputMode::Executable { output, object } => {
             let object = object.unwrap_or_else(|| object_path(&output));
-            let needs_native_stdlib =
-                codegen::emit_object(&program, &object, optimization_level, precise_gc).map_err(
-                    |e| backend_diagnostic(&program, &source_path, "code generation failed", e),
-                )?;
+            let needs_native_stdlib = codegen::emit_object(
+                &program,
+                &object,
+                optimization_level,
+                precise_gc,
+                finalize_gc,
+            )
+            .map_err(|e| backend_diagnostic(&program, &source_path, "code generation failed", e))?;
             let status = link_object(
                 &object,
                 &output,
@@ -549,10 +570,14 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
             let temp = TempBuildDir::new()?;
             let executable = temp.path().join("program");
             let object = temp.path().join("program.o");
-            let needs_native_stdlib =
-                codegen::emit_object(&program, &object, optimization_level, precise_gc).map_err(
-                    |e| backend_diagnostic(&program, &source_path, "code generation failed", e),
-                )?;
+            let needs_native_stdlib = codegen::emit_object(
+                &program,
+                &object,
+                optimization_level,
+                precise_gc,
+                finalize_gc,
+            )
+            .map_err(|e| backend_diagnostic(&program, &source_path, "code generation failed", e))?;
             let status = link_object(
                 &object,
                 &executable,

@@ -254,6 +254,7 @@ static int base_ready;
 static size_t pinned_objects;
 static int address_ready, stress, stress_minor, stress_slice, verify, stats, trace;
 static int trace_slices, collecting;
+static int finalize_on_exit;
 static int finished, minor_marking, verify_marking, barrier_marking;
 static int generational = 1, incremental = 1;
 static int adaptive_growth = 1, soft_armed = 1;
@@ -902,6 +903,13 @@ void vaca_gc_finish(void) {
     assert(!frames);
     finished = 1;
     collecting = 0;
+    /* The OS reclaims the heap when the process terminates. Diagnostics still
+     * inspect the drained heap, and --gc-finalize requests cleanup explicitly. */
+    if (!finalize_on_exit
+        && !stats && !trace && !trace_slices
+        && !stress && !stress_minor && !stress_slice && !verify) {
+        return;
+    }
     uint64_t pre_exit_reclaimed = reclaimed;
     size_t objects_at_exit = object_count;
     finish_list(&young_objects);
@@ -983,8 +991,9 @@ _Noreturn void vaca_gc_exit(int status) {
     exit(status);
 }
 
-void vaca_gc_init(Scanner globals) {
+void vaca_gc_init(Scanner globals, int finalize) {
     scan_globals = globals;
+    finalize_on_exit = finalize;
     stats = getenv("VACA_GC_STATS") != NULL;
     trace = getenv("VACA_GC_TRACE") != NULL;
     stress = getenv("VACA_GC_STRESS") != NULL;

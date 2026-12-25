@@ -205,6 +205,143 @@ fn precise_roots_survive_a_collection_at_every_allocation() {
 }
 
 #[test]
+fn precise_exit_finalization_is_opt_in_and_diagnostic_modes_force_it() {
+    let (helper_directory, object) =
+        build_native_helper("exit-probe", include_str!("gc/ffi_exit_probe_helper.c"));
+    let source = r#"
+        extern "C" fn register_exit_probe() -> unit;
+        fn main() -> i64 {
+            let value = "exit" + " probe";
+            register_exit_probe();
+            if value == "unused" { print(value); }
+            0
+        }
+    "#;
+    let object = object.to_str().unwrap();
+    let compile = |name: &str, extra: &[&str]| {
+        let mut args = vec![
+            "--gc=precise",
+            "-O0",
+            "--link-object",
+            object,
+            "-o",
+            "program",
+        ];
+        args.extend_from_slice(extra);
+        let (dir, result) = run_compiler_with_args(source, name, &args);
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        dir.join("program")
+    };
+    let default_program = compile("precise-exit-default", &[]);
+    let finalized_program = compile("precise-exit-finalize", &["--gc-finalize"]);
+
+    let run = run_with_gc_settings(&default_program, &[]);
+    assert!(run.status.success(), "{run:?}");
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    let objects: u64 = stdout
+        .trim()
+        .strip_prefix("objects_at_exit_probe=")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(objects > 0, "{stdout}");
+
+    for (name, program, settings) in [
+        ("finalize flag", &finalized_program, &[][..]),
+        (
+            "stats override",
+            &default_program,
+            &[("VACA_GC_STATS", "1")][..],
+        ),
+        (
+            "verify override",
+            &default_program,
+            &[("VACA_GC_VERIFY", "1")][..],
+        ),
+    ] {
+        let run = run_with_gc_settings(program, settings);
+        assert!(run.status.success(), "{name}: {run:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "objects_at_exit_probe=0\n",
+            "{name}"
+        );
+        if name == "stats override" {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(stderr.contains("vaca_gc allocations="), "{stderr}");
+        }
+    }
+
+    let _ = fs::remove_dir_all(default_program.parent().unwrap());
+    let _ = fs::remove_dir_all(finalized_program.parent().unwrap());
+    let _ = fs::remove_dir_all(helper_directory);
+}
+
+#[test]
+fn precise_exit_finalization_flag_is_encoded_in_llvm_ir() {
+    for (name, extra, expected) in [
+        ("default", &[][..], "i32 0"),
+        ("finalize", &["--gc-finalize"][..], "i32 1"),
+    ] {
+        let mut args = vec!["--gc=precise", "-O0", "--emit-llvm", "module.ll", "--quiet"];
+        args.extend_from_slice(extra);
+        let (dir, compile) = run_compiler_with_args(
+            "fn main() -> i64 { 0 }\n",
+            &format!("precise-exit-ir-{name}"),
+            &args,
+        );
+        assert!(
+            compile.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let ir = fs::read_to_string(dir.join("module.ll")).unwrap();
+        let call = ir
+            .lines()
+            .find(|line| line.contains("call void @vaca_gc_init("))
+            .unwrap_or_else(|| panic!("{name}: no vaca_gc_init call in {ir}"));
+        assert!(
+            call.trim_end().ends_with(&format!("{expected})")),
+            "{name}: {call}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn gc_finalize_flag_rejects_modes_that_cannot_finalize_a_program() {
+    let source = "fn main() -> i64 { 0 }\n";
+    for (name, args, diagnostic) in [
+        (
+            "gc-off",
+            vec!["--gc=off", "--gc-finalize"],
+            "--gc-finalize cannot be used with --gc=off",
+        ),
+        (
+            "check",
+            vec!["--check", "--gc-finalize"],
+            "--gc-finalize cannot be used with --check",
+        ),
+        (
+            "check-frontend",
+            vec!["--check-frontend", "--gc-finalize"],
+            "--gc-finalize cannot be used with --check-frontend",
+        ),
+    ] {
+        let (dir, result) =
+            run_compiler_with_args(source, &format!("gc-finalize-invalid-{name}"), &args);
+        assert!(!result.status.success(), "{name}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(diagnostic), "{name}: {stderr}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn precise_process_exit_drains_active_frames() {
     let (dir, compile) = run_compiler_with_args(
         r#"

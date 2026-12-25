@@ -7,8 +7,10 @@
  * Native code that owns a struct or array of managed pointers can instead
  * register a root scanner and mark each field with vaca_gc_mark_address().
  * Pins prevent collection while Vaca runs; they do not preserve managed
- * addresses through Vaca's final heap drain, which happens before libc
- * process-exit handlers. Finish native cleanup before Vaca shuts down.
+ * addresses through Vaca's optional final heap drain. With --gc-finalize or GC
+ * diagnostics the drain happens before libc process-exit handlers; otherwise
+ * the heap is left for the OS to reclaim. Finish native cleanup before Vaca
+ * shuts down rather than relying on either exit state.
  *
  * These functions exist only in precise-GC binaries. A --gc=off build does not
  * link them, so native code that references them must be rebuilt or

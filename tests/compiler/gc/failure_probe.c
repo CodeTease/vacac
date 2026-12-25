@@ -56,7 +56,7 @@ static void noop_scan(const void *address) {
 
 /* Declared by runtime/gc.c; the native public header only covers retention
  * hooks, not the compiler-generated allocation ABI. */
-void vaca_gc_init(void (*globals)(const void *));
+void vaca_gc_init(void (*globals)(const void *), int finalize);
 void *vaca_gc_alloc(uint64_t size, void (*scan)(const void *));
 
 int main(int argc, char **argv) {
@@ -77,7 +77,7 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    vaca_gc_init(NULL);
+    vaca_gc_init(NULL, 1);
     if (!strcmp(argv[1], "allocation")) {
         (void)vaca_gc_alloc(64, NULL);
     } else if (!strcmp(argv[1], "metadata")) {

@@ -215,6 +215,7 @@ struct Codegen<'ctx> {
     function_symbols: HashMap<String, Span>,
     extern_symbols: HashMap<String, Span>,
     precise_gc: bool,
+    finalize_gc: bool,
     gc_frame: gc::GcFrame<'ctx>,
     pending_gc_frames: Vec<gc::PendingGcFrame<'ctx>>,
     gc_scanners: HashMap<ValueType, Option<FunctionValue<'ctx>>>,
@@ -253,13 +254,14 @@ pub fn emit_object(
     path: &Path,
     level: Option<OptLevel>,
     precise_gc: bool,
+    finalize_gc: bool,
 ) -> Result<bool, Diagnostic> {
-    output::emit_object(program, path, level, precise_gc)
+    output::emit_object(program, path, level, precise_gc, finalize_gc)
 }
 
 pub fn check(program: &Program, precise_gc: bool) -> Result<(), Diagnostic> {
     let context = compiler_context(true);
-    Codegen::build_module(&context, program, precise_gc).map(|_| ())
+    Codegen::build_module(&context, program, precise_gc, false).map(|_| ())
 }
 
 pub fn emit_llvm(
@@ -267,8 +269,9 @@ pub fn emit_llvm(
     path: &Path,
     level: Option<OptLevel>,
     precise_gc: bool,
+    finalize_gc: bool,
 ) -> Result<(), Diagnostic> {
-    output::emit_llvm(program, path, level, precise_gc)
+    output::emit_llvm(program, path, level, precise_gc, finalize_gc)
 }
 
 mod aggregates;

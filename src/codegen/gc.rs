@@ -29,6 +29,7 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn declare_gc_runtime(&self) {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let int = self.i64_type();
+        let c_int = self.context.i32_type();
         let void = self.context.void_type();
         for (name, signature) in [
             (
@@ -64,7 +65,10 @@ impl<'ctx> Codegen<'ctx> {
                 void.fn_type(&[ptr.into(), ptr.into(), int.into()], false),
             ),
             ("vaca_gc_leave", void.fn_type(&[ptr.into()], false)),
-            ("vaca_gc_init", void.fn_type(&[ptr.into()], false)),
+            (
+                "vaca_gc_init",
+                void.fn_type(&[ptr.into(), c_int.into()], false),
+            ),
             ("vaca_gc_finish", void.fn_type(&[], false)),
             ("vaca_gc_collect", void.fn_type(&[], false)),
             ("vaca_gc_stat", int.fn_type(&[int.into()], false)),

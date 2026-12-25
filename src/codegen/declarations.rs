@@ -7,9 +7,11 @@ impl<'ctx> Codegen<'ctx> {
         context: &'ctx Context,
         program: &Program,
         precise_gc: bool,
+        finalize_gc: bool,
     ) -> Result<(Module<'ctx>, bool), Diagnostic> {
         let mut codegen = Self::new(context, "vaca");
         codegen.precise_gc = precise_gc;
+        codegen.finalize_gc = finalize_gc;
         codegen.record_program_symbols(program);
         if precise_gc {
             codegen.reject_runtime_libc_collisions(
@@ -134,6 +136,7 @@ impl<'ctx> Codegen<'ctx> {
             function_symbols: HashMap::default(),
             extern_symbols: HashMap::default(),
             precise_gc: false,
+            finalize_gc: false,
             gc_frame: gc::GcFrame::default(),
             pending_gc_frames: Vec::new(),
             gc_scanners: HashMap::default(),
