@@ -818,6 +818,7 @@ impl Checker {
                 self.nll.push_loop(header, exit);
                 self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
+                let snapshot = self.reference_origins.clone();
                 if self.type_has_references(element_type)?
                     || matches!(element_type, ValueType::Vector(_) | ValueType::Weak(_))
                     || (self.type_contains_function(element_type)?
@@ -825,12 +826,15 @@ impl Checker {
                             || element_origin.capture_effect.is_some()))
                 {
                     element_origin.strip_owned_capabilities();
-                    let bound = self.bind_reference(element_origin, BorrowKind::Shared, *span)?;
+                    let (bound, fresh_loans) = self.bind_reference_with_fresh_loans(
+                        element_origin,
+                        BorrowKind::Shared,
+                        *span,
+                    )?;
                     self.reference_origins
-                        .insert((loop_scope, name.clone()), bound.clone());
-                    self.nll_record_reference_binding(loop_scope, name, &bound);
+                        .insert((loop_scope, name.clone()), bound);
+                    self.nll_record_reference_loans(loop_scope, name, &fresh_loans);
                 }
-                let snapshot = self.reference_origins.clone();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
                     result_type: None,
@@ -856,6 +860,8 @@ impl Checker {
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
                 self.finish_loop_moves(&context.moves, body_moves.as_ref(), *span)?;
+                self.reference_origins
+                    .retain(|(scope, _), _| *scope < loop_scope);
                 self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)
             }

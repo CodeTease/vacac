@@ -2132,6 +2132,71 @@ fn for_array_bindings_preserve_element_origins() {
 }
 
 #[test]
+fn for_array_bindings_keep_flat_origins_and_release_loop_scope_state() {
+    assert_compile_error(
+        r#"
+        struct Holder { callback: fn() -> i64 }
+        fn wrap(holder: Holder) -> [fn() -> i64; 1] { [holder.callback] }
+        fn leak() -> fn() -> i64 {
+            let value = 42;
+            const reference: &i64 = &value;
+            let holder = Holder { callback: fn() -> i64 { *reference } };
+            let callbacks = wrap(holder);
+            for callback in callbacks { return callback; }
+            fn() -> i64 { 0 }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-for-array-flat-call-origin",
+        "closures that capture references cannot escape their source scope",
+    );
+
+    let result = compile_and_run(
+        r#"
+        fn choose(index: i64) -> fn() -> i64 {
+            let value = 42;
+            const reference: &i64 = &value;
+            let callbacks: [fn() -> i64; 1] = [fn() -> i64 { *reference }];
+            for callback in callbacks {
+                if callback() != 42 { return fn() -> i64 { 1 }; }
+            }
+            let free: [fn() -> i64; 1] = [fn() -> i64 { 42 }];
+            if true {
+                let callback = free[index];
+                callback
+            } else {
+                fn() -> i64 { 42 }
+            }
+        }
+        fn main() -> i64 { let callback = choose(0); callback() - 42 }
+        "#,
+        "references-for-array-loop-scope-origin-cleanup",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let value = 1;
+            const reference: &i64 = &value;
+            let callbacks: [fn() -> i64; 1] = [fn() -> i64 { *reference }];
+            for callback in callbacks {
+                if callback() != 1 { return 1; }
+            }
+            if true {
+                let callback = 5;
+                value = 2;
+                if callback != 5 { return 2; }
+            }
+            value - 2
+        }
+        "#,
+        "references-for-array-loop-carrier-cleanup",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn empty_variants_can_join_and_return_without_bypassing_payload_checks() {
     let result = compile_and_run(
         r#"

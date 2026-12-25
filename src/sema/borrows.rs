@@ -79,6 +79,19 @@ impl Checker {
         kind: BorrowKind,
         span: Span,
     ) -> Result<ReferenceProvenance, Diagnostic> {
+        Ok(self
+            .bind_reference_with_fresh_loans(provenance, kind, span)?
+            .0)
+    }
+
+    /// Like `bind_reference`, and also returns the fresh loan ids created for
+    /// this binding so callers can record only those as NLL carriers.
+    pub(super) fn bind_reference_with_fresh_loans(
+        &mut self,
+        provenance: ReferenceProvenance,
+        kind: BorrowKind,
+        span: Span,
+    ) -> Result<(ReferenceProvenance, Vec<usize>), Diagnostic> {
         let scope = self.loans.len() - 1;
         self.bind_reference_in_scope(provenance, kind, span, scope)
     }
@@ -91,7 +104,9 @@ impl Checker {
         provenance: ReferenceProvenance,
         span: Span,
     ) -> Result<ReferenceProvenance, Diagnostic> {
-        self.bind_reference_in_scope(provenance, BorrowKind::Shared, span, 0)
+        Ok(self
+            .bind_reference_in_scope(provenance, BorrowKind::Shared, span, 0)?
+            .0)
     }
 
     fn bind_reference_in_scope(
@@ -100,7 +115,7 @@ impl Checker {
         kind: BorrowKind,
         span: Span,
         scope: usize,
-    ) -> Result<ReferenceProvenance, Diagnostic> {
+    ) -> Result<(ReferenceProvenance, Vec<usize>), Diagnostic> {
         self.validate_reference_binding(&provenance, kind, span)?;
         let mut registered = Vec::new();
         provenance.for_each_source(&mut |source| {
@@ -127,7 +142,8 @@ impl Checker {
             source.as_derived();
         });
         provenance.mark_owned_capability();
-        Ok(provenance)
+        let loans = registered.into_iter().map(|(_, id)| id).collect();
+        Ok((provenance, loans))
     }
 
     /// An assigned reference must not point into a binding that dies before the

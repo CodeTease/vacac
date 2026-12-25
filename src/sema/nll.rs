@@ -543,6 +543,15 @@ impl Checker {
             }
         }
     }
+
+    /// Record a loop binding as a carrier only for the fresh loans created for
+    /// it, not inherited ancestor loans whose scope outlives the loop.
+    pub(super) fn nll_record_reference_loans(&mut self, scope: usize, name: &str, loans: &[usize]) {
+        let binding = self.nll.binding_id(scope, name);
+        for &loan in loans {
+            self.nll.add_carrier(loan, binding);
+        }
+    }
 }
 
 #[cfg(test)]
