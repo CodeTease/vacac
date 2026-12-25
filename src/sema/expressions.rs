@@ -1579,18 +1579,22 @@ impl Checker {
                 ReferenceProvenance::default()
             }));
         };
-        let mut projected = origin.project(&OriginComponent::Payload(variant_name.to_owned(), 0));
-        // With no component map the origin is already flat; with one, only
-        // the selected payload's sources belong to this projection. Capture
-        // effects merged from other branches still apply to the whole value.
-        if origin.components.is_none() {
+        let component = OriginComponent::Payload(variant_name.to_owned(), 0);
+        let selected_payload_present = origin
+            .components
+            .as_ref()
+            .is_some_and(|components| components.contains_key(&component));
+        let mut projected = origin.project(&component);
+        if !selected_payload_present {
+            // Flat origins, and origins whose component map does not describe
+            // this payload, must keep the whole value's sources and effect.
             projected.include_sources(origin.sources.iter().cloned());
-        }
-        if let Some(effect) = origin.capture_effect.clone() {
-            projected.capture_effect = Some(match projected.capture_effect.take() {
-                Some(current) => current.merge(effect),
-                None => effect,
-            });
+            if let Some(effect) = origin.capture_effect.clone() {
+                projected.capture_effect = Some(match projected.capture_effect.take() {
+                    Some(current) => current.merge(effect),
+                    None => effect,
+                });
+            }
         }
         Ok(Some(projected))
     }
