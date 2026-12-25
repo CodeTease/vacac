@@ -157,11 +157,12 @@ Add `--link-object <path>`, `--link-search <dir>`, and `--link-lib <name>` for
 native inputs (repeatable, executable and `--run` only). `--json` renders errors
 as JSON, `-q`/`--quiet` suppresses success messages, and `--help`/`--version` are
 available. An optimization level may be specified once and is rejected with
-`--check`. Omitting it preserves the historical no-IR-pipeline behavior with
-LLVM's default machine-code optimization level; `-O0` also disables machine-code
-optimization. `-O1`/`-O2`/`-O3` run `default<O1>`/`default<O2>`/`default<O3>` and
-use the matching machine level; `--emit-llvm` writes the module after those IR
-passes.
+`--check`. Omitting it selects `-O1` for `--run`; other modes preserve the
+historical no-IR-pipeline behavior with LLVM's default machine-code
+optimization level. `-O0` also disables machine-code optimization and
+overrides the `--run` default. `-O1`/`-O2`/`-O3` run
+`default<O1>`/`default<O2>`/`default<O3>` and use the matching machine level;
+`--emit-llvm` writes the module after those IR passes.
 
 Precise tracing collection, a non-moving mark/sweep heap, is the default and can
 also be selected explicitly with `--gc=precise`. `--gc=off` selects the legacy

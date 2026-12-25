@@ -311,7 +311,7 @@ The level applies to executables, `--run`, and `--emit-llvm`. LLVM IR emission r
 | `-O2` | `default<O2>` | Default |
 | `-O3` | `default<O3>` | Aggressive |
 
-Omitting the flag preserves the historical behavior: no IR optimization passes are run, while LLVM uses its default machine-code optimization level. `-O0` explicitly requests unoptimized machine code as well. The level may be specified only once and cannot be used with `--check`, which never initializes a target machine.
+With `--run`, omitting the flag selects `-O1`, because the program is about to be executed. An explicit `-O0` disables that optimization when compile-and-run startup time matters more than program speed. Other modes preserve the historical behavior when the flag is omitted: no IR optimization passes are run, while LLVM uses its default machine-code optimization level. `-O0` explicitly requests unoptimized machine code as well. The level may be specified only once and cannot be used with `--check`, which never initializes a target machine.
 
 ## Output modes and common options
 

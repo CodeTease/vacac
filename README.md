@@ -57,6 +57,8 @@ Select emitted-code optimization with `-O0`, `-O1`, `-O2`, or `-O3`:
 target/release/vacac examples/factorial.vca -O2 -o factorial
 ```
 
+`--run` defaults to `-O1` when no level is given; pass `-O0 --run` when compile-and-run startup time matters more.
+
 The precise non-moving mark/sweep garbage collector is enabled by default. Use `--gc=off` for the legacy leak-until-exit allocation mode:
 
 ```sh

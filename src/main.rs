@@ -37,7 +37,8 @@ Options:
   --run                Build and run the program without keeping build artifacts
   --check              Type-check and verify without writing build artifacts
   --emit-llvm <path>   Write verified LLVM IR to a file
-  -O0, -O1, -O2, -O3  Set the emitted-code optimization level (not with --check)
+  -O0, -O1, -O2, -O3  Set emitted-code optimization (--run defaults to -O1;
+                       not with --check)
   --gc=precise|off     Select precise tracing or legacy allocation (default: precise)
   --json               Output diagnostics as JSON on errors
   -q, --quiet          Suppress successful compiler status messages
@@ -455,6 +456,15 @@ fn linker_argument(path: &Path) -> OsString {
     }
 }
 
+/// `--run` executes immediately, so an unspecified level optimizes the program
+/// before running it. Other modes keep the historical unspecified behavior.
+fn effective_optimization_level(
+    mode: &OutputMode,
+    explicit: Option<codegen::OptLevel>,
+) -> Option<codegen::OptLevel> {
+    explicit.or_else(|| matches!(mode, OutputMode::Run).then_some(codegen::OptLevel::O1))
+}
+
 fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
     let options = match parsed {
         ParseArgs::Help => {
@@ -479,6 +489,7 @@ fn run(parsed: ParseArgs) -> Result<i32, DiagnosticSet> {
         link_libs,
         program_args,
     } = options;
+    let optimization_level = effective_optimization_level(&mode, optimization_level);
     let mut program = modules::load(&source_path)?;
     reject_output_collisions(&program, &mode, &link_objects)?;
     let file = source_path.display().to_string();
@@ -785,6 +796,27 @@ mod tests {
         ] {
             assert!(!json_requested(args(&[option, "--json"])));
         }
+    }
+
+    #[test]
+    fn run_mode_defaults_to_o1_without_overriding_other_modes_or_explicit_levels() {
+        use codegen::OptLevel;
+        let executable = OutputMode::Executable {
+            output: PathBuf::from("a.out"),
+            object: None,
+        };
+        let run = OutputMode::Run;
+        let check = OutputMode::Check;
+        let emit = OutputMode::EmitLlvm(PathBuf::from("module.ll"));
+
+        assert_eq!(effective_optimization_level(&run, None), Some(OptLevel::O1));
+        assert_eq!(
+            effective_optimization_level(&run, Some(OptLevel::O0)),
+            Some(OptLevel::O0)
+        );
+        assert_eq!(effective_optimization_level(&executable, None), None);
+        assert_eq!(effective_optimization_level(&check, None), None);
+        assert_eq!(effective_optimization_level(&emit, None), None);
     }
 
     #[cfg(unix)]
