@@ -1040,6 +1040,67 @@ fn precise_incremental_fixtures_mutate_roots_and_allocate_during_slices() {
 }
 
 #[test]
+fn precise_captured_raw_pointer_store_barriers_the_real_owner() {
+    let source = r#"
+        use std::gc::collect;
+        struct S { s: str }
+        fn main() -> i64 {
+            let v: Vec<S> = vec_new();
+            vec_push(v, S { s: "oldoldoldoldold" + "x" });
+            collect();
+            const p = &raw mut v[0];
+            const setter = fn(value: str) -> unit { (*p).s = value; };
+            let value = "youngyoungyoungyoung" + "y";
+            setter(value);
+            value = "";
+            let churn = 0;
+            while churn < 200 {
+                let junk = "fillerfillerfiller" + "z";
+                junk = "";
+                churn = churn + 1;
+            }
+            println(v[0].s);
+            0
+        }
+    "#;
+    for level in ["-O0", "-O3"] {
+        let (dir, compile) = run_compiler_with_args(
+            source,
+            &format!("precise-captured-raw-pointer-{level}"),
+            &["--gc=precise", level, "-o", "program"],
+        );
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        for (mode, settings) in [
+            (
+                "verify",
+                &[
+                    ("VACA_GC_GENERATIONAL", "1"),
+                    ("VACA_GC_NURSERY", "1024"),
+                    ("VACA_GC_VERIFY", "1"),
+                ][..],
+            ),
+            (
+                "stress-minor",
+                &[
+                    ("VACA_GC_GENERATIONAL", "1"),
+                    ("VACA_GC_NURSERY", "1024"),
+                    ("VACA_GC_VERIFY", "1"),
+                    ("VACA_GC_STRESS_MINOR", "1"),
+                ][..],
+            ),
+        ] {
+            let run = run_with_gc_settings(&dir.join("program"), settings);
+            assert!(run.status.success(), "{level} {mode}: {run:?}");
+            assert_eq!(
+                run.stdout, b"youngyoungyoungyoungy\n",
+                "{level} {mode}: {run:?}"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn precise_generational_store_barriers_reach_heap_places_only() {
     let (dir, compile) = run_compiler_with_args(
         r#"
