@@ -231,6 +231,23 @@ pub enum OptLevel {
     O3,
 }
 
+/// Create the LLVM context for a compiler build.
+///
+/// Local value and block names are debug aids only. Discarding them outside
+/// `--emit-llvm` saves symbol-table and memory work while retaining global
+/// function and variable names, which are part of the module ABI.
+fn compiler_context(discard_value_names: bool) -> Context {
+    let context = Context::create();
+    if discard_value_names {
+        // Safety: `context` owns a valid LLVMContextRef and stays alive for
+        // the entire build; the flag affects only values created afterwards.
+        unsafe {
+            inkwell::llvm_sys::core::LLVMContextSetDiscardValueNames(context.raw(), 1);
+        }
+    }
+    context
+}
+
 pub fn emit_object(
     program: &Program,
     path: &Path,
@@ -241,7 +258,7 @@ pub fn emit_object(
 }
 
 pub fn check(program: &Program, precise_gc: bool) -> Result<(), Diagnostic> {
-    let context = Context::create();
+    let context = compiler_context(true);
     Codegen::build_module(&context, program, precise_gc).map(|_| ())
 }
 
