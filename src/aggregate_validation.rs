@@ -32,7 +32,10 @@ pub(crate) fn validate_aggregate_cycles(
                     named_type_ids(element, type_ids, out);
                 }
             }
-            Type::Applied(_, arguments) => {
+            Type::Applied(name, arguments) => {
+                if let Some(id) = type_ids.get(name.as_str()).copied() {
+                    out.push(id);
+                }
                 for argument in arguments {
                     named_type_ids(argument, type_ids, out);
                 }

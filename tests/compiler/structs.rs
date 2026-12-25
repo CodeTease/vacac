@@ -241,6 +241,18 @@ fn structs_reject_duplicate_declarations_and_invalid_fields() {
         "recursive by-value field",
     );
     assert_compile_error(
+        "struct Node<'a> { next: Node<'a>, tag: i64 } \
+         fn f(n: Node<'static>) -> i64 { 0 } fn main() -> i64 { 0 }",
+        "struct-recursive-lifetime-applied-field",
+        "recursive by-value field `next`",
+    );
+    assert_compile_error(
+        "struct Good { x: i64 } struct Bad<'a> { pair: (Good, [Bad<'a>; 1]) } \
+         fn main() -> i64 { 0 }",
+        "struct-recursive-lifetime-applied-wrapper",
+        "struct `Bad` has a recursive by-value field `pair`",
+    );
+    assert_compile_error(
         "struct Item { id: i64, id: bool } fn main() -> i64 { 0 }",
         "struct-duplicate-field-declaration",
         "struct field `id` is defined more than once",
