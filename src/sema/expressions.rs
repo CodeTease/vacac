@@ -1580,9 +1580,12 @@ impl Checker {
             }));
         };
         let mut projected = origin.project(&OriginComponent::Payload(variant_name.to_owned(), 0));
-        // A product's child component does not include top-level sources and
-        // capture effects merged from other branches, so keep them too.
-        projected.include_sources(origin.sources.iter().cloned());
+        // With no component map the origin is already flat; with one, only
+        // the selected payload's sources belong to this projection. Capture
+        // effects merged from other branches still apply to the whole value.
+        if origin.components.is_none() {
+            projected.include_sources(origin.sources.iter().cloned());
+        }
         if let Some(effect) = origin.capture_effect.clone() {
             projected.capture_effect = Some(match projected.capture_effect.take() {
                 Some(current) => current.merge(effect),

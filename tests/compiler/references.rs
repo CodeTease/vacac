@@ -2499,6 +2499,32 @@ fn try_paths_keep_merged_capture_effects_and_validate_error_payloads() {
         "references-try-error-parameter-origin",
     );
     assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn select<'a>(flag: bool, p: &'a i64) -> Result<i64, &'a i64> {
+            let local = 1;
+            const local_ref: &i64 = &local;
+            let result: Result<&i64, &'a i64> = if flag {
+                Result::Ok(local_ref)
+            } else {
+                Result::Err(p)
+            };
+            const ok = result?;
+            Result::Ok(*ok)
+        }
+        fn main() -> i64 {
+            const answer: i64 = 42;
+            const p: &i64 = &answer;
+            match select(false, p) {
+                Result::Ok(_) => { 1 },
+                Result::Err(r) => { *r - 42 },
+            }
+        }
+        "#,
+        "references-try-sibling-variant-sources",
+    );
+    assert_eq!(result.status.code(), Some(0));
 }
 
 #[test]
