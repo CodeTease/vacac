@@ -443,48 +443,12 @@ impl Checker {
             self.current_return_type,
             ValueType::Reference(_) | ValueType::MutableReference(_)
         ) {
-            let has_references = self.type_has_references(self.current_return_type)?;
             let origin = self.reference_origin(expr)?;
-            if !has_references {
-                let Some(origin) = origin.as_ref() else {
-                    return Ok(());
-                };
-                if origin.sources.is_empty()
-                    || !self.type_contains_function(self.current_return_type)?
-                {
-                    return Ok(());
-                }
-            }
-            let Some(origin) = origin else {
-                return Err(at(
-                    span,
-                    "cannot return a value containing references whose origins cannot be established",
-                ));
-            };
-            for source in &origin.sources {
-                match source {
-                    ReferenceSource::Parameter { .. } => {}
-                    ReferenceSource::Borrowed {
-                        derived: true,
-                        place,
-                        ..
-                    } if matches!(place.root, BorrowRoot::Parameter { .. }) => {}
-                    ReferenceSource::Borrowed { .. } => {
-                        return Err(at(
-                            span,
-                            "cannot return a value containing a reference to a local binding",
-                        ));
-                    }
-                    ReferenceSource::Static => {}
-                    ReferenceSource::Unknown => {
-                        return Err(at(
-                            span,
-                            "cannot return a value containing an unknown reference origin",
-                        ));
-                    }
-                }
-            }
-            return Ok(());
+            return self.validate_aggregate_return_origin(
+                origin.as_ref(),
+                self.current_return_type,
+                span,
+            );
         }
         let expected = self.return_lifetime.clone().ok_or_else(|| {
             at(
@@ -573,18 +537,87 @@ impl Checker {
         Ok(())
     }
 
+    fn validate_aggregate_return_origin(
+        &mut self,
+        origin: Option<&ReferenceProvenance>,
+        ty: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let has_references = self.type_has_references(ty)?;
+        if !has_references {
+            let Some(origin) = origin else {
+                return Ok(());
+            };
+            if origin.sources.is_empty() || !self.type_contains_function(ty)? {
+                return Ok(());
+            }
+        }
+        let Some(origin) = origin else {
+            return Err(at(
+                span,
+                "cannot return a value containing references whose origins cannot be established",
+            ));
+        };
+        for source in &origin.sources {
+            match source {
+                ReferenceSource::Parameter { .. } => {}
+                ReferenceSource::Borrowed {
+                    derived: true,
+                    place,
+                    ..
+                } if matches!(place.root, BorrowRoot::Parameter { .. }) => {}
+                ReferenceSource::Borrowed { .. } => {
+                    return Err(at(
+                        span,
+                        "cannot return a value containing a reference to a local binding",
+                    ));
+                }
+                ReferenceSource::Static => {}
+                ReferenceSource::Unknown => {
+                    return Err(at(
+                        span,
+                        "cannot return a value containing an unknown reference origin",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_try_error_provenance(
+        &mut self,
+        origin: Option<&ReferenceProvenance>,
+        ty: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.type_contains_function(ty)?
+            && let Some(origin) = origin
+        {
+            self.record_capture_effect_origin(origin);
+        }
+        if self.collecting_effects {
+            return Ok(());
+        }
+        self.validate_aggregate_return_origin(origin, ty, span)
+    }
+
     /// Fold the capture origins of one return value into the enclosing
     /// function or lambda effect summary.
     fn record_return_capture_effect(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         let Some(origin) = self.reference_origin(expr)? else {
             return Ok(());
         };
+        self.record_capture_effect_origin(&origin);
+        Ok(())
+    }
+
+    fn record_capture_effect_origin(&mut self, origin: &ReferenceProvenance) {
         let current_callable = self.current_callable_id;
         for source in &origin.sources {
             match source {
                 ReferenceSource::Unknown => {
                     self.current_capture_effect = CaptureEffect::all();
-                    return Ok(());
+                    return;
                 }
                 ReferenceSource::Static => {}
                 ReferenceSource::Parameter { place, .. }
@@ -605,7 +638,6 @@ impl Checker {
                 }
             }
         }
-        Ok(())
     }
 
     /// A returned function value may carry captures from a parameter or static

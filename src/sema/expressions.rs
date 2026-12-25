@@ -1512,6 +1512,8 @@ impl Checker {
                     })?;
                 let return_error_type = self.resolve_type(&return_error, *span)?;
                 self.expect_type(error_type, return_error_type, *span, "error propagation")?;
+                let error_origin = self.try_payload_origin(value, "Err", error_type)?;
+                self.validate_try_error_provenance(error_origin.as_ref(), error_type, *span)?;
                 let payload_type = self.resolve_type(&ok.payload[0], *span)?;
                 self.record_try_payload_origin(value, *span, "Ok", payload_type)?;
                 Ok(payload_type)
@@ -1560,6 +1562,36 @@ impl Checker {
         }
     }
 
+    fn try_payload_origin(
+        &mut self,
+        value: &Expr,
+        variant_name: &str,
+        payload_type: ValueType,
+    ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
+        let has_references = self.type_has_references(payload_type)?;
+        if !has_references && !self.type_contains_function(payload_type)? {
+            return Ok(None);
+        }
+        let Some(origin) = self.reference_origin(value)? else {
+            return Ok(Some(if has_references {
+                ReferenceProvenance::unknown()
+            } else {
+                ReferenceProvenance::default()
+            }));
+        };
+        let mut projected = origin.project(&OriginComponent::Payload(variant_name.to_owned(), 0));
+        // A product's child component does not include top-level sources and
+        // capture effects merged from other branches, so keep them too.
+        projected.include_sources(origin.sources.iter().cloned());
+        if let Some(effect) = origin.capture_effect.clone() {
+            projected.capture_effect = Some(match projected.capture_effect.take() {
+                Some(current) => current.merge(effect),
+                None => effect,
+            });
+        }
+        Ok(Some(projected))
+    }
+
     fn record_try_payload_origin(
         &mut self,
         value: &Expr,
@@ -1567,14 +1599,7 @@ impl Checker {
         variant_name: &str,
         payload_type: ValueType,
     ) -> Result<(), Diagnostic> {
-        let has_references = self.type_has_references(payload_type)?;
-        if has_references || self.type_contains_function(payload_type)? {
-            let origin = match self.reference_origin(value)? {
-                Some(origin) => origin,
-                None if has_references => ReferenceProvenance::unknown(),
-                None => ReferenceProvenance::default(),
-            }
-            .project(&OriginComponent::Payload(variant_name.to_owned(), 0));
+        if let Some(origin) = self.try_payload_origin(value, variant_name, payload_type)? {
             self.expression_reference_origins
                 .insert((span.file, span.line, span.column), origin);
         }
@@ -1964,6 +1989,7 @@ impl Checker {
                 | Expr::CallValue { .. }
                 | Expr::If { .. }
                 | Expr::Match { .. }
+                | Expr::Try { .. }
         ) {
             return Ok(());
         }

@@ -2442,6 +2442,104 @@ fn try_payloads_preserve_reference_and_capture_origins() {
 }
 
 #[test]
+fn try_paths_keep_merged_capture_effects_and_validate_error_payloads() {
+    assert_compile_error(
+        r#"
+        fn factory() -> Result<fn(&i64) -> fn() -> i64, i64> {
+            Result::Ok(fn(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } })
+        }
+        fn leak(flag: bool) -> Result<fn() -> i64, i64> {
+            let local = 42;
+            let result: Result<fn(&i64) -> fn() -> i64, i64> = if flag {
+                factory()
+            } else {
+                Result::Ok(fn(value: &i64) -> fn() -> i64 { fn() -> i64 { 0 } })
+            };
+            let make_closure = result?;
+            let callback = make_closure(&local);
+            Result::Ok(callback)
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-try-merged-capture-effect",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_compile_error(
+        r#"
+        fn leak() -> Result<i64, fn() -> i64> {
+            let value = 42;
+            const reference: &i64 = &value;
+            let result: Result<i64, fn() -> i64> =
+                Result::Err(fn() -> i64 { *reference });
+            let ok = result?;
+            Result::Ok(ok)
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-try-error-callback-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+
+    let result = compile_and_run(
+        r#"
+        fn passthrough<'a>(value: &'a i64) -> Result<i64, &'a i64> {
+            let result: Result<i64, &'a i64> = Result::Err(value);
+            let ok = result?;
+            Result::Ok(ok)
+        }
+        fn main() -> i64 {
+            const answer: i64 = 42;
+            const input: &i64 = &answer;
+            match passthrough(input) {
+                Result::Ok(_) => { 1 },
+                Result::Err(reference) => { *reference - 42 },
+            }
+        }
+        "#,
+        "references-try-error-parameter-origin",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn try_reference_arguments_reserve_call_scope() {
+    assert_compile_error(
+        r#"
+        fn observe(value: &i64, other: i64) -> i64 { *value + other }
+        fn make<'a>(value: &'a i64) -> Result<&'a i64, i64> { Result::Ok(value) }
+        fn caller() -> Result<i64, i64> {
+            let value = 1;
+            let out = observe(make(&value)?, if true { value = 5; 0 } else { 0 });
+            Result::Ok(out)
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-try-argument-reservation",
+        "cannot modify `value` while it is borrowed",
+    );
+
+    let result = compile_and_run(
+        r#"
+        fn observe(value: &i64, other: i64) -> i64 { *value + other }
+        fn make<'a>(value: &'a i64) -> Result<&'a i64, i64> { Result::Ok(value) }
+        fn caller() -> Result<i64, i64> {
+            let value = 41;
+            let out = observe(make(&value)?, 1);
+            Result::Ok(out - 42)
+        }
+        fn main() -> i64 {
+            match caller() {
+                Result::Ok(result) => { result },
+                Result::Err(_) => { 1 },
+            }
+        }
+        "#,
+        "references-try-argument-reservation-positive",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn self_referential_reference_fields_do_not_recurse() {
     let result = compile_and_run(
         r#"
