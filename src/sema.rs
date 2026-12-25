@@ -319,7 +319,7 @@ impl ReferenceProvenance {
         if let Some(effect) = &self.capture_effect {
             origin.capture_effect = Some(match origin.capture_effect.take() {
                 Some(current) => current.merge(effect.clone()),
-                None => effect.clone(),
+                None => effect.clone().merge(CaptureEffect::all()),
             });
         }
         origin.owned_capability |= self.owned_capability;

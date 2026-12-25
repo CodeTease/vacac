@@ -2197,6 +2197,35 @@ fn for_array_bindings_keep_flat_origins_and_release_loop_scope_state() {
 }
 
 #[test]
+fn for_array_bindings_treat_missing_element_capture_effects_conservatively() {
+    assert_compile_error(
+        r#"
+        fn outer(value: &i64) -> fn() -> fn() -> i64 {
+            fn() -> fn() -> i64 { fn() -> i64 { *value } }
+        }
+        fn idle() -> fn() -> i64 {
+            fn() -> i64 { 0 }
+        }
+        fn choose(index: i64) -> fn() -> i64 {
+            let local = 42;
+            let first = outer(&local);
+            let pool: [fn() -> fn() -> i64; 1] = [first];
+            let dynamic = pool[index];
+            let callbacks: [fn() -> fn() -> i64; 2] = [dynamic, idle];
+            for callback in callbacks {
+                let result = callback();
+                return result;
+            }
+            idle()
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-for-array-missing-capture-effect",
+        "closures that capture references cannot escape their source scope",
+    );
+}
+
+#[test]
 fn empty_variants_can_join_and_return_without_bypassing_payload_checks() {
     let result = compile_and_run(
         r#"
