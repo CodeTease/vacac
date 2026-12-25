@@ -2055,6 +2055,83 @@ fn break_origins_reach_the_loop_exit_but_not_the_branch_continuation() {
 }
 
 #[test]
+fn for_array_bindings_preserve_element_origins() {
+    assert_compile_error(
+        r#"
+        fn leak() -> fn() -> i64 {
+            let value = 42;
+            const reference: &i64 = &value;
+            let callbacks: [fn() -> i64; 1] = [fn() -> i64 { *reference }];
+            for callback in callbacks { return callback; }
+            fn() -> i64 { 0 }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-for-array-callback-origin",
+        "closures that capture references cannot escape their source scope",
+    );
+    assert_compile_error(
+        r#"
+        fn leak() -> fn() -> i64 {
+            let value = 42;
+            const reference: &i64 = &value;
+            let callbacks: Vec<fn() -> i64> = vec_new();
+            vec_push(callbacks, fn() -> i64 { *reference });
+            for callback in callbacks { return callback; }
+            fn() -> i64 { 0 }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-for-vector-callback-origin",
+        "closures that capture references cannot escape their source scope",
+    );
+    assert_compile_error(
+        r#"
+        struct Holder { reference: &i64 }
+        fn leak() -> Holder {
+            let value = 42;
+            let holders = [Holder { reference: &value }];
+            for holder in holders { return holder; }
+            Holder { reference: &value }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-for-array-aggregate-origin",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let value = 1;
+            for reference in [&value] {
+                value = 2;
+                if *reference == 2 { return 1; }
+            }
+            0
+        }
+        "#,
+        "references-for-array-element-loan",
+        "cannot modify `value` while it is borrowed",
+    );
+
+    let result = compile_and_run(
+        r#"
+        fn first<'a>(reference: &'a i64) -> &'a i64 {
+            let items: [&'a i64; 1] = [reference];
+            for item in items { return item; }
+            reference
+        }
+        fn main() -> i64 {
+            const VALUE: i64 = 42;
+            *first(&VALUE) - 42
+        }
+        "#,
+        "references-for-array-parameter-origin",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn empty_variants_can_join_and_return_without_bypassing_payload_checks() {
     let result = compile_and_run(
         r#"

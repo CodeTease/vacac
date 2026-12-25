@@ -800,11 +800,11 @@ impl Checker {
                         "array iteration cannot move elements containing mutable references",
                     ));
                 }
+                let mut element_origin = self.component_origin(array)?.element_origin();
                 let header = self.nll.fork();
-                self.scopes.push(crate::collections::map_from([(
-                    name.clone(),
-                    ValueType::from(element),
-                )]));
+                let element_type = ValueType::from(element);
+                self.scopes
+                    .push(crate::collections::map_from([(name.clone(), element_type)]));
                 self.immutable_scopes
                     .push(crate::collections::set_from([name.clone()]));
                 self.loop_scopes
@@ -818,6 +818,18 @@ impl Checker {
                 self.nll.push_loop(header, exit);
                 self.nll.set_current(Some(body_entry));
                 self.push_loan_scope();
+                if self.type_has_references(element_type)?
+                    || matches!(element_type, ValueType::Vector(_) | ValueType::Weak(_))
+                    || (self.type_contains_function(element_type)?
+                        && (!element_origin.sources.is_empty()
+                            || element_origin.capture_effect.is_some()))
+                {
+                    element_origin.strip_owned_capabilities();
+                    let bound = self.bind_reference(element_origin, BorrowKind::Shared, *span)?;
+                    self.reference_origins
+                        .insert((loop_scope, name.clone()), bound.clone());
+                    self.nll_record_reference_binding(loop_scope, name, &bound);
+                }
                 let snapshot = self.reference_origins.clone();
                 self.loop_contexts.push(LoopContext {
                     value_loop: false,
