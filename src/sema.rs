@@ -247,12 +247,29 @@ impl ReferenceProvenance {
     }
 
     fn with_capture_effect(mut self, effect: CaptureEffect) -> Self {
-        self.capture_effect = Some(effect);
+        self.set_capture_effect(effect);
         self
     }
 
     fn set_capture_effect(&mut self, effect: CaptureEffect) {
-        self.capture_effect = Some(effect);
+        self.capture_effect = Some(effect.clone());
+        if let Some(components) = &mut self.components {
+            for child in components.values_mut() {
+                child.set_capture_effect(effect.clone());
+            }
+        }
+    }
+
+    fn merge_capture_effect(&mut self, effect: CaptureEffect) {
+        self.capture_effect = Some(match self.capture_effect.take() {
+            Some(current) => current.merge(effect.clone()),
+            None => effect.clone().merge(CaptureEffect::all()),
+        });
+        if let Some(components) = &mut self.components {
+            for child in components.values_mut() {
+                child.merge_capture_effect(effect.clone());
+            }
+        }
     }
 
     fn product(components: HashMap<OriginComponent, Self>) -> Self {
@@ -462,22 +479,23 @@ impl ReferenceProvenance {
     }
 
     fn extend(&mut self, other: Self) {
+        let ReferenceProvenance {
+            sources: other_sources,
+            components: other_components,
+            capture_effect: other_effect,
+            owned_capability: other_owned,
+            vector_site: other_vector_site,
+        } = other;
         let merged_owned = if self.sources.is_empty() && self.components.is_none() {
-            other.owned_capability
+            other_owned
         } else {
-            self.owned_capability && other.owned_capability
+            self.owned_capability && other_owned
         };
-        if self.vector_site != other.vector_site {
+        if self.vector_site != other_vector_site {
             self.vector_site = None;
         }
-        self.capture_effect = match (self.capture_effect.take(), other.capture_effect) {
-            (Some(left), Some(right)) => Some(left.merge(right)),
-            // An effect that is missing on one path could be any function
-            // body, so do not narrow the merged value.
-            (Some(effect), None) | (None, Some(effect)) => Some(effect.merge(CaptureEffect::all())),
-            (None, None) => None,
-        };
-        match (&mut self.components, other.components) {
+        let self_effect = self.capture_effect.take();
+        match (&mut self.components, other_components) {
             (Some(left), Some(right)) => {
                 for (key, child) in right {
                     left.entry(key)
@@ -485,11 +503,66 @@ impl ReferenceProvenance {
                         .or_insert(child);
                 }
             }
-            (None, Some(right)) if self.sources.is_empty() => self.components = Some(right),
-            (Some(_), None) if !other.sources.is_empty() => self.components = None,
+            (None, Some(right)) if self.sources.is_empty() => {
+                let mut right = right;
+                // A flat branch has no component map, so its effect applies
+                // to every component projection from the adopted map.
+                match (self_effect.as_ref(), other_effect.as_ref()) {
+                    (Some(effect), Some(_)) => {
+                        for child in right.values_mut() {
+                            child.merge_capture_effect(effect.clone());
+                        }
+                    }
+                    (Some(_), None) | (None, Some(_)) => {
+                        for child in right.values_mut() {
+                            child.merge_capture_effect(CaptureEffect::all());
+                        }
+                    }
+                    (None, None) => {}
+                }
+                self.components = Some(right);
+            }
+            (Some(left), None) if other_sources.is_empty() => {
+                match (self_effect.as_ref(), other_effect.as_ref()) {
+                    (Some(_), Some(effect)) => {
+                        for child in left.values_mut() {
+                            child.merge_capture_effect(effect.clone());
+                        }
+                    }
+                    (Some(_), None) | (None, Some(_)) => {
+                        for child in left.values_mut() {
+                            child.merge_capture_effect(CaptureEffect::all());
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            (Some(_), None) => self.components = None,
             _ => {}
         }
-        self.include_sources(other.sources);
+        if let Some(components) = &self.components {
+            let mut effect: Option<CaptureEffect> = None;
+            for child in components.values() {
+                if let Some(child_effect) = &child.capture_effect {
+                    effect = Some(match effect {
+                        Some(current) => current.merge(child_effect.clone()),
+                        None => child_effect.clone(),
+                    });
+                }
+            }
+            self.capture_effect = effect;
+        } else {
+            self.capture_effect = match (self_effect, other_effect) {
+                (Some(left), Some(right)) => Some(left.merge(right)),
+                // An effect that is missing on one path could be any function
+                // body, so do not narrow the merged value.
+                (Some(effect), None) | (None, Some(effect)) => {
+                    Some(effect.merge(CaptureEffect::all()))
+                }
+                (None, None) => None,
+            };
+        }
+        self.include_sources(other_sources);
         self.owned_capability = merged_owned;
     }
 
@@ -842,6 +915,30 @@ mod pointer_mutability_tests {
         assert!(diagnostics.is_empty(), "parse diagnostics: {diagnostics:?}");
         let error = check(&mut program).expect_err("sema must reject the store");
         assert_eq!(error.message, "cannot assign through an immutable pointer");
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::{CaptureEffect, HashMap, OriginComponent, ReferenceProvenance};
+
+    #[test]
+    fn merging_capture_effect_widens_missing_component_effect() {
+        let mut components = HashMap::default();
+        components.insert(OriginComponent::Element(0), ReferenceProvenance::default());
+        let mut origin = ReferenceProvenance::product(components);
+        origin.merge_capture_effect(CaptureEffect::default());
+        assert_eq!(origin.capture_effect, Some(CaptureEffect::all()));
+        assert_eq!(
+            origin
+                .components
+                .as_ref()
+                .unwrap()
+                .get(&OriginComponent::Element(0))
+                .unwrap()
+                .capture_effect,
+            Some(CaptureEffect::all())
+        );
     }
 }
 
