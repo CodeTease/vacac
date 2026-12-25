@@ -286,6 +286,11 @@ fn enums_reject_duplicate_declarations_and_unsupported_payloads() {
         "enum-struct-recursive-payload",
         "recursive by-value field `link`",
     );
+    assert_compile_error(
+        "enum Loop<'a> { Next(Loop<'a>), Stop } fn main() -> i64 { 0 }\n",
+        "enum-recursive-lifetime-applied-payload",
+        "enum `Loop` has a recursive by-value payload in variant `Next`",
+    );
     // `Good` is an earlier acyclic *named* type, so a cycle detector that only
     // inspects the first resolvable tuple element would stop at `Good` and miss
     // the recursive `Link` in the second element.
