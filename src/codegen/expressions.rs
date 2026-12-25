@@ -521,7 +521,7 @@ impl<'ctx> Codegen<'ctx> {
                     }
                     if !self.reference_target_is_supported(
                         target_type,
-                        &mut std::collections::HashSet::new(),
+                        &mut crate::collections::HashSet::default(),
                     )? {
                         return Err(Diagnostic::at(
                             span.into(),
@@ -577,7 +577,7 @@ impl<'ctx> Codegen<'ctx> {
                     }
                     if !self.reference_target_is_supported(
                         target_type,
-                        &mut std::collections::HashSet::new(),
+                        &mut crate::collections::HashSet::default(),
                     )? {
                         return Err(Diagnostic::at(
                             span.into(),

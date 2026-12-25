@@ -10,10 +10,12 @@ impl Checker {
         return_type: ValueType,
         function_body: bool,
     ) -> Result<bool, Diagnostic> {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
         let exited_scope = self.scopes.len() - 1;
-        self.immutable_scopes.push(std::collections::HashSet::new());
-        self.loop_scopes.push(std::collections::HashSet::new());
+        self.immutable_scopes
+            .push(crate::collections::HashSet::default());
+        self.loop_scopes
+            .push(crate::collections::HashSet::default());
         self.push_loan_scope();
         let mut returns = false;
         let mut unreachable = false;
@@ -86,7 +88,7 @@ impl Checker {
     }
 
     pub(super) fn merge_reference_origins(&mut self, states: Vec<BindingOrigins>) {
-        let mut merged = HashMap::new();
+        let mut merged = HashMap::default();
         for state in states {
             for (key, origin) in state {
                 merged
@@ -281,7 +283,7 @@ impl Checker {
                 };
                 self.expect_type(value_type, binding_type, span_of_expr(value), &context)?;
                 let mut bindings = Vec::new();
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = crate::collections::HashSet::default();
                 self.check_pattern(pattern, binding_type, *span, &mut bindings, &mut seen)?;
                 if let Some((name, _)) = bindings
                     .iter()
@@ -292,7 +294,7 @@ impl Checker {
                         format!("`{name}` is already declared in this scope"),
                     ));
                 }
-                let mut origins = HashMap::new();
+                let mut origins = HashMap::default();
                 let origin = self.component_origin(value)?;
                 Self::pattern_origins(pattern, &origin, &mut origins);
                 if bindings.is_empty()
@@ -734,12 +736,14 @@ impl Checker {
                 self.expect_type(end_type, ValueType::I64, span_of_expr(end), "for range end")?;
 
                 let header = self.nll.fork();
-                self.scopes
-                    .push(HashMap::from([(name.clone(), ValueType::I64)]));
+                self.scopes.push(crate::collections::map_from([(
+                    name.clone(),
+                    ValueType::I64,
+                )]));
                 self.immutable_scopes
-                    .push(std::collections::HashSet::from([name.clone()]));
+                    .push(crate::collections::set_from([name.clone()]));
                 self.loop_scopes
-                    .push(std::collections::HashSet::from([name.clone()]));
+                    .push(crate::collections::set_from([name.clone()]));
                 let loop_scope = self.scopes.len() - 1;
                 self.nll.record_def(loop_scope, name);
                 let body_entry = self.nll.new_node();
@@ -797,12 +801,14 @@ impl Checker {
                     ));
                 }
                 let header = self.nll.fork();
-                self.scopes
-                    .push(HashMap::from([(name.clone(), ValueType::from(element))]));
+                self.scopes.push(crate::collections::map_from([(
+                    name.clone(),
+                    ValueType::from(element),
+                )]));
                 self.immutable_scopes
-                    .push(std::collections::HashSet::from([name.clone()]));
+                    .push(crate::collections::set_from([name.clone()]));
                 self.loop_scopes
-                    .push(std::collections::HashSet::from([name.clone()]));
+                    .push(crate::collections::set_from([name.clone()]));
                 let loop_scope = self.scopes.len() - 1;
                 self.nll.record_def(loop_scope, name);
                 let body_entry = self.nll.new_node();

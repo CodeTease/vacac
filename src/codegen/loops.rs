@@ -146,7 +146,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         let binding_id = self.next_binding_id();
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
         self.scopes.last_mut().unwrap().insert(
             name.to_owned(),
             Local {
@@ -288,7 +288,7 @@ impl<'ctx> Codegen<'ctx> {
         self.root_slot(value_slot, element_type, false)?;
 
         let binding_id = self.next_binding_id();
-        self.scopes.push(HashMap::from([(
+        self.scopes.push(crate::collections::map_from([(
             name.to_owned(),
             Local {
                 pointer: value_slot,
@@ -431,7 +431,7 @@ impl<'ctx> Codegen<'ctx> {
         let value_slot = self.create_entry_alloca(element_type, name)?;
         self.root_slot(value_slot, element_type, false)?;
         let binding_id = self.next_binding_id();
-        self.scopes.push(HashMap::from([(
+        self.scopes.push(crate::collections::map_from([(
             name.to_owned(),
             Local {
                 pointer: value_slot,

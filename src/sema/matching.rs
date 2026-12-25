@@ -64,7 +64,7 @@ impl Checker {
         let mut arm_loans = Vec::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut bindings = Vec::new();
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = crate::collections::HashSet::default();
             let row = self.build_pattern_row(
                 &arm.pattern,
                 value_type,
@@ -165,11 +165,13 @@ impl Checker {
         for (name, ty) in bound_types {
             self.initialize_move_binding(arm_scope, &name, ty)?;
         }
-        self.immutable_scopes.push(std::collections::HashSet::new());
-        self.loop_scopes.push(std::collections::HashSet::new());
+        self.immutable_scopes
+            .push(crate::collections::HashSet::default());
+        self.loop_scopes
+            .push(crate::collections::HashSet::default());
         self.push_loan_scope();
         if let Some(origin) = value_origin {
-            let mut origins = HashMap::new();
+            let mut origins = HashMap::default();
             Self::pattern_origins(&arm.pattern, &origin, &mut origins);
             for (name, origin) in origins {
                 let ty = self.scopes[arm_scope][&name];
@@ -275,7 +277,7 @@ impl Checker {
         ty: ValueType,
         span: Span,
         bindings: &mut Vec<(String, ValueType)>,
-        seen: &mut std::collections::HashSet<String>,
+        seen: &mut crate::collections::HashSet<String>,
     ) -> Result<PatternRow, Diagnostic> {
         Ok(match pattern {
             MatchPattern::Wildcard => PatternRow::Wild,
@@ -385,7 +387,7 @@ impl Checker {
                     return Err(at(span, format!("struct `{name}` is private")));
                 }
                 self.reject_opaque_std_struct(&declaration, span)?;
-                let mut resolved = HashMap::new();
+                let mut resolved = HashMap::default();
                 for (field_name, pattern, field_span) in fields {
                     if resolved.contains_key(field_name.as_str()) {
                         return Err(at(
@@ -1039,7 +1041,7 @@ impl Checker {
         ty: ValueType,
         span: Span,
         bindings: &mut Vec<(String, ValueType)>,
-        seen: &mut std::collections::HashSet<String>,
+        seen: &mut crate::collections::HashSet<String>,
     ) -> Result<(), Diagnostic> {
         match pattern {
             MatchPattern::Wildcard => Ok(()),
@@ -1128,7 +1130,7 @@ impl Checker {
                     return Err(at(span, format!("struct `{name}` is private")));
                 }
                 self.reject_opaque_std_struct(&declaration, span)?;
-                let mut seen_fields = std::collections::HashSet::new();
+                let mut seen_fields = crate::collections::HashSet::default();
                 for (field_name, pattern, field_span) in fields {
                     if !seen_fields.insert(field_name.as_str()) {
                         return Err(at(

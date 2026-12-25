@@ -22,14 +22,14 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 .iter()
                 .map(|declaration| declaration.name.as_str()),
         )
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<crate::collections::HashSet<_>>();
 
     fn check_type(
         ty: &Type,
-        parameters: &std::collections::HashSet<&str>,
+        parameters: &crate::collections::HashSet<&str>,
         generic_structs: &HashMap<&str, usize>,
         generic_enums: &HashMap<&str, usize>,
-        known_types: &std::collections::HashSet<&str>,
+        known_types: &crate::collections::HashSet<&str>,
         span: Span,
     ) -> Result<(), Diagnostic> {
         match ty {
@@ -199,8 +199,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
             .generic_params
             .iter()
             .map(|parameter| parameter.name.as_str())
-            .collect::<std::collections::HashSet<_>>();
-        let mut seen = std::collections::HashSet::new();
+            .collect::<crate::collections::HashSet<_>>();
+        let mut seen = crate::collections::HashSet::default();
         for field in &declaration.fields {
             if !seen.insert(field.name.as_str()) {
                 return Err(Diagnostic::at(
@@ -233,8 +233,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
             .generic_params
             .iter()
             .map(|parameter| parameter.name.as_str())
-            .collect::<std::collections::HashSet<_>>();
-        let mut variants = std::collections::HashSet::new();
+            .collect::<crate::collections::HashSet<_>>();
+        let mut variants = crate::collections::HashSet::default();
         for variant in &declaration.variants {
             if !variants.insert(variant.name.as_str()) {
                 return Err(Diagnostic::at(
@@ -263,8 +263,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
             .generic_params
             .iter()
             .map(|parameter| parameter.name.as_str())
-            .collect::<std::collections::HashSet<_>>();
-        let mut seen = std::collections::HashSet::new();
+            .collect::<crate::collections::HashSet<_>>();
+        let mut seen = crate::collections::HashSet::default();
         for param in &function.params {
             if !seen.insert(param.name.as_str()) {
                 return Err(Diagnostic::at(

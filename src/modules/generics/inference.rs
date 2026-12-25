@@ -174,14 +174,14 @@ impl Specializer {
         expr: &Expr,
         variables: &HashMap<String, Type>,
     ) -> Option<Type> {
-        self.infer_expr_type_inner(expr, variables, &mut std::collections::HashSet::new())
+        self.infer_expr_type_inner(expr, variables, &mut crate::collections::HashSet::default())
     }
 
     fn infer_expr_type_inner(
         &self,
         expr: &Expr,
         variables: &HashMap<String, Type>,
-        visiting_globals: &mut std::collections::HashSet<String>,
+        visiting_globals: &mut crate::collections::HashSet<String>,
     ) -> Option<Type> {
         match expr {
             Expr::Integer(..) => Some(Type::I64),
@@ -439,7 +439,7 @@ impl Specializer {
         &self,
         block: &Block,
         variables: &mut HashMap<String, Type>,
-        visiting_globals: &mut std::collections::HashSet<String>,
+        visiting_globals: &mut crate::collections::HashSet<String>,
     ) -> Option<Type> {
         for statement in &block.statements {
             match statement {
@@ -475,7 +475,7 @@ impl Specializer {
         &self,
         block: &Block,
         variables: &mut HashMap<String, Type>,
-        visiting_globals: &mut std::collections::HashSet<String>,
+        visiting_globals: &mut crate::collections::HashSet<String>,
     ) -> Option<Type> {
         for statement in &block.statements {
             if let Some(ty) =
@@ -494,7 +494,7 @@ impl Specializer {
         &self,
         statement: &Stmt,
         variables: &mut HashMap<String, Type>,
-        visiting_globals: &mut std::collections::HashSet<String>,
+        visiting_globals: &mut crate::collections::HashSet<String>,
     ) -> Option<Type> {
         match statement {
             Stmt::Break { value, .. } => value
@@ -551,7 +551,7 @@ impl Specializer {
         &self,
         expr: &Expr,
         variables: &mut HashMap<String, Type>,
-        visiting_globals: &mut std::collections::HashSet<String>,
+        visiting_globals: &mut crate::collections::HashSet<String>,
     ) -> Option<Type> {
         match expr {
             Expr::If {

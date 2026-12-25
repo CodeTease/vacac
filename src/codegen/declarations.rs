@@ -1,6 +1,6 @@
 use super::*;
+use crate::collections::HashSet;
 use crate::modules::is_std_module;
-use std::collections::HashSet;
 
 impl<'ctx> Codegen<'ctx> {
     pub(super) fn build_module(
@@ -82,61 +82,61 @@ impl<'ctx> Codegen<'ctx> {
             context,
             module: context.create_module(name),
             builder: context.create_builder(),
-            functions: HashMap::new(),
-            signatures: HashMap::new(),
+            functions: HashMap::default(),
+            signatures: HashMap::default(),
             enums: Vec::new(),
-            enum_ids: HashMap::new(),
+            enum_ids: HashMap::default(),
             enum_types: Vec::new(),
             enum_payload_types: Vec::new(),
             structs: Vec::new(),
-            struct_ids: HashMap::new(),
+            struct_ids: HashMap::default(),
             struct_types: Vec::new(),
             tuple_shapes: Vec::new(),
-            tuple_shape_ids: HashMap::new(),
+            tuple_shape_ids: HashMap::default(),
             array_shapes: Vec::new(),
-            array_shape_ids: HashMap::new(),
+            array_shape_ids: HashMap::default(),
             vector_shapes: Vec::new(),
-            vector_shape_ids: HashMap::new(),
+            vector_shape_ids: HashMap::default(),
             function_shapes: Vec::new(),
-            function_shape_ids: HashMap::new(),
+            function_shape_ids: HashMap::default(),
             reference_types: Vec::new(),
-            reference_type_ids: HashMap::new(),
-            reference_targets_in_progress: std::collections::HashSet::new(),
+            reference_type_ids: HashMap::default(),
+            reference_targets_in_progress: crate::collections::HashSet::default(),
             mutable_reference_types: Vec::new(),
-            mutable_reference_type_ids: HashMap::new(),
+            mutable_reference_type_ids: HashMap::default(),
             weak_types: Vec::new(),
-            weak_type_ids: HashMap::new(),
+            weak_type_ids: HashMap::default(),
             raw_pointer_types: Vec::new(),
-            raw_pointer_type_ids: HashMap::new(),
+            raw_pointer_type_ids: HashMap::default(),
             scopes: Vec::new(),
-            string_literals: HashMap::new(),
+            string_literals: HashMap::default(),
             loop_targets: Vec::new(),
             current_function: None,
             return_type: ValueType::I64,
             module_context: String::new(),
-            function_visibility: HashMap::new(),
-            enum_visibility: HashMap::new(),
-            struct_visibility: HashMap::new(),
-            global_declarations: HashMap::new(),
-            global_types: HashMap::new(),
-            globals: HashMap::new(),
-            global_constant_values: HashMap::new(),
-            global_states: HashMap::new(),
+            function_visibility: HashMap::default(),
+            enum_visibility: HashMap::default(),
+            struct_visibility: HashMap::default(),
+            global_declarations: HashMap::default(),
+            global_types: HashMap::default(),
+            globals: HashMap::default(),
+            global_constant_values: HashMap::default(),
+            global_states: HashMap::default(),
             next_lambda_id: 0,
             next_binding_id: 0,
-            lambda_captures: HashMap::new(),
-            lambda_capture_types: HashMap::new(),
+            lambda_captures: HashMap::default(),
+            lambda_capture_types: HashMap::default(),
             lambda_owner: String::new(),
-            function_adapters: HashMap::new(),
+            function_adapters: HashMap::default(),
             next_adapter_id: 0,
-            c_string_wrappers: HashMap::new(),
-            extern_string_functions: HashMap::new(),
-            function_symbols: HashMap::new(),
-            extern_symbols: HashMap::new(),
+            c_string_wrappers: HashMap::default(),
+            extern_string_functions: HashMap::default(),
+            function_symbols: HashMap::default(),
+            extern_symbols: HashMap::default(),
             precise_gc: false,
             gc_frame: gc::GcFrame::default(),
             pending_gc_frames: Vec::new(),
-            gc_scanners: HashMap::new(),
+            gc_scanners: HashMap::default(),
             gc_pointer_scanner: None,
             next_gc_scanner_id: 0,
         }
@@ -355,9 +355,10 @@ impl<'ctx> Codegen<'ctx> {
                         "references to references are not supported".to_string(),
                     ));
                 }
-                if !self
-                    .reference_target_is_supported(element, &mut std::collections::HashSet::new())?
-                {
+                if !self.reference_target_is_supported(
+                    element,
+                    &mut crate::collections::HashSet::default(),
+                )? {
                     return Err(Diagnostic::at(
                         span.into(),
                         "references to values containing vectors are not supported".to_string(),
@@ -378,9 +379,10 @@ impl<'ctx> Codegen<'ctx> {
                         "invalid mutable reference target".to_string(),
                     ));
                 }
-                if !self
-                    .reference_target_is_supported(element, &mut std::collections::HashSet::new())?
-                {
+                if !self.reference_target_is_supported(
+                    element,
+                    &mut crate::collections::HashSet::default(),
+                )? {
                     return Err(Diagnostic::at(
                         span.into(),
                         "references to values containing vectors are not supported".to_string(),
@@ -580,7 +582,7 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn reference_target_is_supported(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         if self.reference_targets_in_progress.contains(&ty) {
             return Ok(true);
@@ -597,7 +599,7 @@ impl<'ctx> Codegen<'ctx> {
     fn reference_target_is_supported_inner(
         &mut self,
         ty: ValueType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         match ty {
             ValueType::Vector(_) => Ok(false),
@@ -649,7 +651,7 @@ impl<'ctx> Codegen<'ctx> {
     fn reference_element_is_supported(
         &mut self,
         element: ArrayElementType,
-        visited: &mut std::collections::HashSet<ValueType>,
+        visited: &mut crate::collections::HashSet<ValueType>,
     ) -> Result<bool, Diagnostic> {
         self.reference_target_is_supported(ValueType::from(element), visited)
     }
@@ -1005,7 +1007,7 @@ impl<'ctx> Codegen<'ctx> {
             self.module_context = declaration.module.clone();
             self.module_context = declaration.module.clone();
             let mut field_types = Vec::with_capacity(declaration.fields.len());
-            let mut names = std::collections::HashSet::new();
+            let mut names = crate::collections::HashSet::default();
             for field in &declaration.fields {
                 if !names.insert(field.name.as_str()) {
                     return Err(Diagnostic::at(
@@ -1033,8 +1035,8 @@ impl<'ctx> Codegen<'ctx> {
         ty: &Type,
         lifetime: &str,
         kind: ReferenceKind,
-        substitutions: &std::collections::HashMap<String, String>,
-        visited: &mut std::collections::HashSet<(ValueType, Vec<(String, String)>)>,
+        substitutions: &crate::collections::HashMap<String, String>,
+        visited: &mut crate::collections::HashSet<(ValueType, Vec<(String, String)>)>,
     ) -> bool {
         let matches = |found: &str| {
             substitutions
@@ -1084,7 +1086,7 @@ impl<'ctx> Codegen<'ctx> {
                         .collect(),
                     _ => Vec::new(),
                 };
-                let field_substitutions: std::collections::HashMap<String, String> =
+                let field_substitutions: crate::collections::HashMap<String, String> =
                     lifetime_params.into_iter().zip(use_site).collect();
                 let mut visited_key: Vec<(String, String)> = field_substitutions
                     .iter()
@@ -1124,7 +1126,7 @@ impl<'ctx> Codegen<'ctx> {
 
     pub(super) fn declare_functions(&mut self, program: &Program) -> Result<(), Diagnostic> {
         let mut saw_main = false;
-        let mut c_symbols = std::collections::HashMap::<String, Span>::new();
+        let mut c_symbols = crate::collections::HashMap::<String, Span>::default();
         for function in &program.functions {
             self.module_context = function.module.clone();
             if matches!(
@@ -1164,7 +1166,7 @@ impl<'ctx> Codegen<'ctx> {
                     format!("function `{}` is defined more than once", function.name),
                 ));
             }
-            let mut names = std::collections::HashSet::new();
+            let mut names = crate::collections::HashSet::default();
             for param in &function.params {
                 if param.ty == Type::Unit {
                     return Err(Diagnostic::at(
@@ -1195,12 +1197,12 @@ impl<'ctx> Codegen<'ctx> {
                     })?;
                 if !function.lifetime_params.contains(&lifetime)
                     || !function.params.iter().any(|param| {
-                        let mut visited = std::collections::HashSet::new();
+                        let mut visited = crate::collections::HashSet::default();
                         self.type_has_reference_lifetime(
                             &param.ty,
                             &lifetime,
                             return_kind,
-                            &std::collections::HashMap::new(),
+                            &crate::collections::HashMap::default(),
                             &mut visited,
                         )
                     })
@@ -1439,7 +1441,7 @@ impl<'ctx> Codegen<'ctx> {
 }
 
 fn external_function_symbols(program: &Program) -> HashSet<String> {
-    let mut exported = HashSet::from(["main".to_owned(), "vaca_main".to_owned()]);
+    let mut exported = crate::collections::set_from(["main".to_owned(), "vaca_main".to_owned()]);
     for function in &program.functions {
         if !is_std_module(&function.module) {
             let symbol = if function.name == "main" {

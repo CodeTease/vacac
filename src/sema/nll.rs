@@ -382,11 +382,11 @@ impl NllState {
         }
         needed.sort_unstable();
         needed.dedup();
-        let mut live = HashMap::new();
+        let mut live = HashMap::default();
         for binding in needed {
             live.insert(binding, self.live_nodes(binding));
         }
-        let mut explicit_live = HashMap::new();
+        let mut explicit_live = HashMap::default();
         let mut explicit_loans: Vec<usize> = self
             .conflicts
             .iter()
@@ -687,11 +687,11 @@ mod tests {
         state.record_loan(7, BorrowKind::Shared, LoanOrigin::Binding);
         state.add_carrier(7, owner);
         state.add_carrier(7, alias);
-        let mut live = HashMap::new();
+        let mut live = HashMap::default();
         live.insert(owner, state.live_nodes(owner));
         live.insert(alias, state.live_nodes(alias));
-        assert!(!state.loan_is_live(7, n1, &live, &HashMap::new()));
-        assert!(state.loan_is_live(7, n2, &live, &HashMap::new()));
-        assert!(state.loan_is_live(7, n3, &live, &HashMap::new()));
+        assert!(!state.loan_is_live(7, n1, &live, &HashMap::default()));
+        assert!(state.loan_is_live(7, n2, &live, &HashMap::default()));
+        assert!(state.loan_is_live(7, n3, &live, &HashMap::default()));
     }
 }

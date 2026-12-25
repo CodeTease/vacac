@@ -197,7 +197,7 @@ impl Specializer {
             if info.trait_arguments.len() != trait_arguments.len() {
                 continue;
             }
-            let mut substitutions = Substitution::new();
+            let mut substitutions = Substitution::default();
             let target_matches = self
                 .unify(&info.target, self_type, &mut substitutions, span)
                 .is_ok();
@@ -329,7 +329,7 @@ impl Specializer {
             .map(|argument| self.normalize_type(argument, substitutions, call_span))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut inferred = Substitution::new();
+        let mut inferred = Substitution::default();
         if let Some(self_type) = &explicit_self {
             inferred.insert("#Self".to_owned(), self_type.clone());
         }
@@ -348,7 +348,7 @@ impl Specializer {
             inferred.insert(parameter.name.clone(), argument.clone());
         }
 
-        let mut formal_substitutions = HashMap::new();
+        let mut formal_substitutions = HashMap::default();
         formal_substitutions.insert("Self".to_owned(), Type::Parameter("#Self".to_owned()));
         let formals = function
             .params
@@ -606,7 +606,7 @@ impl Specializer {
             };
             let expected = self.normalize_type(expected.clone(), substitutions, call_span)?;
             let actual = self.normalize_type(actual, substitutions, call_span)?;
-            let mut checked = Substitution::new();
+            let mut checked = Substitution::default();
             if self
                 .unify(&expected, &actual, &mut checked, call_span)
                 .is_err()
@@ -739,7 +739,7 @@ impl Specializer {
                 span,
             } if type_arguments.is_empty() && self.generic_structs.contains_key(name) => {
                 let template = self.generic_structs.get(name)?;
-                let mut inferred = Substitution::new();
+                let mut inferred = Substitution::default();
                 for (field_name, value, _) in fields {
                     let field = template
                         .fields
@@ -771,7 +771,7 @@ impl Specializer {
                 if payload.len() != variant.payload.len() {
                     return None;
                 }
-                let mut inferred = Substitution::new();
+                let mut inferred = Substitution::default();
                 for (formal, value) in variant.payload.iter().zip(payload) {
                     let actual = self.infer_trait_argument_type(value, variables)?;
                     self.unify(formal, &actual, &mut inferred, *span).ok()?;

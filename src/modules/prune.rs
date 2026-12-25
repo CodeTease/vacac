@@ -1,6 +1,6 @@
 use super::is_std_module;
 use crate::ast::{Block, Expr, Function, GenericParam, Program, Stmt, TraitRef, Type};
-use std::collections::{HashMap, HashSet};
+use crate::collections::{HashMap, HashSet};
 
 /// Whether a declared type mentions one of the given named types anywhere in
 /// its structure.
@@ -73,12 +73,13 @@ pub(super) fn prune_unused_std(program: &mut Program) {
         std_names,
         std_traits,
         std_globals,
-        reachable: HashSet::new(),
+        reachable: HashSet::default(),
         pending: Vec::new(),
-        reachable_globals: HashSet::new(),
+        reachable_globals: HashSet::default(),
         pending_globals: Vec::new(),
-        traits: HashSet::new(),
+        traits: HashSet::default(),
         module: String::new(),
+        qualified: String::new(),
     };
 
     for function in &program.functions {
@@ -286,6 +287,7 @@ pub(super) fn prune_unreachable_std(program: &mut Program) {
             reachable_globals: vec![false; program.globals.len()],
             pending: Vec::new(),
             module: String::new(),
+            qualified: String::new(),
             unresolved_dispatch: false,
         };
         for (index, function) in program.functions.iter().enumerate() {
@@ -346,6 +348,8 @@ struct ConcreteReferences<'program, 'map> {
     /// Module owning the function or global currently being walked. Names that
     /// resolve within that module can remain bare after name resolution.
     module: String,
+    /// Reusable buffer for `module::name` candidates.
+    qualified: String,
     unresolved_dispatch: bool,
 }
 
@@ -353,7 +357,9 @@ impl ConcreteReferences<'_, '_> {
     fn visit(&mut self, name: NameRef<'_>) {
         match name {
             NameRef::Function(name) => {
-                let Some(index) = find_reference(self.functions, &self.module, name) else {
+                let Some(index) =
+                    find_reference(self.functions, &self.module, name, &mut self.qualified)
+                else {
                     return;
                 };
                 if !self.reachable_functions[index] {
@@ -362,7 +368,9 @@ impl ConcreteReferences<'_, '_> {
                 }
             }
             NameRef::Global(name) => {
-                let Some(index) = find_reference(self.globals, &self.module, name) else {
+                let Some(index) =
+                    find_reference(self.globals, &self.module, name, &mut self.qualified)
+                else {
                     return;
                 };
                 if !self.reachable_globals[index] {
@@ -380,13 +388,21 @@ impl ConcreteReferences<'_, '_> {
 /// Resolve a reference from a standard-library body against its owning module
 /// as well as literally. Same-module function and global references are left
 /// bare by name resolution.
-fn find_reference(declarations: &HashMap<&str, usize>, module: &str, name: &str) -> Option<usize> {
+fn find_reference(
+    declarations: &HashMap<&str, usize>,
+    module: &str,
+    name: &str,
+    qualified: &mut String,
+) -> Option<usize> {
     let name = name.strip_prefix("::").unwrap_or(name);
     if let Some(&index) = declarations.get(name) {
         return Some(index);
     }
     if !name.contains("::") && is_std_module(module) {
-        let qualified = format!("{module}::{name}");
+        qualified.clear();
+        qualified.push_str(module);
+        qualified.push_str("::");
+        qualified.push_str(name);
         return declarations.get(qualified.as_str()).copied();
     }
     None
@@ -404,6 +420,23 @@ struct References {
     /// Module that owns the declaration currently being traversed. Bare global
     /// and function names in standard-library bodies refer to this module.
     module: String,
+    /// Reusable buffer for `module::name` candidates.
+    qualified: String,
+}
+
+fn record_reference(
+    std_names: &HashSet<String>,
+    reachable: &mut HashSet<String>,
+    pending: &mut Vec<String>,
+    candidate: &str,
+) {
+    if !std_names.contains(candidate) {
+        return;
+    }
+    let candidate = candidate.to_owned();
+    if reachable.insert(candidate.clone()) {
+        pending.push(candidate);
+    }
 }
 
 impl References {
@@ -454,30 +487,47 @@ impl References {
 
     /// Match a bare standard-library name against the module currently being
     /// traversed in addition to a name that is already fully qualified.
-    fn candidates(&self, name: &str) -> [String; 2] {
-        let bare = name.strip_prefix("::").unwrap_or(name);
-        if bare.contains("::") || self.module.is_empty() {
-            [bare.to_owned(), bare.to_owned()]
-        } else {
-            [bare.to_owned(), format!("{}::{bare}", self.module)]
-        }
-    }
-
     fn mark(&mut self, name: &str) {
-        for candidate in self.candidates(name) {
-            if self.std_names.contains(&candidate) && self.reachable.insert(candidate.clone()) {
-                self.pending.push(candidate);
-            }
+        let bare = name.strip_prefix("::").unwrap_or(name);
+        record_reference(
+            &self.std_names,
+            &mut self.reachable,
+            &mut self.pending,
+            bare,
+        );
+        if !bare.contains("::") && !self.module.is_empty() {
+            self.qualified.clear();
+            self.qualified.push_str(&self.module);
+            self.qualified.push_str("::");
+            self.qualified.push_str(bare);
+            record_reference(
+                &self.std_names,
+                &mut self.reachable,
+                &mut self.pending,
+                &self.qualified,
+            );
         }
     }
 
     fn mark_global(&mut self, name: &str) {
-        for candidate in self.candidates(name) {
-            if self.std_globals.contains(&candidate)
-                && self.reachable_globals.insert(candidate.clone())
-            {
-                self.pending_globals.push(candidate);
-            }
+        let bare = name.strip_prefix("::").unwrap_or(name);
+        record_reference(
+            &self.std_globals,
+            &mut self.reachable_globals,
+            &mut self.pending_globals,
+            bare,
+        );
+        if !bare.contains("::") && !self.module.is_empty() {
+            self.qualified.clear();
+            self.qualified.push_str(&self.module);
+            self.qualified.push_str("::");
+            self.qualified.push_str(bare);
+            record_reference(
+                &self.std_globals,
+                &mut self.reachable_globals,
+                &mut self.pending_globals,
+                &self.qualified,
+            );
         }
     }
 
@@ -631,5 +681,41 @@ fn walk_expr(expression: &Expr, visit: &mut impl FnMut(NameRef<'_>)) {
         | Expr::String(..)
         | Expr::Null { .. }
         | Expr::Unit(..) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_reference_only_tracks_std_matches_once() {
+        let std_names = crate::collections::set_from(["std::a".to_owned()]);
+        let mut reachable = HashSet::default();
+        let mut pending = Vec::new();
+        record_reference(&std_names, &mut reachable, &mut pending, "user");
+        record_reference(&std_names, &mut reachable, &mut pending, "std::a");
+        record_reference(&std_names, &mut reachable, &mut pending, "std::a");
+        assert_eq!(pending, ["std::a"]);
+    }
+
+    #[test]
+    fn find_reference_matches_bare_and_qualified_std_names() {
+        let declarations: HashMap<&str, usize> =
+            crate::collections::map_from([("std::m::a", 1), ("b", 2)]);
+        let mut qualified = String::from("stale");
+        assert_eq!(
+            find_reference(&declarations, "std::m", "a", &mut qualified),
+            Some(1)
+        );
+        assert_eq!(qualified, "std::m::a");
+        assert_eq!(
+            find_reference(&declarations, "std::m", "b", &mut qualified),
+            Some(2)
+        );
+        assert_eq!(
+            find_reference(&declarations, "user::m", "a", &mut qualified),
+            None
+        );
     }
 }

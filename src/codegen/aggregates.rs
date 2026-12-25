@@ -347,7 +347,7 @@ impl<'ctx> Codegen<'ctx> {
         let declaration = self.structs[struct_id].clone();
         let struct_type = self.struct_types[struct_id];
         let mut aggregate = struct_type.const_zero().as_basic_value_enum();
-        let mut initialized = std::collections::HashSet::new();
+        let mut initialized = crate::collections::HashSet::default();
         for (field_name, expression, field_span) in fields {
             if !initialized.insert(field_name.as_str()) {
                 return Err(Diagnostic::at(

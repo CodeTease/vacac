@@ -81,7 +81,7 @@ pub(super) fn emit_object(
     level: Option<OptLevel>,
     precise_gc: bool,
 ) -> Result<bool, Diagnostic> {
-    let context = Context::create();
+    let context = compiler_context(true);
     let (module, needs_native_stdlib) = Codegen::build_module(&context, program, precise_gc)?;
     let settings = BackendSettings::for_level(level);
     let machine = target_machine(settings)?;
@@ -98,7 +98,7 @@ pub(super) fn emit_llvm(
     level: Option<OptLevel>,
     precise_gc: bool,
 ) -> Result<(), Diagnostic> {
-    let context = Context::create();
+    let context = compiler_context(false);
     let (module, _) = Codegen::build_module(&context, program, precise_gc)?;
     let settings = BackendSettings::for_level(level);
     let machine = target_machine(settings)?;
@@ -165,5 +165,33 @@ mod tests {
                 }
             );
         }
+    }
+
+    fn named_add_ir(discard_value_names: bool) -> String {
+        let context = compiler_context(discard_value_names);
+        let module = context.create_module("names");
+        let i64_type = context.i64_type();
+        let function = module.add_function("f", i64_type.fn_type(&[i64_type.into()], false), None);
+        let entry = context.append_basic_block(function, "entry");
+        let builder = context.create_builder();
+        builder.position_at_end(entry);
+        let argument = function.get_nth_param(0).unwrap().into_int_value();
+        let sum = builder
+            .build_int_add(argument, i64_type.const_int(1, false), "sum")
+            .unwrap();
+        builder.build_return(Some(&sum)).unwrap();
+        module.verify().unwrap();
+        module.print_to_string().to_string()
+    }
+
+    #[test]
+    fn discarded_value_names_keep_globals_but_drop_locals() {
+        let discarded = named_add_ir(true);
+        assert!(discarded.contains("@f"), "{discarded}");
+        assert!(!discarded.contains("%sum"), "{discarded}");
+
+        let named = named_add_ir(false);
+        assert!(named.contains("@f"), "{named}");
+        assert!(named.contains("%sum"), "{named}");
     }
 }

@@ -1,7 +1,7 @@
 use super::is_std_module;
 use crate::ast::*;
+use crate::collections::{HashMap, HashSet};
 use crate::diagnostic::Diagnostic;
-use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
 struct Symbol {
@@ -129,7 +129,7 @@ fn collect_imports(
             )
         })
         .collect::<HashMap<_, _>>();
-    let mut imports: HashMap<String, HashMap<String, Import>> = HashMap::new();
+    let mut imports: HashMap<String, HashMap<String, Import>> = HashMap::default();
     for declaration in &program.uses {
         let full = declaration.path.join("::");
         let alias = declaration
@@ -262,7 +262,7 @@ fn is_builtin(name: &str) -> bool {
 }
 
 pub(super) fn resolve_names(program: &mut Program) -> Result<(), Diagnostic> {
-    let mut symbols = HashMap::<String, Symbol>::new();
+    let mut symbols = HashMap::<String, Symbol>::default();
     let module_names = program
         .modules
         .iter()
@@ -387,7 +387,7 @@ pub(super) fn resolve_names(program: &mut Program) -> Result<(), Diagnostic> {
     for declaration in &mut program.traits {
         declaration.name = qualify(&declaration.module, &declaration.name);
         resolve_generic_bounds(&mut declaration.generic_params, &declaration.module, &scope)?;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for function in &mut declaration.functions {
             if !seen.insert(function.name.clone()) {
                 return Err(Diagnostic::at(
@@ -790,7 +790,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn push_scope(&mut self) {
-        self.scopes.push(HashSet::new());
+        self.scopes.push(HashSet::default());
     }
 
     fn pop_scope(&mut self) {

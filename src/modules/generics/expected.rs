@@ -387,7 +387,7 @@ impl Specializer {
                             self.unify(
                                 expected_payload,
                                 &actual,
-                                &mut Substitution::new(),
+                                &mut Substitution::default(),
                                 *variant_span,
                             )?;
                         }

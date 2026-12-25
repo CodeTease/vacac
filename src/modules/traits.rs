@@ -1,6 +1,6 @@
 use crate::ast::*;
+use crate::collections::{HashMap, HashSet};
 use crate::diagnostic::Diagnostic;
-use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub(crate) struct TraitInfo {
@@ -120,8 +120,8 @@ pub(crate) fn prepare(program: &mut Program) -> Result<TraitRegistry, Diagnostic
 }
 
 fn type_shapes(program: &Program) -> TypeShapes {
-    let mut generic_arity = HashMap::new();
-    let mut known_types = HashSet::new();
+    let mut generic_arity = HashMap::default();
+    let mut known_types = HashSet::default();
     for declaration in &program.structs {
         known_types.insert(declaration.name.clone());
         if !declaration.generic_params.is_empty() {
@@ -162,7 +162,7 @@ fn validate_declaration_types(
                         .map(|parameter| parameter.name.clone()),
                 )
                 .collect::<HashSet<_>>();
-            let mut seen_params = HashSet::new();
+            let mut seen_params = HashSet::default();
             for param in &function.params {
                 if !seen_params.insert(param.name.as_str()) {
                     return Err(at(
@@ -504,7 +504,7 @@ fn validate_bounds<'a>(
         .map(|parameter| parameter.name.clone())
         .collect::<HashSet<_>>();
     for parameter in parameters {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for bound in &parameter.bounds {
             let Some(trait_info) = registry.trait_by_name(&bound.name) else {
                 return Err(at(
@@ -577,7 +577,7 @@ fn validate_impl_target(declaration: &ImplDecl) -> Result<(), Diagnostic> {
             "an impl target cannot be a bare type parameter",
         ));
     }
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     collect_target_parameters(&declaration.target, &parameters, &mut used)?;
     for argument in &declaration.trait_arguments {
         collect_target_parameters(argument, &parameters, &mut used)?;
@@ -661,12 +661,12 @@ fn validate_and_lower_impl(
     shapes: &TypeShapes,
 ) -> Result<ImplInfo, Diagnostic> {
     let trait_info = registry.trait_info(trait_id).clone();
-    let mut by_name = HashMap::new();
+    let mut by_name = HashMap::default();
     for required in &trait_info.functions {
         by_name.insert(required.name.as_str(), required);
     }
-    let mut seen = HashSet::new();
-    let mut methods = HashMap::new();
+    let mut seen = HashSet::default();
+    let mut methods = HashMap::default();
     let target = declaration.target.clone();
     let trait_arguments = declaration.trait_arguments.clone();
     for function in &mut declaration.functions {
@@ -708,7 +708,7 @@ fn validate_and_lower_impl(
             function,
         );
         let required_bounds = function_bound_keys(&required.generic_params, &substitutions);
-        let mut impl_bound_substitutions = HashMap::new();
+        let mut impl_bound_substitutions = HashMap::default();
         impl_bound_substitutions.insert("Self".to_owned(), declaration.target.clone());
         let actual_bounds =
             function_bound_keys(&function.generic_params, &impl_bound_substitutions);
@@ -826,7 +826,7 @@ fn validate_and_lower_impl(
             &required.name,
         );
         let mut function_parameters = required.generic_params.clone();
-        let mut substitutions = HashMap::new();
+        let mut substitutions = HashMap::default();
         substitutions.insert("Self".to_owned(), declaration.target.clone());
         for (parameter, argument) in trait_info
             .generic_params
@@ -901,7 +901,7 @@ fn signature_substitutions(
     required: &TraitFunction,
     function: &Function,
 ) -> HashMap<String, Type> {
-    let mut substitutions = HashMap::new();
+    let mut substitutions = HashMap::default();
     substitutions.insert("Self".to_owned(), target.clone());
     for (parameter, argument) in trait_parameters.iter().zip(trait_arguments) {
         substitutions.insert(parameter.name.clone(), argument.clone());
@@ -960,7 +960,7 @@ fn trait_method_name(trait_name: &str, arguments: &[Type], target: &Type, method
 }
 
 fn substitute_self_in_function(function: &mut Function, self_type: &Type) {
-    let mut substitutions = HashMap::new();
+    let mut substitutions = HashMap::default();
     substitutions.insert("Self".to_owned(), self_type.clone());
     substitute_parameters_in_function(function, &substitutions);
 }
@@ -1168,7 +1168,7 @@ fn substitute_parameters_in_expr(expr: &mut Expr, substitutions: &HashMap<String
 }
 
 pub(crate) fn substitute_self(ty: &Type, target: &Type) -> Type {
-    let mut substitutions = HashMap::new();
+    let mut substitutions = HashMap::default();
     substitutions.insert("Self".to_owned(), target.clone());
     substitute_parameters(ty, &substitutions)
 }
@@ -1297,8 +1297,8 @@ fn impl_targets_overlap(left: &ImplInfo, right: &ImplInfo) -> bool {
     if left.trait_arguments.len() != right.trait_arguments.len() {
         return false;
     }
-    let mut left_names = HashMap::new();
-    let mut right_names = HashMap::new();
+    let mut left_names = HashMap::default();
+    let mut right_names = HashMap::default();
     let left_target = rename_overlap_variables(&left.target, "L", &mut left_names);
     let right_target = rename_overlap_variables(&right.target, "R", &mut right_names);
     let left_arguments = left
@@ -1311,7 +1311,7 @@ fn impl_targets_overlap(left: &ImplInfo, right: &ImplInfo) -> bool {
         .iter()
         .map(|argument| rename_overlap_variables(argument, "R", &mut right_names))
         .collect::<Vec<_>>();
-    let mut bindings = HashMap::new();
+    let mut bindings = HashMap::default();
     if unify_overlap(&left_target, &right_target, &mut bindings).is_err() {
         return false;
     }
@@ -1546,7 +1546,7 @@ mod tests {
             target,
             trait_arguments,
             generic_params: Vec::new(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             span: Span {
                 line: 1,
                 column: 1,

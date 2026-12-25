@@ -1,7 +1,7 @@
 use crate::ast::{EnumDecl, EnumVariant, GenericParam, PRELUDE_MODULE, Program, Span, Type};
+use crate::collections::{HashMap, HashSet};
 use crate::diagnostic::{Diagnostic, DiagnosticSet, SourceFile};
 use crate::{lexer, parser};
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
@@ -16,8 +16,8 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
         file: None,
     };
     let mut loader = Loader {
-        active: HashSet::new(),
-        loaded: HashMap::new(),
+        active: HashSet::default(),
+        loaded: HashMap::default(),
         embedded: super::stdlib::files().into_iter().collect(),
         diagnostics: Vec::new(),
         program: Program {
@@ -45,7 +45,7 @@ pub(super) fn load(root: &Path) -> Result<Program, DiagnosticSet> {
             uses: Vec::new(),
             sources: Vec::new(),
             functions_are_qualified: false,
-            lambda_captures: HashMap::new(),
+            lambda_captures: HashMap::default(),
         },
     };
     if let Err(error) = loader.visit(&root, String::new(), None) {
