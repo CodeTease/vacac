@@ -334,9 +334,10 @@ impl Checker {
             | Expr::Bool(..)
             | Expr::String(..)
             | Expr::Unit(..)
-            | Expr::Null { .. } => return Ok(ReferenceProvenance::default()),
+            | Expr::Null { .. } => return Ok(ReferenceProvenance::function_free()),
             _ => {}
         }
+        let mut function_free = false;
         let has_references =
             if let Some(&ty) = self.checked_expression_types.get(&(expr as *const Expr)) {
                 let target = match ty {
@@ -344,20 +345,28 @@ impl Checker {
                     _ => ty,
                 };
                 let has_references = self.type_has_references(target)?;
-                if !has_references && !self.type_contains_function(target)? {
-                    return Ok(ReferenceProvenance::default());
+                let contains_function = self.type_contains_function(target)?;
+                if !has_references && !contains_function {
+                    return Ok(ReferenceProvenance::function_free());
                 }
+                // A reference-bearing component without any function value
+                // keeps a missing capture effect instead of widening.
+                function_free = !contains_function;
                 has_references
             } else {
                 false
             };
-        Ok(self.reference_origin(expr)?.unwrap_or_else(|| {
+        let mut origin = self.reference_origin(expr)?.unwrap_or_else(|| {
             if has_references {
                 ReferenceProvenance::unknown()
             } else {
                 ReferenceProvenance::default()
             }
-        }))
+        });
+        if function_free {
+            origin.mark_function_free();
+        }
+        Ok(origin)
     }
 
     pub(super) fn validate_return_provenance(

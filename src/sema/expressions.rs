@@ -1152,6 +1152,7 @@ impl Checker {
                         .unwrap()
                         .insert(param.name.clone(), *ty);
                     self.initialize_move_binding(lambda_scope, &param.name, *ty)?;
+                    let contains_function = self.type_contains_function(*ty)?;
                     if let Some(kind) = match ty {
                         ValueType::Reference(_) => Some(BorrowKind::Shared),
                         ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
@@ -1175,7 +1176,7 @@ impl Checker {
                             .insert((lambda_scope, param.name.clone()), provenance);
                     }
                     if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
-                        && self.type_contains_function(*ty)?
+                        && contains_function
                     {
                         let effect = CaptureEffect::all();
                         if let Some(origin) = self
@@ -1190,6 +1191,14 @@ impl Checker {
                             self.reference_origins
                                 .insert((lambda_scope, param.name.clone()), provenance);
                         }
+                    } else if !contains_function
+                        && let Some(origin) = self
+                            .reference_origins
+                            .get_mut(&(lambda_scope, param.name.clone()))
+                    {
+                        // This parameter cannot carry a function value, so a
+                        // missing capture effect is exact rather than lost.
+                        origin.mark_function_free();
                     }
                 }
                 let previous_return_type = self.current_return_type;
@@ -1569,7 +1578,8 @@ impl Checker {
         payload_type: ValueType,
     ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
         let has_references = self.type_has_references(payload_type)?;
-        if !has_references && !self.type_contains_function(payload_type)? {
+        let contains_function = self.type_contains_function(payload_type)?;
+        if !has_references && !contains_function {
             return Ok(None);
         }
         let Some(origin) = self.reference_origin(value)? else {
@@ -1589,12 +1599,16 @@ impl Checker {
             // Flat origins, and origins whose component map does not describe
             // this payload, must keep the whole value's sources and effect.
             projected.include_sources(origin.sources.iter().cloned());
+            projected.may_hold_function |= origin.may_hold_function;
             if let Some(effect) = origin.capture_effect.clone() {
                 projected.capture_effect = Some(match projected.capture_effect.take() {
                     Some(current) => current.merge(effect),
                     None => effect,
                 });
             }
+        }
+        if !contains_function {
+            projected.mark_function_free();
         }
         Ok(Some(projected))
     }
@@ -1924,6 +1938,7 @@ impl Checker {
                 .cloned()
                 .unwrap_or_default();
             combined.include_sources(origin.sources.iter().cloned());
+            combined.may_hold_function |= origin.may_hold_function;
             if let Some(effect) = origin.capture_effect.clone() {
                 combined.capture_effect = Some(match combined.capture_effect.take() {
                     Some(current) => current.merge(effect),

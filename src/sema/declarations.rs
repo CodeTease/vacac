@@ -957,6 +957,7 @@ impl Checker {
             let ty = self.resolve_type(&param.ty, param.span)?;
             self.scopes[0].insert(param.name.clone(), ty);
             self.initialize_move_binding(0, &param.name, ty)?;
+            let contains_function = self.type_contains_function(ty)?;
             if let Some(kind) = reference_kind(ty) {
                 let provenance = self.parameter_loan(
                     parameter_index,
@@ -984,7 +985,7 @@ impl Checker {
                     .insert((0, param.name.clone()), provenance);
             }
             if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
-                && self.type_contains_function(ty)?
+                && contains_function
             {
                 let effect = CaptureEffect::all();
                 if let Some(origin) = self.reference_origins.get_mut(&(0, param.name.clone())) {
@@ -996,6 +997,12 @@ impl Checker {
                     self.reference_origins
                         .insert((0, param.name.clone()), provenance);
                 }
+            } else if !contains_function
+                && let Some(origin) = self.reference_origins.get_mut(&(0, param.name.clone()))
+            {
+                // This parameter cannot carry a function value, so a missing
+                // capture effect is exact rather than lost.
+                origin.mark_function_free();
             }
             if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
                 self.immutable_scopes[0].insert(param.name.clone());
