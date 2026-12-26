@@ -434,18 +434,18 @@ impl Checker {
     /// those values keep their own loans alive. Resolution therefore follows
     /// reference layers until no new place resolves.
     ///
-    /// The walk is keyed by place with hash sets, so each place is resolved once
-    /// and each source is merged once no matter how many duplicate edges reach
-    /// it; the frontier keeps first-seen order so results stay deterministic.
-    /// Work is bounded by `MAX_REFERENCE_LAYERS`, `MAX_WIDENED_PLACES`, and
+    /// The walk is keyed by place with a hash set, so each place is resolved once
+    /// however many duplicate edges reach it, and the frontier keeps first-seen
+    /// order so results stay deterministic. Every resolved contribution is
+    /// merged, because a contribution whose sources are already present can
+    /// still widen the accumulated capture effect and other metadata. Work is
+    /// bounded by `MAX_REFERENCE_LAYERS`, `MAX_WIDENED_PLACES`, and
     /// `MAX_WIDENED_SOURCES`: when a bound is reached the widened origin is
     /// marked unknown, which every later check treats conservatively, instead of
     /// stalling on a dense provenance graph.
     fn widen_reachable_place_origins(&self, origin: &ReferenceProvenance) -> ReferenceProvenance {
         let mut widened = ReferenceProvenance::default();
         let mut queued: crate::collections::HashSet<BorrowPlace> =
-            crate::collections::HashSet::default();
-        let mut merged: crate::collections::HashSet<ReferenceSource> =
             crate::collections::HashSet::default();
         let mut frontier: Vec<BorrowPlace> = Vec::new();
         for source in &origin.sources {
@@ -466,21 +466,9 @@ impl Checker {
                     return widened;
                 }
                 resolved_places += 1;
-                let Some(mut contribution) = self.local_place_stored_origin(&place) else {
+                let Some(contribution) = self.local_place_stored_origin(&place) else {
                     continue;
                 };
-                // A source that is already merged cannot widen anything, and
-                // merging it again would rescan the accumulated set per
-                // duplicate.
-                contribution
-                    .sources
-                    .retain(|source| merged.insert(source.clone()));
-                if contribution.sources.is_empty()
-                    && contribution.components.is_none()
-                    && contribution.capture_effect.is_none()
-                {
-                    continue;
-                }
                 merged_sources += contribution.sources.len();
                 if merged_sources > MAX_WIDENED_SOURCES {
                     widened.include_sources([ReferenceSource::Unknown]);
@@ -493,6 +481,12 @@ impl Checker {
                         next.push(place.clone());
                     }
                 }
+                // Every contribution is merged, including one whose sources are
+                // already present: `extend` still widens the accumulated capture
+                // effect when a contribution may hold a function value but
+                // carries no summary, and still updates the function, ownership,
+                // and vector-site metadata. Traversal stays deduplicated through
+                // `queued`, and `include_sources` deduplicates the sources.
                 widened.extend(contribution);
             }
             frontier = next;
