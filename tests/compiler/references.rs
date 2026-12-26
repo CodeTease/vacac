@@ -2633,3 +2633,66 @@ fn self_referential_reference_fields_do_not_recurse() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn dereferenced_function_references_keep_missing_capture_effects_widening() {
+    // The provenance of a reference never carries a function value itself, but
+    // a dereference forwards it unchanged. A callee reached that way must still
+    // widen its unknown effect to `All`, even when it is merged with a closure
+    // that has a precise summary.
+    assert_compile_error(
+        r#"
+        fn idle(_ignored: &i64) -> fn() -> i64 {
+            return fn() -> i64 { 0 };
+        }
+        fn leak(callee: &fn(&i64) -> fn() -> i64, flag: bool) -> fn() -> i64 {
+            let local = 42;
+            const reference: &i64 = &local;
+            let dereferenced = *callee;
+            let precise: fn(&i64) -> fn() -> i64 = idle;
+            let picked = if flag { dereferenced } else { precise };
+            let callback = picked(reference);
+            return callback;
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-dereferenced-callee-capture-effect",
+        "closures that capture references cannot escape their source scope",
+    );
+    assert_compile_error(
+        r#"
+        fn leak(callee: &fn(&i64) -> fn() -> i64) -> fn() -> i64 {
+            let local = 42;
+            const reference: &i64 = &local;
+            let dereferenced = *callee;
+            let callback = dereferenced(reference);
+            return callback;
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-dereferenced-callee-without-merge",
+        "closures that capture references cannot escape their source scope",
+    );
+
+    // A reference whose target can never hold a function value still keeps the
+    // narrow summary it was merged with.
+    let result = compile_and_run(
+        r#"
+        fn idle(_ignored: &i64) -> fn() -> i64 {
+            return fn() -> i64 { 0 };
+        }
+        fn run(value: &i64, flag: bool) -> fn() -> i64 {
+            let dereferenced = *value;
+            let precise: fn(&i64) -> fn() -> i64 = idle;
+            let picked = if flag { precise } else { precise };
+            return picked(&dereferenced);
+        }
+        fn main() -> i64 {
+            let answer = 42;
+            run(&answer, true)() - 0
+        }
+        "#,
+        "references-dereferenced-scalar-keeps-precise-effect",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}

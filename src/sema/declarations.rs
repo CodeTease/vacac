@@ -958,6 +958,7 @@ impl Checker {
             self.scopes[0].insert(param.name.clone(), ty);
             self.initialize_move_binding(0, &param.name, ty)?;
             let contains_function = self.type_contains_function(ty)?;
+            let may_yield_function = self.type_may_yield_function(ty)?;
             if let Some(kind) = reference_kind(ty) {
                 let provenance = self.parameter_loan(
                     parameter_index,
@@ -997,11 +998,12 @@ impl Checker {
                     self.reference_origins
                         .insert((0, param.name.clone()), provenance);
                 }
-            } else if !contains_function
+            } else if !may_yield_function
                 && let Some(origin) = self.reference_origins.get_mut(&(0, param.name.clone()))
             {
-                // This parameter cannot carry a function value, so a missing
-                // capture effect is exact rather than lost.
+                // This parameter can never hand out a function value, not even
+                // through a dereference, so a missing capture effect is exact
+                // rather than lost.
                 origin.mark_function_free();
             }
             if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {

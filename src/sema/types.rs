@@ -272,7 +272,28 @@ impl Checker {
                 op: UnaryOp::Dereference,
                 value,
                 ..
-            } => self.reference_origin(value),
+            } => {
+                let Some(mut origin) = self.reference_origin(value)? else {
+                    return Ok(None);
+                };
+                // The forwarded provenance described the reference, not what it
+                // points at. A reference never carries a function value itself,
+                // so recompute the flag from the dereferenced target type:
+                // carrying a function-free reference flag through the
+                // dereference would drop the widening an unknown function value
+                // needs.
+                let pointee = self.dereference_target_type(value).or_else(|| {
+                    self.checked_expression_types
+                        .get(&(expr as *const Expr))
+                        .copied()
+                });
+                let may_yield_function = match pointee {
+                    Some(ty) => self.type_may_yield_function(ty)?,
+                    None => true,
+                };
+                origin.may_hold_function |= may_yield_function;
+                Ok(Some(origin))
+            }
             _ => Ok(None),
         }
     }
@@ -345,13 +366,14 @@ impl Checker {
                     _ => ty,
                 };
                 let has_references = self.type_has_references(target)?;
-                let contains_function = self.type_contains_function(target)?;
-                if !has_references && !contains_function {
+                let may_yield_function = self.type_may_yield_function(target)?;
+                if !has_references && !may_yield_function {
                     return Ok(ReferenceProvenance::function_free());
                 }
-                // A reference-bearing component without any function value
-                // keeps a missing capture effect instead of widening.
-                function_free = !contains_function;
+                // A reference-bearing component that can never hand out a
+                // function value keeps a missing capture effect instead of
+                // widening.
+                function_free = !may_yield_function;
                 has_references
             } else {
                 false
@@ -1235,6 +1257,48 @@ impl Checker {
             self.type_function_flags(ty, &mut crate::collections::HashSet::default())?;
         self.function_flags.insert(ty, contains_function);
         Ok(contains_function)
+    }
+
+    /// Whether a value of this type can hand out a function value through a
+    /// provenance-preserving projection. A reference, weak handle, or raw
+    /// pointer carries no function value itself, but `reference_origin`
+    /// forwards its provenance through a dereference, so the pointee has to be
+    /// inspected as well.
+    pub(super) fn type_may_yield_function(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
+        let mut current = ty;
+        let mut visited = crate::collections::HashSet::default();
+        loop {
+            if self.type_contains_function(current)? {
+                return Ok(true);
+            }
+            if !visited.insert(current) {
+                return Ok(false);
+            }
+            let target = match current {
+                ValueType::Reference(index) => self.reference_types[index],
+                ValueType::MutableReference(index) => self.mutable_reference_types[index],
+                ValueType::Weak(index) => self.weak_types[index],
+                ValueType::RawPointer(index) => self.raw_pointer_types[index].0,
+                _ => return Ok(false),
+            };
+            current = target;
+        }
+    }
+
+    /// The pointee type of a dereference operand, when its checked type is
+    /// already known.
+    fn dereference_target_type(&self, value: &Expr) -> Option<ValueType> {
+        let ty = self
+            .checked_expression_types
+            .get(&(value as *const Expr))
+            .copied()?;
+        match ty {
+            ValueType::Reference(index) => Some(self.reference_types[index]),
+            ValueType::MutableReference(index) => Some(self.mutable_reference_types[index]),
+            ValueType::Weak(index) => Some(self.weak_types[index]),
+            ValueType::RawPointer(index) => Some(self.raw_pointer_types[index].0),
+            _ => None,
+        }
     }
 
     pub(super) fn type_may_hold_vector(

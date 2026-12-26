@@ -1153,6 +1153,7 @@ impl Checker {
                         .insert(param.name.clone(), *ty);
                     self.initialize_move_binding(lambda_scope, &param.name, *ty)?;
                     let contains_function = self.type_contains_function(*ty)?;
+                    let may_yield_function = self.type_may_yield_function(*ty)?;
                     if let Some(kind) = match ty {
                         ValueType::Reference(_) => Some(BorrowKind::Shared),
                         ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
@@ -1191,13 +1192,14 @@ impl Checker {
                             self.reference_origins
                                 .insert((lambda_scope, param.name.clone()), provenance);
                         }
-                    } else if !contains_function
+                    } else if !may_yield_function
                         && let Some(origin) = self
                             .reference_origins
                             .get_mut(&(lambda_scope, param.name.clone()))
                     {
-                        // This parameter cannot carry a function value, so a
-                        // missing capture effect is exact rather than lost.
+                        // This parameter can never hand out a function value,
+                        // not even through a dereference, so a missing capture
+                        // effect is exact rather than lost.
                         origin.mark_function_free();
                     }
                 }
@@ -1578,8 +1580,11 @@ impl Checker {
         payload_type: ValueType,
     ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
         let has_references = self.type_has_references(payload_type)?;
-        let contains_function = self.type_contains_function(payload_type)?;
-        if !has_references && !contains_function {
+        // A payload that is a reference to a function-bearing target still
+        // hands out function values through a dereference, so it must not be
+        // treated as function-free.
+        let may_yield_function = self.type_may_yield_function(payload_type)?;
+        if !has_references && !may_yield_function {
             return Ok(None);
         }
         let Some(origin) = self.reference_origin(value)? else {
@@ -1607,7 +1612,7 @@ impl Checker {
                 });
             }
         }
-        if !contains_function {
+        if !may_yield_function {
             projected.mark_function_free();
         }
         Ok(Some(projected))
