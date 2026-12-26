@@ -444,7 +444,13 @@ impl Checker {
     /// marked unknown, which every later check treats conservatively, instead of
     /// stalling on a dense provenance graph.
     fn widen_reachable_place_origins(&self, origin: &ReferenceProvenance) -> ReferenceProvenance {
-        let mut widened = ReferenceProvenance::default();
+        // Start from an empty origin that is known to hold no function value, so
+        // merging the first contribution keeps its precise capture summary.
+        // `ReferenceProvenance::default()` may hold a function value, which
+        // would make that first merge widen the summary to `All` before any
+        // unknown contribution was seen. Contributions that may hold a function
+        // value still widen it, so this only removes the spurious widening.
+        let mut widened = ReferenceProvenance::function_free();
         let mut queued: crate::collections::HashSet<BorrowPlace> =
             crate::collections::HashSet::default();
         let mut frontier: Vec<BorrowPlace> = Vec::new();
