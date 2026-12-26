@@ -2931,3 +2931,42 @@ fn argument_origins_follow_every_reference_layer_and_keep_unresolved_sources() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn widening_stays_precise_on_dense_provenance_graphs() {
+    // Every Mid references the same leaves, so widening walks many duplicate
+    // edges across three reference layers. It must stay precise and bounded.
+    let result = compile_and_run(
+        r#"
+        struct Leaf { r: &i64 }
+        struct Mid { leaves: [&Leaf; 6] }
+        struct Top { mids: [&Mid; 6], v: i64 }
+        fn sink<'a>(top: &'a Top) -> &'a i64 { &(*top).v }
+        fn main() -> i64 {
+            let v0 = 0;
+            let v1 = 1;
+            let v2 = 2;
+            let v3 = 3;
+            let v4 = 4;
+            let v5 = 5;
+            let l0 = Leaf { r: &v0 };
+            let l1 = Leaf { r: &v1 };
+            let l2 = Leaf { r: &v2 };
+            let l3 = Leaf { r: &v3 };
+            let l4 = Leaf { r: &v4 };
+            let l5 = Leaf { r: &v5 };
+            let m0 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m1 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m2 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m3 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m4 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m5 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let top = Top { mids: [&m0, &m1, &m2, &m3, &m4, &m5], v: 0 };
+            const out = sink(&top);
+            *out
+        }
+        "#,
+        "references-dense-provenance-graph",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}

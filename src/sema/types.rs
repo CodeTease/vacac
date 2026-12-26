@@ -7,6 +7,18 @@ use super::*;
 /// how far a chain of distinct places is followed.
 const MAX_REFERENCE_LAYERS: usize = 8;
 
+/// Places resolved while widening a single origin. Beyond this the widened
+/// origin is marked unknown, which is conservative, so a dense provenance
+/// graph cannot stall compilation.
+const MAX_WIDENED_PLACES: usize = 512;
+
+/// Distinct sources merged while widening a single origin. The widened origin
+/// is carried through later checks that scan sources linearly, so an unbounded
+/// merge turns a dense provenance graph into minutes of compilation. Past this
+/// bound the widened origin is marked unknown instead, which every later check
+/// treats conservatively.
+const MAX_WIDENED_SOURCES: usize = 1024;
+
 impl Checker {
     pub(super) fn record_reference_join(
         &mut self,
@@ -317,16 +329,19 @@ impl Checker {
 
     /// Stored origin of a local place, projected along the place's own path.
     ///
-    /// Returns `None` for a parameter place or an unknown projection, so callers
-    /// can keep the forwarded provenance of the source they could not resolve.
+    /// Returns `None` for a parameter place, so callers can keep the forwarded
+    /// provenance of the source they could not resolve.
+    ///
+    /// The component map is walked by reference and only the origin it lands on
+    /// is cloned. Cloning a whole stored origin for every place that reaches it
+    /// is what makes widening expensive on dense provenance graphs.
     fn local_place_stored_origin(&self, place: &BorrowPlace) -> Option<ReferenceProvenance> {
         let BorrowRoot::Local { scope_index, name } = &place.root else {
             return None;
         };
-        let mut origin = self
-            .reference_origins
-            .get(&(*scope_index, name.clone()))
-            .cloned()?;
+        let mut current = self.reference_origins.get(&(*scope_index, name.clone()))?;
+        let mut projected = false;
+        let mut opaque = false;
         for projection in &place.projections {
             let component = match projection {
                 BorrowProjection::Field(name) => Some(OriginComponent::Field(name.clone())),
@@ -336,11 +351,31 @@ impl Checker {
                 _ => None,
             };
             let Some(component) = component else {
-                origin.components = None;
-                origin.vector_site = None;
+                opaque = true;
                 break;
             };
-            origin = origin.project(&component);
+            projected = true;
+            let Some(components) = &current.components else {
+                // A flat origin keeps its sources through every projection.
+                let mut origin = current.clone();
+                origin.components = None;
+                origin.vector_site = None;
+                return Some(origin);
+            };
+            match components.get(&component) {
+                Some(child) => current = child,
+                // A component the map does not describe projects to an empty
+                // origin, exactly like `ReferenceProvenance::project`.
+                None => return Some(ReferenceProvenance::default()),
+            }
+        }
+        let mut origin = current.clone();
+        if opaque {
+            origin.components = None;
+            origin.vector_site = None;
+        } else if projected {
+            // `project` clears the vector site on every projection step.
+            origin.vector_site = None;
         }
         Some(origin)
     }
@@ -397,28 +432,68 @@ impl Checker {
     /// A callee can read a closure or a reference back out through a reference
     /// argument, or through a reference stored inside a by-value argument, and
     /// those values keep their own loans alive. Resolution therefore follows
-    /// reference layers until no new place resolves; the visited set keeps
-    /// self-referential places from looping.
+    /// reference layers until no new place resolves.
+    ///
+    /// The walk is keyed by place with hash sets, so each place is resolved once
+    /// and each source is merged once no matter how many duplicate edges reach
+    /// it; the frontier keeps first-seen order so results stay deterministic.
+    /// Work is bounded by `MAX_REFERENCE_LAYERS`, `MAX_WIDENED_PLACES`, and
+    /// `MAX_WIDENED_SOURCES`: when a bound is reached the widened origin is
+    /// marked unknown, which every later check treats conservatively, instead of
+    /// stalling on a dense provenance graph.
     fn widen_reachable_place_origins(&self, origin: &ReferenceProvenance) -> ReferenceProvenance {
         let mut widened = ReferenceProvenance::default();
-        let mut visited: Vec<BorrowPlace> = Vec::new();
-        let mut frontier: Vec<ReferenceSource> = origin.sources.clone();
+        let mut queued: crate::collections::HashSet<BorrowPlace> =
+            crate::collections::HashSet::default();
+        let mut merged: crate::collections::HashSet<ReferenceSource> =
+            crate::collections::HashSet::default();
+        let mut frontier: Vec<BorrowPlace> = Vec::new();
+        for source in &origin.sources {
+            if let Some(place) = source.place()
+                && queued.insert(place.clone())
+            {
+                frontier.push(place.clone());
+            }
+        }
         let mut layers = 0;
+        let mut resolved_places = 0;
+        let mut merged_sources = 0;
         while !frontier.is_empty() && layers < MAX_REFERENCE_LAYERS {
             let mut next = Vec::new();
-            for source in frontier {
-                let Some(place) = source.place() else {
+            for place in frontier {
+                if resolved_places == MAX_WIDENED_PLACES {
+                    widened.include_sources([ReferenceSource::Unknown]);
+                    return widened;
+                }
+                resolved_places += 1;
+                let Some(mut contribution) = self.local_place_stored_origin(&place) else {
                     continue;
                 };
-                if visited.iter().any(|seen| seen == place) {
+                // A source that is already merged cannot widen anything, and
+                // merging it again would rescan the accumulated set per
+                // duplicate.
+                contribution
+                    .sources
+                    .retain(|source| merged.insert(source.clone()));
+                if contribution.sources.is_empty()
+                    && contribution.components.is_none()
+                    && contribution.capture_effect.is_none()
+                {
                     continue;
                 }
-                visited.push(place.clone());
-                let Some(place_origin) = self.local_place_stored_origin(place) else {
-                    continue;
-                };
-                next.extend(place_origin.sources.iter().cloned());
-                widened.extend(place_origin);
+                merged_sources += contribution.sources.len();
+                if merged_sources > MAX_WIDENED_SOURCES {
+                    widened.include_sources([ReferenceSource::Unknown]);
+                    return widened;
+                }
+                for source in &contribution.sources {
+                    if let Some(place) = source.place()
+                        && queued.insert(place.clone())
+                    {
+                        next.push(place.clone());
+                    }
+                }
+                widened.extend(contribution);
             }
             frontier = next;
             layers += 1;
