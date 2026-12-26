@@ -1152,6 +1152,8 @@ impl Checker {
                         .unwrap()
                         .insert(param.name.clone(), *ty);
                     self.initialize_move_binding(lambda_scope, &param.name, *ty)?;
+                    let contains_function = self.type_contains_function(*ty)?;
+                    let may_yield_function = self.type_may_yield_function(*ty)?;
                     if let Some(kind) = match ty {
                         ValueType::Reference(_) => Some(BorrowKind::Shared),
                         ValueType::MutableReference(_) => Some(BorrowKind::Mutable),
@@ -1175,7 +1177,7 @@ impl Checker {
                             .insert((lambda_scope, param.name.clone()), provenance);
                     }
                     if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
-                        && self.type_contains_function(*ty)?
+                        && contains_function
                     {
                         let effect = CaptureEffect::all();
                         if let Some(origin) = self
@@ -1190,6 +1192,15 @@ impl Checker {
                             self.reference_origins
                                 .insert((lambda_scope, param.name.clone()), provenance);
                         }
+                    } else if !may_yield_function
+                        && let Some(origin) = self
+                            .reference_origins
+                            .get_mut(&(lambda_scope, param.name.clone()))
+                    {
+                        // This parameter can never hand out a function value,
+                        // not even through a dereference, so a missing capture
+                        // effect is exact rather than lost.
+                        origin.mark_function_free();
                     }
                 }
                 let previous_return_type = self.current_return_type;
@@ -1462,7 +1473,9 @@ impl Checker {
                             "built-in `Option<T>` must have one payload in `Some`",
                         ));
                     }
-                    return self.resolve_type(&some.payload[0], *span);
+                    let payload_type = self.resolve_type(&some.payload[0], *span)?;
+                    self.record_try_payload_origin(value, *span, "Some", payload_type)?;
+                    return Ok(payload_type);
                 }
                 let ok = operand.variants.iter().find(|variant| variant.name == "Ok");
                 let err = operand
@@ -1510,7 +1523,11 @@ impl Checker {
                     })?;
                 let return_error_type = self.resolve_type(&return_error, *span)?;
                 self.expect_type(error_type, return_error_type, *span, "error propagation")?;
-                self.resolve_type(&ok.payload[0], *span)
+                let error_origin = self.try_payload_origin(value, "Err", error_type)?;
+                self.validate_try_error_provenance(error_origin.as_ref(), error_type, *span)?;
+                let payload_type = self.resolve_type(&ok.payload[0], *span)?;
+                self.record_try_payload_origin(value, *span, "Ok", payload_type)?;
+                Ok(payload_type)
             }
             Expr::Match { value, arms, span } => self.check_match_expr(value, arms, *span),
             Expr::Loop { body, span } => {
@@ -1554,6 +1571,65 @@ impl Checker {
                 })
             }
         }
+    }
+
+    fn try_payload_origin(
+        &mut self,
+        value: &Expr,
+        variant_name: &str,
+        payload_type: ValueType,
+    ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
+        let has_references = self.type_has_references(payload_type)?;
+        // A payload that is a reference to a function-bearing target still
+        // hands out function values through a dereference, so it must not be
+        // treated as function-free.
+        let may_yield_function = self.type_may_yield_function(payload_type)?;
+        if !has_references && !may_yield_function {
+            return Ok(None);
+        }
+        let Some(origin) = self.reference_origin(value)? else {
+            return Ok(Some(if has_references {
+                ReferenceProvenance::unknown()
+            } else {
+                ReferenceProvenance::default()
+            }));
+        };
+        let component = OriginComponent::Payload(variant_name.to_owned(), 0);
+        let selected_payload_present = origin
+            .components
+            .as_ref()
+            .is_some_and(|components| components.contains_key(&component));
+        let mut projected = origin.project(&component);
+        if !selected_payload_present {
+            // Flat origins, and origins whose component map does not describe
+            // this payload, must keep the whole value's sources and effect.
+            projected.include_sources(origin.sources.iter().cloned());
+            projected.may_hold_function |= origin.may_hold_function;
+            if let Some(effect) = origin.capture_effect.clone() {
+                projected.capture_effect = Some(match projected.capture_effect.take() {
+                    Some(current) => current.merge(effect),
+                    None => effect,
+                });
+            }
+        }
+        if !may_yield_function {
+            projected.mark_function_free();
+        }
+        Ok(Some(projected))
+    }
+
+    fn record_try_payload_origin(
+        &mut self,
+        value: &Expr,
+        span: Span,
+        variant_name: &str,
+        payload_type: ValueType,
+    ) -> Result<(), Diagnostic> {
+        if let Some(origin) = self.try_payload_origin(value, variant_name, payload_type)? {
+            self.expression_reference_origins
+                .insert((span.file, span.line, span.column), origin);
+        }
+        Ok(())
     }
 
     fn check_function_value_call(
@@ -1867,6 +1943,7 @@ impl Checker {
                 .cloned()
                 .unwrap_or_default();
             combined.include_sources(origin.sources.iter().cloned());
+            combined.may_hold_function |= origin.may_hold_function;
             if let Some(effect) = origin.capture_effect.clone() {
                 combined.capture_effect = Some(match combined.capture_effect.take() {
                     Some(current) => current.merge(effect),
@@ -1939,6 +2016,7 @@ impl Checker {
                 | Expr::CallValue { .. }
                 | Expr::If { .. }
                 | Expr::Match { .. }
+                | Expr::Try { .. }
         ) {
             return Ok(());
         }

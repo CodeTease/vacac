@@ -111,7 +111,7 @@ impl CaptureEffect {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ReferenceProvenance {
     sources: Vec<ReferenceSource>,
     components: Option<HashMap<OriginComponent, Self>>,
@@ -126,6 +126,27 @@ struct ReferenceProvenance {
     // value rather than an ancestor loan. Binding a moved value replaces that
     // capability with a fresh loan for its new owner.
     owned_capability: bool,
+    // True when this value may hold a function value, itself or inside one of
+    // its components. Only such values need a capture effect: on anything else
+    // a missing `capture_effect` means "carries no function value", not "the
+    // body is unknown", so merging must not widen it to `All`. Origins built
+    // without type knowledge stay `true`.
+    may_hold_function: bool,
+}
+
+impl Default for ReferenceProvenance {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            components: None,
+            vector_site: None,
+            capture_effect: None,
+            owned_capability: false,
+            // Without type knowledge the value could still be a function, so a
+            // missing effect has to keep widening.
+            may_hold_function: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +229,13 @@ impl ReferenceSource {
     }
 }
 
+/// Whether a missing capture effect on a merged path has to widen to `All`.
+/// Only values that may hold a function value can lose a body summary; a path
+/// known to carry no function value has no body to lose.
+fn widen_missing(may_hold_function: bool) -> bool {
+    may_hold_function
+}
+
 impl ReferenceProvenance {
     fn parameter(index: usize, lifetime: Option<String>, loan_id: usize, callable: usize) -> Self {
         Self {
@@ -246,20 +274,73 @@ impl ReferenceProvenance {
         }
     }
 
+    /// An origin for a value whose type is known to carry no function value,
+    /// so a missing capture effect must stay missing instead of widening.
+    fn function_free() -> Self {
+        let mut origin = Self::default();
+        origin.mark_function_free();
+        origin
+    }
+
+    /// Record that this value's type carries no function value, itself or in
+    /// any component. Such a value cannot lose a body summary, so a missing
+    /// capture effect stays exact. An effect that is already attached is kept:
+    /// it can only make the value more conservative.
+    fn mark_function_free(&mut self) {
+        self.may_hold_function = false;
+        if let Some(components) = &mut self.components {
+            for child in components.values_mut() {
+                child.mark_function_free();
+            }
+        }
+    }
+
     fn with_capture_effect(mut self, effect: CaptureEffect) -> Self {
-        self.capture_effect = Some(effect);
+        self.set_capture_effect(effect);
         self
     }
 
     fn set_capture_effect(&mut self, effect: CaptureEffect) {
-        self.capture_effect = Some(effect);
+        self.may_hold_function = true;
+        self.capture_effect = Some(effect.clone());
+        if let Some(components) = &mut self.components {
+            for child in components.values_mut() {
+                child.set_capture_effect(effect.clone());
+            }
+        }
+    }
+
+    fn merge_capture_effect(&mut self, effect: CaptureEffect) {
+        // A component that cannot hold a function value never needs an effect:
+        // its missing effect means "no function value here", not "an unknown
+        // body". Widening it would poison the parent summary that is rebuilt
+        // from the components, even when the function-bearing component has a
+        // precise summary.
+        if !self.may_hold_function && self.capture_effect.is_none() {
+            return;
+        }
+        self.may_hold_function = true;
+        self.capture_effect = Some(match self.capture_effect.take() {
+            Some(current) => current.merge(effect.clone()),
+            None => effect.clone().merge(CaptureEffect::all()),
+        });
+        if let Some(components) = &mut self.components {
+            for child in components.values_mut() {
+                child.merge_capture_effect(effect.clone());
+            }
+        }
     }
 
     fn product(components: HashMap<OriginComponent, Self>) -> Self {
-        let mut result = Self::default();
+        // An aggregate holds a function value only through its components.
+        let mut result = Self {
+            may_hold_function: false,
+            ..Self::default()
+        };
         let mut effect: Option<CaptureEffect> = None;
         for child in components.values() {
             result.include_sources(child.sources.iter().cloned());
+            result.may_hold_function |= child.may_hold_function;
             if let Some(child_effect) = &child.capture_effect {
                 effect = Some(match effect {
                     Some(current) => current.merge(child_effect.clone()),
@@ -285,6 +366,7 @@ impl ReferenceProvenance {
                 sources: self.sources.clone(),
                 capture_effect: self.capture_effect.clone(),
                 owned_capability: self.owned_capability,
+                may_hold_function: self.may_hold_function,
                 ..Self::default()
             },
         }
@@ -299,6 +381,7 @@ impl ReferenceProvenance {
                 sources: self.sources.clone(),
                 capture_effect: self.capture_effect.clone(),
                 owned_capability: self.owned_capability,
+                may_hold_function: self.may_hold_function,
                 ..Self::default()
             };
         };
@@ -311,12 +394,17 @@ impl ReferenceProvenance {
                 sources: self.sources.clone(),
                 capture_effect: self.capture_effect.clone(),
                 owned_capability: self.owned_capability,
+                may_hold_function: self.may_hold_function,
                 ..Self::default()
             };
         };
         let mut origin = first.clone();
         origin.include_sources(self.sources.iter().cloned());
-        if let Some(effect) = &self.capture_effect {
+        // An element that cannot hold a function value keeps a missing effect
+        // instead of inheriting the value's effect as an unknown body.
+        if origin.may_hold_function
+            && let Some(effect) = &self.capture_effect
+        {
             origin.capture_effect = Some(match origin.capture_effect.take() {
                 Some(current) => current.merge(effect.clone()),
                 None => effect.clone().merge(CaptureEffect::all()),
@@ -386,7 +474,9 @@ impl ReferenceProvenance {
             .flat_map(|child| child.sources.iter().cloned())
             .collect();
         let mut effect: Option<CaptureEffect> = None;
+        let mut may_hold_function = self.may_hold_function;
         for child in components.values() {
+            may_hold_function |= child.may_hold_function;
             if let Some(child_effect) = &child.capture_effect {
                 effect = Some(match effect {
                     Some(current) => current.merge(child_effect.clone()),
@@ -395,6 +485,7 @@ impl ReferenceProvenance {
             }
         }
         self.capture_effect = effect;
+        self.may_hold_function = may_hold_function;
         self.sources.clear();
         self.include_sources(remaining);
         Some(removed)
@@ -406,6 +497,7 @@ impl ReferenceProvenance {
             return;
         };
         if self.components.is_none() {
+            self.may_hold_function |= origin.may_hold_function;
             self.include_sources(origin.sources);
             if let Some(effect) = origin.capture_effect {
                 self.capture_effect = Some(match self.capture_effect.take() {
@@ -427,7 +519,9 @@ impl ReferenceProvenance {
             .flat_map(|child| child.sources.iter().cloned())
             .collect();
         let mut effect: Option<CaptureEffect> = None;
+        let mut may_hold_function = self.may_hold_function;
         for child in components.values() {
+            may_hold_function |= child.may_hold_function;
             if let Some(child_effect) = &child.capture_effect {
                 effect = Some(match effect {
                     Some(current) => current.merge(child_effect.clone()),
@@ -436,6 +530,7 @@ impl ReferenceProvenance {
             }
         }
         self.capture_effect = effect;
+        self.may_hold_function = may_hold_function;
         self.sources.clear();
         self.include_sources(remaining);
     }
@@ -462,22 +557,25 @@ impl ReferenceProvenance {
     }
 
     fn extend(&mut self, other: Self) {
+        let ReferenceProvenance {
+            sources: other_sources,
+            components: other_components,
+            capture_effect: other_effect,
+            owned_capability: other_owned,
+            vector_site: other_vector_site,
+            may_hold_function: other_may_hold_function,
+        } = other;
         let merged_owned = if self.sources.is_empty() && self.components.is_none() {
-            other.owned_capability
+            other_owned
         } else {
-            self.owned_capability && other.owned_capability
+            self.owned_capability && other_owned
         };
-        if self.vector_site != other.vector_site {
+        if self.vector_site != other_vector_site {
             self.vector_site = None;
         }
-        self.capture_effect = match (self.capture_effect.take(), other.capture_effect) {
-            (Some(left), Some(right)) => Some(left.merge(right)),
-            // An effect that is missing on one path could be any function
-            // body, so do not narrow the merged value.
-            (Some(effect), None) | (None, Some(effect)) => Some(effect.merge(CaptureEffect::all())),
-            (None, None) => None,
-        };
-        match (&mut self.components, other.components) {
+        let self_may_hold_function = self.may_hold_function;
+        let self_effect = self.capture_effect.take();
+        match (&mut self.components, other_components) {
             (Some(left), Some(right)) => {
                 for (key, child) in right {
                     left.entry(key)
@@ -485,11 +583,95 @@ impl ReferenceProvenance {
                         .or_insert(child);
                 }
             }
-            (None, Some(right)) if self.sources.is_empty() => self.components = Some(right),
-            (Some(_), None) if !other.sources.is_empty() => self.components = None,
+            (None, Some(right)) if self.sources.is_empty() => {
+                let mut right = right;
+                // A flat branch has no component map, so its effect applies
+                // to every component projection from the adopted map.
+                match (self_effect.as_ref(), other_effect.as_ref()) {
+                    (Some(effect), Some(_)) => {
+                        for child in right.values_mut() {
+                            child.merge_capture_effect(effect.clone());
+                        }
+                    }
+                    // A side whose effect is missing could be any function
+                    // body, so widen the adopted components. A side that
+                    // cannot hold a function value has no body to lose.
+                    (Some(_), None) if widen_missing(other_may_hold_function) => {
+                        for child in right.values_mut() {
+                            child.merge_capture_effect(CaptureEffect::all());
+                        }
+                    }
+                    (None, Some(_)) if widen_missing(self_may_hold_function) => {
+                        for child in right.values_mut() {
+                            child.merge_capture_effect(CaptureEffect::all());
+                        }
+                    }
+                    _ => {}
+                }
+                self.components = Some(right);
+            }
+            (Some(left), None) if other_sources.is_empty() => {
+                match (self_effect.as_ref(), other_effect.as_ref()) {
+                    (Some(_), Some(effect)) => {
+                        for child in left.values_mut() {
+                            child.merge_capture_effect(effect.clone());
+                        }
+                    }
+                    (Some(_), None) if widen_missing(other_may_hold_function) => {
+                        for child in left.values_mut() {
+                            child.merge_capture_effect(CaptureEffect::all());
+                        }
+                    }
+                    (None, Some(_)) if widen_missing(self_may_hold_function) => {
+                        for child in left.values_mut() {
+                            child.merge_capture_effect(CaptureEffect::all());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (Some(_), None) => self.components = None,
             _ => {}
         }
-        self.include_sources(other.sources);
+        if let Some(components) = &self.components {
+            let mut effect: Option<CaptureEffect> = None;
+            let mut may_hold_function = self_may_hold_function || other_may_hold_function;
+            for child in components.values() {
+                may_hold_function |= child.may_hold_function;
+                if let Some(child_effect) = &child.capture_effect {
+                    effect = Some(match effect {
+                        Some(current) => current.merge(child_effect.clone()),
+                        None => child_effect.clone(),
+                    });
+                }
+            }
+            self.capture_effect = effect;
+            self.may_hold_function = may_hold_function;
+        } else {
+            self.capture_effect = match (self_effect, other_effect) {
+                (Some(left), Some(right)) => Some(left.merge(right)),
+                // An effect that is missing on one path could be any function
+                // body, so do not narrow the merged value. A path known to
+                // carry no function value cannot be such a body.
+                (Some(effect), None) => {
+                    if widen_missing(other_may_hold_function) {
+                        Some(effect.merge(CaptureEffect::all()))
+                    } else {
+                        Some(effect)
+                    }
+                }
+                (None, Some(effect)) => {
+                    if widen_missing(self_may_hold_function) {
+                        Some(effect.merge(CaptureEffect::all()))
+                    } else {
+                        Some(effect)
+                    }
+                }
+                (None, None) => None,
+            };
+            self.may_hold_function = self_may_hold_function || other_may_hold_function;
+        }
+        self.include_sources(other_sources);
         self.owned_capability = merged_owned;
     }
 
@@ -842,6 +1024,88 @@ mod pointer_mutability_tests {
         assert!(diagnostics.is_empty(), "parse diagnostics: {diagnostics:?}");
         let error = check(&mut program).expect_err("sema must reject the store");
         assert_eq!(error.message, "cannot assign through an immutable pointer");
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::{CaptureEffect, HashMap, OriginComponent, ReferenceProvenance};
+
+    fn function_component() -> ReferenceProvenance {
+        ReferenceProvenance::default().with_capture_effect(CaptureEffect::default())
+    }
+
+    fn mixed_product() -> ReferenceProvenance {
+        let mut components = HashMap::default();
+        components.insert(
+            OriginComponent::Field("callback".to_owned()),
+            function_component(),
+        );
+        components.insert(
+            OriginComponent::Field("tag".to_owned()),
+            ReferenceProvenance::function_free(),
+        );
+        ReferenceProvenance::product(components)
+    }
+
+    #[test]
+    fn merging_capture_effect_widens_missing_component_effect() {
+        let mut components = HashMap::default();
+        components.insert(OriginComponent::Element(0), ReferenceProvenance::default());
+        let mut origin = ReferenceProvenance::product(components);
+        origin.merge_capture_effect(CaptureEffect::default());
+        assert_eq!(origin.capture_effect, Some(CaptureEffect::all()));
+        assert_eq!(
+            origin
+                .components
+                .as_ref()
+                .unwrap()
+                .get(&OriginComponent::Element(0))
+                .unwrap()
+                .capture_effect,
+            Some(CaptureEffect::all())
+        );
+    }
+
+    #[test]
+    fn merging_capture_effect_keeps_function_free_components_precise() {
+        let mut origin = mixed_product();
+        origin.merge_capture_effect(CaptureEffect::default());
+        assert_eq!(origin.capture_effect, Some(CaptureEffect::default()));
+        let components = origin.components.as_ref().expect("product components");
+        assert_eq!(
+            components
+                .get(&OriginComponent::Field("callback".to_owned()))
+                .unwrap()
+                .capture_effect,
+            Some(CaptureEffect::default())
+        );
+        assert_eq!(
+            components
+                .get(&OriginComponent::Field("tag".to_owned()))
+                .unwrap()
+                .capture_effect,
+            None
+        );
+    }
+
+    #[test]
+    fn extending_keeps_the_component_summary_instead_of_poisoning_it() {
+        let mut origin = function_component();
+        origin.extend(mixed_product());
+        assert_eq!(origin.capture_effect, Some(CaptureEffect::default()));
+    }
+
+    #[test]
+    fn element_origins_keep_function_free_elements_precise() {
+        let mut components = HashMap::default();
+        components.insert(
+            OriginComponent::Element(0),
+            ReferenceProvenance::function_free(),
+        );
+        let origin = ReferenceProvenance::product(components);
+        let element = origin.element_origin();
+        assert_eq!(element.capture_effect, None);
     }
 }
 
