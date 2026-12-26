@@ -729,6 +729,15 @@ impl ReferenceProvenance {
             .iter()
             .any(|source| matches!(source, ReferenceSource::Unknown))
     }
+
+    /// Whether this origin describes a value that can keep loans alive on its
+    /// own: it may hold a function value, it summarizes a function body, or it
+    /// carries reference sources. An origin with none of those describes a
+    /// value that a borrow of it cannot leak anything from, so it need not
+    /// travel with the borrow.
+    fn carries_pointee_provenance(&self) -> bool {
+        self.may_hold_function || self.capture_effect.is_some() || !self.sources.is_empty()
+    }
 }
 
 /// A place borrowed by a safe reference. The root identifies a particular

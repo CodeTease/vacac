@@ -202,7 +202,7 @@ impl Checker {
                     let mut transferred = return_affine;
                     let mut origin: Option<ReferenceProvenance> = None;
                     for (index, argument) in args.iter().enumerate() {
-                        let argument_origin = self.component_origin(argument)?;
+                        let mut argument_origin = self.component_origin(argument)?;
                         if !argument_origin.sources.is_empty() {
                             let parameter_moves = signature
                                 .params
@@ -215,6 +215,7 @@ impl Checker {
                                 transferred = false;
                             }
                         }
+                        self.widen_reference_argument_origin(argument, &mut argument_origin)?;
                         if let Some(origin) = &mut origin {
                             origin.extend(argument_origin);
                         } else {
@@ -235,12 +236,15 @@ impl Checker {
                 let return_parameter_indices = signature.return_parameter_indices.clone();
                 let mut origin: Option<ReferenceProvenance> = None;
                 for argument_index in &return_parameter_indices {
-                    let argument_origin = match args.get(*argument_index) {
+                    let mut argument_origin = match args.get(*argument_index) {
                         Some(argument) => self
                             .reference_origin(argument)?
                             .unwrap_or_else(ReferenceProvenance::unknown),
                         None => ReferenceProvenance::unknown(),
                     };
+                    if let Some(argument) = args.get(*argument_index) {
+                        self.widen_reference_argument_origin(argument, &mut argument_origin)?;
+                    }
                     if let Some(origin) = &mut origin {
                         origin.extend(argument_origin);
                     } else {
@@ -271,8 +275,18 @@ impl Checker {
             Expr::Unary {
                 op: UnaryOp::Dereference,
                 value,
-                ..
+                span,
             } => {
+                // Expression checking already resolved what the pointee carries;
+                // reuse it so provenance lookups and the recorded origin cannot
+                // disagree.
+                if let Some(origin) = self
+                    .expression_reference_origins
+                    .get(&(span.file, span.line, span.column))
+                    .cloned()
+                {
+                    return Ok(Some(origin));
+                }
                 let Some(mut origin) = self.reference_origin(value)? else {
                     return Ok(None);
                 };
@@ -340,6 +354,79 @@ impl Checker {
             }
         }
         result
+    }
+
+    /// Record the provenance of a value read out of a place behind a reference.
+    ///
+    /// Reading through a reference copies the pointee, so the value inherits the
+    /// borrowed place's own provenance: the loans that place carries and any
+    /// captures stored inside it (`referenced_component_origin`). Recording it
+    /// keeps later returns, joins, and calls from treating such a value as if
+    /// it captured nothing.
+    ///
+    /// When the place's provenance cannot be resolved here (the reference points
+    /// at a parameter place or an opaque source), the reference's forwarded
+    /// provenance is recorded instead: the callee cannot see what the caller
+    /// stored behind the reference, and the caller's own origin for the
+    /// borrowed place covers that through the call.
+    pub(super) fn record_referenced_place_origin(
+        &mut self,
+        reference: &ReferenceProvenance,
+        projections: &[BorrowProjection],
+        target_type: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let may_yield_function = self.type_may_yield_function(target_type)?;
+        let has_references = self.type_has_references(target_type)?;
+        if !may_yield_function && !has_references {
+            self.expression_reference_origins
+                .remove(&(span.file, span.line, span.column));
+            return Ok(());
+        }
+        let origin = self
+            .referenced_component_origin(reference, projections)
+            .unwrap_or_else(|| reference.clone());
+        self.expression_reference_origins
+            .insert((span.file, span.line, span.column), origin);
+        Ok(())
+    }
+
+    /// Widen a call argument's origin with the provenance of the places its
+    /// references point at.
+    ///
+    /// A callee can read closures and references back out through a reference
+    /// argument, and those values keep their own loans alive, so they have to
+    /// travel into the call's result together with the argument's own origin.
+    /// Only reference-typed arguments are widened: a by-value argument already
+    /// carries the provenance of everything it holds.
+    pub(super) fn widen_reference_argument_origin(
+        &mut self,
+        argument: &Expr,
+        origin: &mut ReferenceProvenance,
+    ) -> Result<(), Diagnostic> {
+        let is_reference = match argument {
+            Expr::Unary {
+                op: UnaryOp::Borrow | UnaryOp::BorrowMut,
+                ..
+            } => true,
+            _ => self
+                .checked_expression_types
+                .get(&(argument as *const Expr))
+                .copied()
+                .is_some_and(|ty| {
+                    matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
+                }),
+        };
+        if !is_reference {
+            return Ok(());
+        }
+        let Some(pointee) = self.referenced_component_origin(origin, &[]) else {
+            return Ok(());
+        };
+        if pointee.carries_pointee_provenance() {
+            origin.extend(pointee);
+        }
+        Ok(())
     }
 
     pub(super) fn component_origin(

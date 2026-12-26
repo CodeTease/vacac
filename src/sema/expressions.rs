@@ -226,6 +226,12 @@ impl Checker {
                             AccessMode::Read,
                             *span,
                         )?;
+                        self.record_referenced_place_origin(
+                            &provenance,
+                            &projections,
+                            target_type,
+                            *span,
+                        )?;
                         return Ok(target_type);
                     }
                     Some(ReferencePlaceAccess::Raw { target_type }) => {
@@ -622,6 +628,7 @@ impl Checker {
                         at(*span, "cannot establish the origin of this reference")
                     })?;
                     self.check_reference_access(&provenance, &[], AccessMode::Read, *span)?;
+                    self.record_referenced_place_origin(&provenance, &[], target, *span)?;
                     return Ok(target);
                 }
                 let value_type = self.check_expr(
@@ -1719,7 +1726,8 @@ impl Checker {
             let Some(argument) = args.get(index) else {
                 continue;
             };
-            let argument_origin = self.component_origin(argument)?;
+            let mut argument_origin = self.component_origin(argument)?;
+            self.widen_reference_argument_origin(argument, &mut argument_origin)?;
             origin.extend(argument_origin);
         }
         origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
@@ -1760,7 +1768,8 @@ impl Checker {
                 if !eligible {
                     continue;
                 }
-                let argument_origin = self.component_origin(argument)?;
+                let mut argument_origin = self.component_origin(argument)?;
+                self.widen_reference_argument_origin(argument, &mut argument_origin)?;
                 if let Some(origin) = &mut origin {
                     origin.extend(argument_origin);
                 } else {
@@ -1789,13 +1798,14 @@ impl Checker {
         let mut transferred = return_affine;
         let mut origin: Option<ReferenceProvenance> = None;
         for (argument, parameter) in args.iter().zip(&shape.params) {
-            let argument_origin = self.component_origin(argument)?;
+            let mut argument_origin = self.component_origin(argument)?;
             if !argument_origin.sources.is_empty() {
                 let parameter_moves = self.type_needs_move_tracking(*parameter)?;
                 if !parameter_moves || !argument_origin.owned_capability {
                     transferred = false;
                 }
             }
+            self.widen_reference_argument_origin(argument, &mut argument_origin)?;
             if let Some(origin) = &mut origin {
                 origin.extend(argument_origin);
             } else {

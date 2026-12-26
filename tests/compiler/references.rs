@@ -2696,3 +2696,153 @@ fn dereferenced_function_references_keep_missing_capture_effects_widening() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn dereferenced_and_reference_indexed_values_keep_place_provenance() {
+    // A closure or reference read out of a place behind a reference inherits
+    // what that place holds, so a captured local cannot be mutated while the
+    // read-out value is still reachable through it.
+    assert_compile_error(
+        r#"
+        fn get_first<'a>(arr: &'a [fn() -> i64; 1]) -> fn() -> i64 { (*arr)[0] }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            let arr: [fn() -> i64; 1] = [f0];
+            const f = get_first(&arr);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-reference-index-parameter-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn get_f<'a>(r: &'a fn() -> i64) -> fn() -> i64 { *r }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const f = get_f(&f0);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-dereference-parameter-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            let arr: [fn() -> i64; 1] = [f0];
+            const a = &arr;
+            const f = (*a)[0];
+            x = 43;
+            f()
+        }
+        "#,
+        "references-reference-index-local-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const a = &f0;
+            const f = *a;
+            x = 43;
+            f()
+        }
+        "#,
+        "references-dereference-local-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let x = 42;
+            let arr: [&i64; 1] = [&x];
+            const a = &arr;
+            const out = (*a)[0];
+            x = 43;
+            *out
+        }
+        "#,
+        "references-reference-index-reference-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn first<'a>(arr: &'a [&'a i64; 1]) -> &'a i64 { (*arr)[0] }
+        fn main() -> i64 {
+            let x = 42;
+            let arr: [&i64; 1] = [&x];
+            const out = first(&arr);
+            x = 43;
+            *out
+        }
+        "#,
+        "references-reference-index-parameter-reference-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // The value that is actually read stays precise: an element that captures
+    // nothing does not keep the captures of its siblings alive.
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            let arr: [fn() -> i64; 2] = [f0, fn() -> i64 { 7 }];
+            const a = &arr;
+            const f = (*a)[1];
+            x = 43;
+            f() - 7
+        }
+        "#,
+        "references-reference-index-precise-element",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // Values read through a reference stay usable locally, and parameter-derived
+    // results keep flowing out of such reads.
+    let result = compile_and_run(
+        r#"
+        fn forward<'a>(r: &'a fn() -> i64) -> fn() -> i64 { *r }
+        fn apply<'a>(r: &'a fn() -> i64, flag: bool) -> i64 {
+            let f = *r;
+            let picked = if flag { f } else { fn() -> i64 { 0 } };
+            picked()
+        }
+        fn main() -> i64 {
+            const f0 = fn() -> i64 { 42 };
+            if forward(&f0)() != 42 { return 1; }
+            if apply(&f0, true) != 42 { return 2; }
+            0
+        }
+        "#,
+        "references-dereference-parameter-kept-usable",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn first<'a>(arr: &'a [&'a i64; 1]) -> &'a i64 { (*arr)[0] }
+        fn main() -> i64 {
+            const BASE: i64 = 42;
+            let arr: [&i64; 1] = [&BASE];
+            *first(&arr) - 42
+        }
+        "#,
+        "references-reference-index-parameter-reference-return",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
