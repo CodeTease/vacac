@@ -222,6 +222,13 @@ impl ReferenceSource {
         }
     }
 
+    fn place_mut(&mut self) -> Option<&mut BorrowPlace> {
+        match self {
+            Self::Parameter { place, .. } | Self::Borrowed { place, .. } => Some(place),
+            Self::Unknown | Self::Static => None,
+        }
+    }
+
     fn as_derived(&mut self) {
         if let Self::Borrowed { derived, .. } = self {
             *derived = true;

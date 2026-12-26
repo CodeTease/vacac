@@ -2,6 +2,11 @@ use super::declarations::{declared_reference_lifetime, reference_kind};
 use super::nll::ConflictKind;
 use super::*;
 
+/// Reference layers followed when widening an origin with the places its
+/// references reach. The visited-place set already stops cycles; this bounds
+/// how far a chain of distinct places is followed.
+const MAX_REFERENCE_LAYERS: usize = 8;
+
 impl Checker {
     pub(super) fn record_reference_join(
         &mut self,
@@ -215,7 +220,7 @@ impl Checker {
                                 transferred = false;
                             }
                         }
-                        self.widen_reference_argument_origin(argument, &mut argument_origin)?;
+                        self.widen_argument_origin(&mut argument_origin);
                         if let Some(origin) = &mut origin {
                             origin.extend(argument_origin);
                         } else {
@@ -242,9 +247,7 @@ impl Checker {
                             .unwrap_or_else(ReferenceProvenance::unknown),
                         None => ReferenceProvenance::unknown(),
                     };
-                    if let Some(argument) = args.get(*argument_index) {
-                        self.widen_reference_argument_origin(argument, &mut argument_origin)?;
-                    }
+                    self.widen_argument_origin(&mut argument_origin);
                     if let Some(origin) = &mut origin {
                         origin.extend(argument_origin);
                     } else {
@@ -312,6 +315,53 @@ impl Checker {
         }
     }
 
+    /// Stored origin of a local place, projected along the place's own path.
+    ///
+    /// Returns `None` for a parameter place or an unknown projection, so callers
+    /// can keep the forwarded provenance of the source they could not resolve.
+    fn local_place_stored_origin(&self, place: &BorrowPlace) -> Option<ReferenceProvenance> {
+        let BorrowRoot::Local { scope_index, name } = &place.root else {
+            return None;
+        };
+        let mut origin = self
+            .reference_origins
+            .get(&(*scope_index, name.clone()))
+            .cloned()?;
+        for projection in &place.projections {
+            let component = match projection {
+                BorrowProjection::Field(name) => Some(OriginComponent::Field(name.clone())),
+                BorrowProjection::Index(Some(index)) => {
+                    usize::try_from(*index).ok().map(OriginComponent::Element)
+                }
+                _ => None,
+            };
+            let Some(component) = component else {
+                origin.components = None;
+                origin.vector_site = None;
+                break;
+            };
+            origin = origin.project(&component);
+        }
+        Some(origin)
+    }
+
+    /// Forwarded provenance of a source whose place this function cannot
+    /// resolve. Keeping it means a joined reference does not silently lose its
+    /// parameter or opaque side when the other side resolves.
+    fn forwarded_source_origin(
+        source: &ReferenceSource,
+        projections: &[BorrowProjection],
+    ) -> ReferenceProvenance {
+        let mut source = source.clone();
+        if let Some(place) = source.place_mut() {
+            place.projections.extend_from_slice(projections);
+        }
+        ReferenceProvenance {
+            sources: vec![source],
+            ..ReferenceProvenance::default()
+        }
+    }
+
     pub(super) fn referenced_component_origin(
         &self,
         reference: &ReferenceProvenance,
@@ -319,34 +369,19 @@ impl Checker {
     ) -> Option<ReferenceProvenance> {
         let mut result: Option<ReferenceProvenance> = None;
         for source in &reference.sources {
-            let Some(place) = source.place() else {
-                continue;
+            let resolved = source.place().and_then(|place| {
+                let mut place = place.clone();
+                place.projections.extend_from_slice(projections);
+                self.local_place_stored_origin(&place)
+            });
+            let origin = match resolved {
+                Some(origin) => origin,
+                // A parameter place, an unknown projection, or a source without a
+                // place cannot be resolved here. Dropping it would lose the
+                // provenance of that side of a joined reference, so it is
+                // forwarded unchanged instead.
+                None => Self::forwarded_source_origin(source, projections),
             };
-            let BorrowRoot::Local { scope_index, name } = &place.root else {
-                continue;
-            };
-            let Some(mut origin) = self
-                .reference_origins
-                .get(&(*scope_index, name.clone()))
-                .cloned()
-            else {
-                continue;
-            };
-            for projection in place.projections.iter().chain(projections) {
-                let component = match projection {
-                    BorrowProjection::Field(name) => Some(OriginComponent::Field(name.clone())),
-                    BorrowProjection::Index(Some(index)) => {
-                        usize::try_from(*index).ok().map(OriginComponent::Element)
-                    }
-                    _ => None,
-                };
-                let Some(component) = component else {
-                    origin.components = None;
-                    origin.vector_site = None;
-                    break;
-                };
-                origin = origin.project(&component);
-            }
             if let Some(result) = &mut result {
                 result.extend(origin);
             } else {
@@ -354,6 +389,41 @@ impl Checker {
             }
         }
         result
+    }
+
+    /// Widen an origin with the provenance of every place reachable through the
+    /// references it carries.
+    ///
+    /// A callee can read a closure or a reference back out through a reference
+    /// argument, or through a reference stored inside a by-value argument, and
+    /// those values keep their own loans alive. Resolution therefore follows
+    /// reference layers until no new place resolves; the visited set keeps
+    /// self-referential places from looping.
+    fn widen_reachable_place_origins(&self, origin: &ReferenceProvenance) -> ReferenceProvenance {
+        let mut widened = ReferenceProvenance::default();
+        let mut visited: Vec<BorrowPlace> = Vec::new();
+        let mut frontier: Vec<ReferenceSource> = origin.sources.clone();
+        let mut layers = 0;
+        while !frontier.is_empty() && layers < MAX_REFERENCE_LAYERS {
+            let mut next = Vec::new();
+            for source in frontier {
+                let Some(place) = source.place() else {
+                    continue;
+                };
+                if visited.iter().any(|seen| seen == place) {
+                    continue;
+                }
+                visited.push(place.clone());
+                let Some(place_origin) = self.local_place_stored_origin(place) else {
+                    continue;
+                };
+                next.extend(place_origin.sources.iter().cloned());
+                widened.extend(place_origin);
+            }
+            frontier = next;
+            layers += 1;
+        }
+        widened
     }
 
     /// Record the provenance of a value read out of a place behind a reference.
@@ -364,11 +434,10 @@ impl Checker {
     /// keeps later returns, joins, and calls from treating such a value as if
     /// it captured nothing.
     ///
-    /// When the place's provenance cannot be resolved here (the reference points
-    /// at a parameter place or an opaque source), the reference's forwarded
-    /// provenance is recorded instead: the callee cannot see what the caller
-    /// stored behind the reference, and the caller's own origin for the
-    /// borrowed place covers that through the call.
+    /// Sources whose place cannot be resolved here (a parameter place, an
+    /// unknown projection, or an opaque source) keep their forwarded
+    /// provenance, so a joined reference does not lose the side that could not
+    /// be resolved.
     pub(super) fn record_referenced_place_origin(
         &mut self,
         reference: &ReferenceProvenance,
@@ -391,42 +460,19 @@ impl Checker {
         Ok(())
     }
 
-    /// Widen a call argument's origin with the provenance of the places its
-    /// references point at.
+    /// Widen a call argument's origin with the provenance of every place
+    /// reachable through the references it carries.
     ///
-    /// A callee can read closures and references back out through a reference
-    /// argument, and those values keep their own loans alive, so they have to
-    /// travel into the call's result together with the argument's own origin.
-    /// Only reference-typed arguments are widened: a by-value argument already
-    /// carries the provenance of everything it holds.
-    pub(super) fn widen_reference_argument_origin(
-        &mut self,
-        argument: &Expr,
-        origin: &mut ReferenceProvenance,
-    ) -> Result<(), Diagnostic> {
-        let is_reference = match argument {
-            Expr::Unary {
-                op: UnaryOp::Borrow | UnaryOp::BorrowMut,
-                ..
-            } => true,
-            _ => self
-                .checked_expression_types
-                .get(&(argument as *const Expr))
-                .copied()
-                .is_some_and(|ty| {
-                    matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
-                }),
-        };
-        if !is_reference {
-            return Ok(());
+    /// A callee can read a closure or a reference back out through a reference
+    /// argument, or through a reference stored inside a by-value parameter, and
+    /// those values keep their own loans alive, so they have to travel into the
+    /// call's result together with the argument's own origin. Resolution
+    /// follows every reference layer, not just the outermost one.
+    pub(super) fn widen_argument_origin(&self, origin: &mut ReferenceProvenance) {
+        let reachable = self.widen_reachable_place_origins(origin);
+        if reachable.carries_pointee_provenance() {
+            origin.extend(reachable);
         }
-        let Some(pointee) = self.referenced_component_origin(origin, &[]) else {
-            return Ok(());
-        };
-        if pointee.carries_pointee_provenance() {
-            origin.extend(pointee);
-        }
-        Ok(())
     }
 
     pub(super) fn component_origin(

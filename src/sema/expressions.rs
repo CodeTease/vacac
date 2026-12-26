@@ -1727,7 +1727,7 @@ impl Checker {
                 continue;
             };
             let mut argument_origin = self.component_origin(argument)?;
-            self.widen_reference_argument_origin(argument, &mut argument_origin)?;
+            self.widen_argument_origin(&mut argument_origin);
             origin.extend(argument_origin);
         }
         origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
@@ -1769,7 +1769,7 @@ impl Checker {
                     continue;
                 }
                 let mut argument_origin = self.component_origin(argument)?;
-                self.widen_reference_argument_origin(argument, &mut argument_origin)?;
+                self.widen_argument_origin(&mut argument_origin);
                 if let Some(origin) = &mut origin {
                     origin.extend(argument_origin);
                 } else {
@@ -1805,7 +1805,7 @@ impl Checker {
                     transferred = false;
                 }
             }
-            self.widen_reference_argument_origin(argument, &mut argument_origin)?;
+            self.widen_argument_origin(&mut argument_origin);
             if let Some(origin) = &mut origin {
                 origin.extend(argument_origin);
             } else {

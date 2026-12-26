@@ -2846,3 +2846,88 @@ fn dereferenced_and_reference_indexed_values_keep_place_provenance() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn argument_origins_follow_every_reference_layer_and_keep_unresolved_sources() {
+    // A by-value argument can hold a reference to a closure. Reading that
+    // closure back out must keep the captured local borrowed.
+    assert_compile_error(
+        r#"
+        struct Holder { callback: &fn() -> i64 }
+        fn leak(holder: Holder) -> fn() -> i64 { *holder.callback }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const holder = Holder { callback: &f0 };
+            const f = leak(holder);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-by-value-argument-reference-field",
+        "cannot modify `x` while it is borrowed",
+    );
+    // Widening follows every reference layer, not just the outermost one: the
+    // argument here is a copy read through a borrow of a struct that itself
+    // holds a reference to the closure.
+    assert_compile_error(
+        r#"
+        struct Inner { callback: &fn() -> i64 }
+        fn leak(inner: Inner) -> fn() -> i64 { *inner.callback }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const inner = Inner { callback: &f0 };
+            const a = &inner;
+            const f = leak(*a);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-nested-reference-layers",
+        "cannot modify `x` while it is borrowed",
+    );
+    // A joined reference keeps the provenance of the side that cannot be
+    // resolved: its parameter source must not be dropped because the local side
+    // resolved.
+    assert_compile_error(
+        r#"
+        fn build<'a>(p: &'a fn() -> i64, flag: bool) -> fn() -> i64 {
+            const pure = fn() -> i64 { 0 };
+            const a = &pure;
+            const joined = if flag { a } else { p };
+            *joined
+        }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const f = build(&f0, false);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-joined-reference-unresolved-source",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // Values reached through such references stay usable.
+    let result = compile_and_run(
+        r#"
+        struct Holder { callback: &fn() -> i64 }
+        fn call(holder: Holder) -> i64 { (*holder.callback)() }
+        fn leak(holder: Holder) -> fn() -> i64 { *holder.callback }
+        fn main() -> i64 {
+            const f0 = fn() -> i64 { 7 };
+            const holder = Holder { callback: &f0 };
+            if call(holder) != 7 { return 1; }
+            if leak(holder)() != 7 { return 2; }
+            0
+        }
+        "#,
+        "references-by-value-argument-reference-field-kept-usable",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
