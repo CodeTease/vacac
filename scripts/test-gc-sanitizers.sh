@@ -31,6 +31,28 @@ optimizations=()
 tools=()
 jobs_count=""
 
+append_unique_opt() {
+    local value="$1"
+    local existing
+    for existing in "${optimizations[@]}"; do
+        if [[ "$existing" == "$value" ]]; then
+            return 0
+        fi
+    done
+    optimizations+=("$value")
+}
+
+append_unique_tool() {
+    local value="$1"
+    local existing
+    for existing in "${tools[@]}"; do
+        if [[ "$existing" == "$value" ]]; then
+            return 0
+        fi
+    done
+    tools+=("$value")
+}
+
 while (( $# > 0 )); do
     case "$1" in
         --filter)
@@ -47,8 +69,8 @@ while (( $# > 0 )); do
                 exit 2
             fi
             case "$2" in
-                O0|-O0) optimizations+=("-O0") ;;
-                O3|-O3) optimizations+=("-O3") ;;
+                O0|-O0) append_unique_opt "-O0" ;;
+                O3|-O3) append_unique_opt "-O3" ;;
                 *)
                     printf 'error: unsupported --opt value: %s (expected -O0 or -O3)\n' "$2" >&2
                     exit 2
@@ -62,7 +84,7 @@ while (( $# > 0 )); do
                 exit 2
             fi
             case "$2" in
-                valgrind|asan) tools+=("$2") ;;
+                valgrind|asan) append_unique_tool "$2" ;;
                 *)
                     printf 'error: unsupported --tool value: %s (expected valgrind or asan)\n' "$2" >&2
                     exit 2

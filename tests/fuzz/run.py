@@ -526,11 +526,20 @@ def main():
 
     workers = max(1, os.cpu_count() or 2)
     failures = 0
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        for ok, message in executor.map(lambda fn: fn(), tasks):
+    executor = ThreadPoolExecutor(max_workers=workers)
+    futures = [executor.submit(task) for task in tasks]
+    try:
+        for future in futures:
+            ok, message = future.result()
             print(message)
             if not ok:
                 failures += 1
+    except BaseException:
+        for future in futures:
+            future.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise
+    executor.shutdown(wait=True)
 
     mode = OPT_LEVEL or "default optimization"
     print(f"\nCorpus result ({mode}): {failures} failure(s)")
