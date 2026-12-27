@@ -179,7 +179,7 @@ struct ActiveLoan {
     kind: BorrowKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum ReferenceSource {
     Parameter {
         index: usize,
@@ -222,12 +222,24 @@ impl ReferenceSource {
         }
     }
 
+    fn place_mut(&mut self) -> Option<&mut BorrowPlace> {
+        match self {
+            Self::Parameter { place, .. } | Self::Borrowed { place, .. } => Some(place),
+            Self::Unknown | Self::Static => None,
+        }
+    }
+
     fn as_derived(&mut self) {
         if let Self::Borrowed { derived, .. } = self {
             *derived = true;
         }
     }
 }
+
+/// Product of incoming and accumulated source counts above which source
+/// deduplication switches from a linear scan to a hash set. Small merges stay on
+/// the cheap path; large ones stop paying a quadratic scan.
+const HASH_DEDUP_THRESHOLD: usize = 1024;
 
 /// Whether a missing capture effect on a merged path has to widen to `All`.
 /// Only values that may hold a function value can lose a body summary; a path
@@ -676,8 +688,26 @@ impl ReferenceProvenance {
     }
 
     fn include_sources(&mut self, sources: impl IntoIterator<Item = ReferenceSource>) {
+        let sources: Vec<ReferenceSource> = sources.into_iter().collect();
+        if sources.is_empty() {
+            return;
+        }
+        // Deduplication is a linear scan per source, which is fine for the small
+        // merges this compiler usually sees but quadratic when one origin
+        // accumulates thousands of sources. Past a threshold, deduplicate with a
+        // hash set instead: the resulting source order is unchanged.
+        if sources.len() * self.sources.len() < HASH_DEDUP_THRESHOLD {
+            for source in sources {
+                if !self.sources.contains(&source) {
+                    self.sources.push(source);
+                }
+            }
+            return;
+        }
+        let mut seen: crate::collections::HashSet<ReferenceSource> =
+            self.sources.iter().cloned().collect();
         for source in sources {
-            if !self.sources.contains(&source) {
+            if seen.insert(source.clone()) {
                 self.sources.push(source);
             }
         }
@@ -729,24 +759,33 @@ impl ReferenceProvenance {
             .iter()
             .any(|source| matches!(source, ReferenceSource::Unknown))
     }
+
+    /// Whether this origin describes a value that can keep loans alive on its
+    /// own: it may hold a function value, it summarizes a function body, or it
+    /// carries reference sources. An origin with none of those describes a
+    /// value that a borrow of it cannot leak anything from, so it need not
+    /// travel with the borrow.
+    fn carries_pointee_provenance(&self) -> bool {
+        self.may_hold_function || self.capture_effect.is_some() || !self.sources.is_empty()
+    }
 }
 
 /// A place borrowed by a safe reference. The root identifies a particular
 /// lexical binding, not just its spelling, and projections retain enough
 /// structure for precise overlap checks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct BorrowPlace {
     root: BorrowRoot,
     projections: Vec<BorrowProjection>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum BorrowRoot {
     Local { scope_index: usize, name: String },
     Parameter { callable: usize, index: usize },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum BorrowProjection {
     Field(String),
     Index(Option<i64>),

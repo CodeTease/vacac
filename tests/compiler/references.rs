@@ -2696,3 +2696,277 @@ fn dereferenced_function_references_keep_missing_capture_effects_widening() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn dereferenced_and_reference_indexed_values_keep_place_provenance() {
+    // A closure or reference read out of a place behind a reference inherits
+    // what that place holds, so a captured local cannot be mutated while the
+    // read-out value is still reachable through it.
+    assert_compile_error(
+        r#"
+        fn get_first<'a>(arr: &'a [fn() -> i64; 1]) -> fn() -> i64 { (*arr)[0] }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            let arr: [fn() -> i64; 1] = [f0];
+            const f = get_first(&arr);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-reference-index-parameter-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn get_f<'a>(r: &'a fn() -> i64) -> fn() -> i64 { *r }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const f = get_f(&f0);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-dereference-parameter-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            let arr: [fn() -> i64; 1] = [f0];
+            const a = &arr;
+            const f = (*a)[0];
+            x = 43;
+            f()
+        }
+        "#,
+        "references-reference-index-local-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const a = &f0;
+            const f = *a;
+            x = 43;
+            f()
+        }
+        "#,
+        "references-dereference-local-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn main() -> i64 {
+            let x = 42;
+            let arr: [&i64; 1] = [&x];
+            const a = &arr;
+            const out = (*a)[0];
+            x = 43;
+            *out
+        }
+        "#,
+        "references-reference-index-reference-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        fn first<'a>(arr: &'a [&'a i64; 1]) -> &'a i64 { (*arr)[0] }
+        fn main() -> i64 {
+            let x = 42;
+            let arr: [&i64; 1] = [&x];
+            const out = first(&arr);
+            x = 43;
+            *out
+        }
+        "#,
+        "references-reference-index-parameter-reference-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // The value that is actually read stays precise: an element that captures
+    // nothing does not keep the captures of its siblings alive.
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            let arr: [fn() -> i64; 2] = [f0, fn() -> i64 { 7 }];
+            const a = &arr;
+            const f = (*a)[1];
+            x = 43;
+            f() - 7
+        }
+        "#,
+        "references-reference-index-precise-element",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // Values read through a reference stay usable locally, and parameter-derived
+    // results keep flowing out of such reads.
+    let result = compile_and_run(
+        r#"
+        fn forward<'a>(r: &'a fn() -> i64) -> fn() -> i64 { *r }
+        fn apply<'a>(r: &'a fn() -> i64, flag: bool) -> i64 {
+            let f = *r;
+            let picked = if flag { f } else { fn() -> i64 { 0 } };
+            picked()
+        }
+        fn main() -> i64 {
+            const f0 = fn() -> i64 { 42 };
+            if forward(&f0)() != 42 { return 1; }
+            if apply(&f0, true) != 42 { return 2; }
+            0
+        }
+        "#,
+        "references-dereference-parameter-kept-usable",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        fn first<'a>(arr: &'a [&'a i64; 1]) -> &'a i64 { (*arr)[0] }
+        fn main() -> i64 {
+            const BASE: i64 = 42;
+            let arr: [&i64; 1] = [&BASE];
+            *first(&arr) - 42
+        }
+        "#,
+        "references-reference-index-parameter-reference-return",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn argument_origins_follow_every_reference_layer_and_keep_unresolved_sources() {
+    // A by-value argument can hold a reference to a closure. Reading that
+    // closure back out must keep the captured local borrowed.
+    assert_compile_error(
+        r#"
+        struct Holder { callback: &fn() -> i64 }
+        fn leak(holder: Holder) -> fn() -> i64 { *holder.callback }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const holder = Holder { callback: &f0 };
+            const f = leak(holder);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-by-value-argument-reference-field",
+        "cannot modify `x` while it is borrowed",
+    );
+    // Widening follows every reference layer, not just the outermost one: the
+    // argument here is a copy read through a borrow of a struct that itself
+    // holds a reference to the closure.
+    assert_compile_error(
+        r#"
+        struct Inner { callback: &fn() -> i64 }
+        fn leak(inner: Inner) -> fn() -> i64 { *inner.callback }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const inner = Inner { callback: &f0 };
+            const a = &inner;
+            const f = leak(*a);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-nested-reference-layers",
+        "cannot modify `x` while it is borrowed",
+    );
+    // A joined reference keeps the provenance of the side that cannot be
+    // resolved: its parameter source must not be dropped because the local side
+    // resolved.
+    assert_compile_error(
+        r#"
+        fn build<'a>(p: &'a fn() -> i64, flag: bool) -> fn() -> i64 {
+            const pure = fn() -> i64 { 0 };
+            const a = &pure;
+            const joined = if flag { a } else { p };
+            *joined
+        }
+        fn main() -> i64 {
+            let x = 42;
+            const rr: &i64 = &x;
+            const f0 = fn() -> i64 { *rr };
+            const f = build(&f0, false);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-joined-reference-unresolved-source",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // Values reached through such references stay usable.
+    let result = compile_and_run(
+        r#"
+        struct Holder { callback: &fn() -> i64 }
+        fn call(holder: Holder) -> i64 { (*holder.callback)() }
+        fn leak(holder: Holder) -> fn() -> i64 { *holder.callback }
+        fn main() -> i64 {
+            const f0 = fn() -> i64 { 7 };
+            const holder = Holder { callback: &f0 };
+            if call(holder) != 7 { return 1; }
+            if leak(holder)() != 7 { return 2; }
+            0
+        }
+        "#,
+        "references-by-value-argument-reference-field-kept-usable",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn widening_stays_precise_on_dense_provenance_graphs() {
+    // Every Mid references the same leaves, so widening walks many duplicate
+    // edges across three reference layers. It must stay precise and bounded.
+    let result = compile_and_run(
+        r#"
+        struct Leaf { r: &i64 }
+        struct Mid { leaves: [&Leaf; 6] }
+        struct Top { mids: [&Mid; 6], v: i64 }
+        fn sink<'a>(top: &'a Top) -> &'a i64 { &(*top).v }
+        fn main() -> i64 {
+            let v0 = 0;
+            let v1 = 1;
+            let v2 = 2;
+            let v3 = 3;
+            let v4 = 4;
+            let v5 = 5;
+            let l0 = Leaf { r: &v0 };
+            let l1 = Leaf { r: &v1 };
+            let l2 = Leaf { r: &v2 };
+            let l3 = Leaf { r: &v3 };
+            let l4 = Leaf { r: &v4 };
+            let l5 = Leaf { r: &v5 };
+            let m0 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m1 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m2 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m3 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m4 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let m5 = Mid { leaves: [&l0, &l1, &l2, &l3, &l4, &l5] };
+            let top = Top { mids: [&m0, &m1, &m2, &m3, &m4, &m5], v: 0 };
+            const out = sink(&top);
+            *out
+        }
+        "#,
+        "references-dense-provenance-graph",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
