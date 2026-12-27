@@ -205,7 +205,7 @@ impl Checker {
             let return_kind = reference_kind(return_type);
             let mut param_lifetimes = Vec::with_capacity(function.params.len());
             for (param, resolved) in function.params.iter().zip(&params) {
-                param_lifetimes.push(self.parameter_reference_lifetimes(&param.ty, *resolved)?);
+                param_lifetimes.push(self.parameter_return_lifetimes(&param.ty, *resolved)?);
             }
             let mut return_parameter_indices = Vec::new();
             if let Some(return_kind) = return_kind {
@@ -773,7 +773,7 @@ impl Checker {
         let mut indices = Vec::new();
         for (index, (param, resolved)) in params.iter().enumerate() {
             if let Some(lifetime) = lifetime.filter(|name| *name != "_") {
-                let declared = self.parameter_reference_lifetimes(param, *resolved)?;
+                let declared = self.parameter_return_lifetimes(param, *resolved)?;
                 if declared
                     .iter()
                     .any(|(name, declared_kind)| name == lifetime && *declared_kind == kind)
@@ -794,6 +794,14 @@ impl Checker {
         Ok(indices)
     }
 
+    /// Lifetimes a parameter's own value hands out, with the borrow kind each
+    /// one needs.
+    ///
+    /// A reference parameter only ever hands out a borrow of itself, so its
+    /// result is just its own declared lifetime; a reference stored inside the
+    /// pointee is not followed. This narrow view is what parameter provenance
+    /// uses. Whether a reference stored behind a reference may authorize a
+    /// return is answered by `parameter_return_lifetimes`.
     pub(super) fn parameter_reference_lifetimes(
         &mut self,
         ty: &Type,
@@ -804,9 +812,37 @@ impl Checker {
         {
             return Ok(vec![(lifetime, kind)]);
         }
-        let mut visited = crate::collections::HashSet::default();
-        let mut result =
-            self.collect_type_reference_lifetimes(ty, &HashMap::default(), &mut visited);
+        self.collect_sorted_reference_lifetimes(ty, false)
+    }
+
+    /// Lifetimes a parameter can authorize a reference return with, with the
+    /// borrow kind each one needs.
+    ///
+    /// A reference parameter can also hand out a reference stored inside its
+    /// pointee: `h: &'a Holder<'b>` yields the field's own `&'b i64` as well as
+    /// a borrow of `h` itself. So the pointee's lifetimes are collected
+    /// alongside the parameter's declared lifetime.
+    ///
+    /// Only a shared reference stored in the pointee counts that way, which is
+    /// exactly what the body-level origin walk records. A mutable reference read
+    /// out of borrowed content cannot be copied, only reborrowed within the
+    /// enclosing borrow, so it keeps the parameter's own lifetime.
+    fn parameter_return_lifetimes(
+        &mut self,
+        ty: &Type,
+        resolved: ValueType,
+    ) -> Result<Vec<(String, BorrowKind)>, Diagnostic> {
+        let mut result = match ty {
+            Type::Reference(element, _) | Type::MutableReference(element, _) => {
+                self.collect_sorted_reference_lifetimes(element, true)?
+            }
+            _ => self.collect_sorted_reference_lifetimes(ty, false)?,
+        };
+        if let Some(lifetime) = declared_reference_lifetime(ty)
+            && let Some(kind) = reference_kind(resolved)
+        {
+            result.push((lifetime, kind));
+        }
         result.sort_by(|left, right| {
             left.0.cmp(&right.0).then_with(|| {
                 matches!(left.1, BorrowKind::Mutable).cmp(&matches!(right.1, BorrowKind::Mutable))
@@ -816,11 +852,45 @@ impl Checker {
         Ok(result)
     }
 
+    fn collect_sorted_reference_lifetimes(
+        &mut self,
+        ty: &Type,
+        behind_reference: bool,
+    ) -> Result<Vec<(String, BorrowKind)>, Diagnostic> {
+        let mut visited = crate::collections::HashSet::default();
+        let mut result = self.collect_type_reference_lifetimes(
+            ty,
+            &HashMap::default(),
+            &mut visited,
+            behind_reference,
+        );
+        result.sort_by(|left, right| {
+            left.0.cmp(&right.0).then_with(|| {
+                matches!(left.1, BorrowKind::Mutable).cmp(&matches!(right.1, BorrowKind::Mutable))
+            })
+        });
+        result.dedup();
+        Ok(result)
+    }
+
+    /// Reference lifetimes `ty` carries, with the borrow kind each one needs.
+    ///
+    /// `behind_reference` records that `ty` was reached by reading through a
+    /// reference parameter. Return eligibility needs that view, because it
+    /// mirrors what the body-level origin walk can record: a shared reference
+    /// read out of a pointee keeps its own declared lifetime, and the walk keeps
+    /// following reference pointees, so a shared reference stored further in is
+    /// reached too. A shared reference always contributes its own lifetime.
+    ///
+    /// A mutable reference behind a borrow contributes nothing of its own: it
+    /// cannot be copied out of borrowed content, only reborrowed within the
+    /// enclosing borrow, so it keeps the parameter's own lifetime.
     fn collect_type_reference_lifetimes(
         &mut self,
         ty: &Type,
         substitutions: &HashMap<String, String>,
         visited: &mut crate::collections::HashSet<(ValueType, Vec<(String, String)>)>,
+        behind_reference: bool,
     ) -> Vec<(String, BorrowKind)> {
         let resolve = |lifetime: &str| {
             substitutions
@@ -830,8 +900,26 @@ impl Checker {
         };
         let mut result = Vec::new();
         match ty {
-            Type::Reference(_, Some(lifetime)) => {
-                result.push((resolve(lifetime), BorrowKind::Shared));
+            Type::Reference(element, lifetime) => {
+                if let Some(lifetime) = lifetime {
+                    result.push((resolve(lifetime), BorrowKind::Shared));
+                }
+                if behind_reference {
+                    result.extend(self.collect_type_reference_lifetimes(
+                        element,
+                        substitutions,
+                        visited,
+                        behind_reference,
+                    ));
+                }
+            }
+            Type::MutableReference(element, _) if behind_reference => {
+                result.extend(self.collect_type_reference_lifetimes(
+                    element,
+                    substitutions,
+                    visited,
+                    behind_reference,
+                ));
             }
             Type::MutableReference(_, Some(lifetime)) => {
                 result.push((resolve(lifetime), BorrowKind::Mutable));
@@ -842,6 +930,7 @@ impl Checker {
                         element,
                         substitutions,
                         visited,
+                        behind_reference,
                     ));
                 }
             }
@@ -850,6 +939,7 @@ impl Checker {
                     element,
                     substitutions,
                     visited,
+                    behind_reference,
                 ));
             }
             Type::Named(name) | Type::Applied(name, _) => {
@@ -895,6 +985,7 @@ impl Checker {
                                 &field.ty,
                                 &field_substitutions,
                                 visited,
+                                behind_reference,
                             ));
                         }
                     }
@@ -906,6 +997,7 @@ impl Checker {
                                     &payload,
                                     &field_substitutions,
                                     visited,
+                                    behind_reference,
                                 ));
                             }
                         }
@@ -953,6 +1045,12 @@ impl Checker {
             .as_ref()
             .map(|signature| signature.return_parameter_indices.clone())
             .unwrap_or_default();
+        self.parameter_types = function
+            .params
+            .iter()
+            .map(|param| param.ty.clone())
+            .collect();
+        self.callable_lifetimes = function.lifetime_params.clone();
         for (parameter_index, param) in function.params.iter().enumerate() {
             let ty = self.resolve_type(&param.ty, param.span)?;
             self.scopes[0].insert(param.name.clone(), ty);
@@ -981,7 +1079,29 @@ impl Checker {
                     }
                 }
                 let lifetime = (names.len() == 1).then(|| names.remove(0));
-                let provenance = self.parameter_loan(parameter_index, lifetime, kind);
+                let mut provenance = self.parameter_loan(parameter_index, lifetime.clone(), kind);
+                let bound: Vec<(String, String)> = self
+                    .callable_lifetimes
+                    .iter()
+                    .map(|name| (name.clone(), name.clone()))
+                    .collect();
+                let loans = provenance
+                    .sources
+                    .first()
+                    .map(|source| source.loans().to_vec())
+                    .unwrap_or_default();
+                if let Some(detailed) = self.parameter_type_component_origin(
+                    &param.ty,
+                    &bound,
+                    &BorrowPlace::parameter(self.current_callable_id, parameter_index),
+                    parameter_index,
+                    &loans,
+                    lifetime.as_deref(),
+                    false,
+                    param.span,
+                ) {
+                    provenance = detailed;
+                }
                 self.reference_origins
                     .insert((0, param.name.clone()), provenance);
             }
@@ -990,7 +1110,7 @@ impl Checker {
             {
                 let effect = CaptureEffect::all();
                 if let Some(origin) = self.reference_origins.get_mut(&(0, param.name.clone())) {
-                    origin.set_capture_effect(effect);
+                    origin.merge_capture_effect(effect);
                 } else {
                     let provenance = self
                         .parameter_loan(parameter_index, None, BorrowKind::Shared)

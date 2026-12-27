@@ -1,6 +1,7 @@
 use super::borrows::ReferencePlaceAccess;
 use super::declarations::{declared_reference_lifetime, reference_kind};
 use super::nll::ConflictKind;
+use super::types::ReferencedPlaceKind;
 use super::*;
 
 impl Checker {
@@ -230,6 +231,7 @@ impl Checker {
                             &provenance,
                             &projections,
                             target_type,
+                            ReferencedPlaceKind::from_projection(target_type),
                             *span,
                         )?;
                         return Ok(target_type);
@@ -274,13 +276,13 @@ impl Checker {
                             AccessMode::Read,
                             *span,
                         )?;
-                        if self.type_contains_function(target_type)?
-                            && let Some(origin) =
-                                self.referenced_component_origin(&provenance, &projections)
-                        {
-                            self.expression_reference_origins
-                                .insert((span.file, span.line, span.column), origin);
-                        }
+                        self.record_referenced_place_origin(
+                            &provenance,
+                            &projections,
+                            target_type,
+                            ReferencedPlaceKind::from_projection(target_type),
+                            *span,
+                        )?;
                         return Ok(target_type);
                     }
                     Some(ReferencePlaceAccess::Raw { target_type }) => {
@@ -628,7 +630,13 @@ impl Checker {
                         at(*span, "cannot establish the origin of this reference")
                     })?;
                     self.check_reference_access(&provenance, &[], AccessMode::Read, *span)?;
-                    self.record_referenced_place_origin(&provenance, &[], target, *span)?;
+                    self.record_referenced_place_origin(
+                        &provenance,
+                        &[],
+                        target,
+                        ReferencedPlaceKind::Dereference(target),
+                        *span,
+                    )?;
                     return Ok(target);
                 }
                 let value_type = self.check_expr(
@@ -1153,6 +1161,13 @@ impl Checker {
                 let previous_callable_id = self.current_callable_id;
                 self.current_callable_id = self.next_callable_id;
                 self.next_callable_id += 1;
+                let previous_parameter_types = std::mem::replace(
+                    &mut self.parameter_types,
+                    params.iter().map(|param| param.ty.clone()).collect(),
+                );
+                // A lambda declares no lifetime parameters of its own, so a
+                // projected reference keeps the enclosing callable's source.
+                let previous_callable_lifetimes = std::mem::take(&mut self.callable_lifetimes);
                 for (index, (param, ty)) in params.iter().zip(param_types.iter()).enumerate() {
                     self.scopes
                         .last_mut()
@@ -1179,7 +1194,24 @@ impl Checker {
                         } else {
                             BorrowKind::Shared
                         };
-                        let provenance = self.parameter_loan(index, None, kind);
+                        let mut provenance = self.parameter_loan(index, None, kind);
+                        let loans = provenance
+                            .sources
+                            .first()
+                            .map(|source| source.loans().to_vec())
+                            .unwrap_or_default();
+                        if let Some(detailed) = self.parameter_type_component_origin(
+                            &param.ty,
+                            &[],
+                            &BorrowPlace::parameter(self.current_callable_id, index),
+                            index,
+                            &loans,
+                            None,
+                            false,
+                            param.span,
+                        ) {
+                            provenance = detailed;
+                        }
                         self.reference_origins
                             .insert((lambda_scope, param.name.clone()), provenance);
                     }
@@ -1191,7 +1223,7 @@ impl Checker {
                             .reference_origins
                             .get_mut(&(lambda_scope, param.name.clone()))
                         {
-                            origin.set_capture_effect(effect);
+                            origin.merge_capture_effect(effect);
                         } else {
                             let provenance = self
                                 .parameter_loan(index, None, BorrowKind::Shared)
@@ -1226,6 +1258,8 @@ impl Checker {
                 let lambda_effect =
                     std::mem::replace(&mut self.current_capture_effect, previous_capture_effect);
                 self.current_callable_id = previous_callable_id;
+                self.parameter_types = previous_parameter_types;
+                self.callable_lifetimes = previous_callable_lifetimes;
                 self.current_return_type = previous_return_type;
                 self.return_lifetime = previous_return_lifetime;
                 self.return_lifetime_elided = previous_return_lifetime_elided;

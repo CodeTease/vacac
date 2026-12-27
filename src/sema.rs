@@ -789,6 +789,7 @@ enum BorrowRoot {
 enum BorrowProjection {
     Field(String),
     Index(Option<i64>),
+    Payload(String, usize),
     /// A subplace that is not known at the use site, such as the pointee of a
     /// reference returned from a call. Later projections must not narrow it.
     Unknown,
@@ -835,8 +836,18 @@ impl BorrowPlace {
                     if left == right => {}
                 (BorrowProjection::Index(Some(left)), BorrowProjection::Index(Some(right)))
                     if left == right => {}
+                (
+                    BorrowProjection::Payload(left_variant, left_index),
+                    BorrowProjection::Payload(right_variant, right_index),
+                ) if left_variant == right_variant && left_index == right_index => {}
                 (BorrowProjection::Field(_), BorrowProjection::Field(_))
                 | (BorrowProjection::Index(Some(_)), BorrowProjection::Index(Some(_))) => {
+                    return false;
+                }
+                (
+                    BorrowProjection::Payload(left_variant, _),
+                    BorrowProjection::Payload(right_variant, _),
+                ) if left_variant == right_variant => {
                     return false;
                 }
                 // An unknown index or projection, or different projection
@@ -878,6 +889,13 @@ struct Checker {
     /// a named lifetime.
     return_lifetime_elided: bool,
     return_parameter_indices: Vec<usize>,
+    /// Declared parameter types of the callable being checked, indexed like
+    /// `parameter_loan`. Reading a reference out of a parameter's pointee needs
+    /// the declared types to tell which lifetime that reference names.
+    parameter_types: Vec<Type>,
+    /// Lifetime parameters the callable being checked declares. A projected
+    /// reference only keeps a lifetime this scope declares.
+    callable_lifetimes: Vec<String>,
     enum_ids: HashMap<String, usize>,
     enums: Vec<EnumDecl>,
     struct_ids: HashMap<String, usize>,
@@ -938,69 +956,77 @@ struct LoopContext {
     moves: ownership::LoopMoveContext,
 }
 
+impl Checker {
+    fn new() -> Self {
+        Self {
+            signatures: HashMap::default(),
+            scopes: Vec::new(),
+            immutable_scopes: Vec::new(),
+            loans: Vec::new(),
+            next_loan_id: 0,
+            current_callable_id: 0,
+            next_callable_id: 0,
+            reference_origins: HashMap::default(),
+            reference_targets_in_progress: crate::collections::HashSet::default(),
+            reference_checks_in_progress: crate::collections::HashSet::default(),
+            reference_kinds: HashMap::default(),
+            function_flags: HashMap::default(),
+            expression_reference_origins: HashMap::default(),
+            checked_expression_types: HashMap::default(),
+            loop_scopes: Vec::new(),
+            loop_contexts: Vec::new(),
+            current_return_type: ValueType::Unit,
+            return_lifetime: None,
+            return_lifetime_elided: false,
+            return_parameter_indices: Vec::new(),
+            parameter_types: Vec::new(),
+            callable_lifetimes: Vec::new(),
+            enum_ids: HashMap::default(),
+            enums: Vec::new(),
+            struct_ids: HashMap::default(),
+            structs: Vec::new(),
+            tuple_shapes: Vec::new(),
+            tuple_shape_ids: HashMap::default(),
+            array_shapes: Vec::new(),
+            array_shape_ids: HashMap::default(),
+            vector_shapes: Vec::new(),
+            vector_shape_ids: HashMap::default(),
+            function_shapes: Vec::new(),
+            function_shape_ids: HashMap::default(),
+            reference_types: Vec::new(),
+            reference_type_ids: HashMap::default(),
+            mutable_reference_types: Vec::new(),
+            mutable_reference_type_ids: HashMap::default(),
+            weak_types: Vec::new(),
+            weak_type_ids: HashMap::default(),
+            raw_pointer_types: Vec::new(),
+            raw_pointer_type_ids: HashMap::default(),
+            allow_shared_borrow: false,
+            allow_mutable_borrow_initializer: false,
+            lambda_scope_boundaries: Vec::new(),
+            lambda_capture_scopes: Vec::new(),
+            lambda_capture_borrow_snapshots: Vec::new(),
+            lambda_captures: HashMap::default(),
+            function_capture_effects: HashMap::default(),
+            current_capture_effect: CaptureEffect::default(),
+            collecting_effects: false,
+            nll: nll::NllState::default(),
+            current_function_owner: String::new(),
+            module_context: String::new(),
+            function_visibility: HashMap::default(),
+            global_declarations: HashMap::default(),
+            global_types: HashMap::default(),
+            global_states: HashMap::default(),
+            move_state: ownership::MoveState::default(),
+            conditional_depth: 0,
+            conditional_assignments: Vec::new(),
+            detached_loans: crate::collections::HashSet::default(),
+        }
+    }
+}
+
 pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
-    let mut checker = Checker {
-        signatures: HashMap::default(),
-        scopes: Vec::new(),
-        immutable_scopes: Vec::new(),
-        loans: Vec::new(),
-        next_loan_id: 0,
-        current_callable_id: 0,
-        next_callable_id: 0,
-        reference_origins: HashMap::default(),
-        reference_targets_in_progress: crate::collections::HashSet::default(),
-        reference_checks_in_progress: crate::collections::HashSet::default(),
-        reference_kinds: HashMap::default(),
-        function_flags: HashMap::default(),
-        expression_reference_origins: HashMap::default(),
-        checked_expression_types: HashMap::default(),
-        loop_scopes: Vec::new(),
-        loop_contexts: Vec::new(),
-        current_return_type: ValueType::Unit,
-        return_lifetime: None,
-        return_lifetime_elided: false,
-        return_parameter_indices: Vec::new(),
-        enum_ids: HashMap::default(),
-        enums: Vec::new(),
-        struct_ids: HashMap::default(),
-        structs: Vec::new(),
-        tuple_shapes: Vec::new(),
-        tuple_shape_ids: HashMap::default(),
-        array_shapes: Vec::new(),
-        array_shape_ids: HashMap::default(),
-        vector_shapes: Vec::new(),
-        vector_shape_ids: HashMap::default(),
-        function_shapes: Vec::new(),
-        function_shape_ids: HashMap::default(),
-        reference_types: Vec::new(),
-        reference_type_ids: HashMap::default(),
-        mutable_reference_types: Vec::new(),
-        mutable_reference_type_ids: HashMap::default(),
-        weak_types: Vec::new(),
-        weak_type_ids: HashMap::default(),
-        raw_pointer_types: Vec::new(),
-        raw_pointer_type_ids: HashMap::default(),
-        allow_shared_borrow: false,
-        allow_mutable_borrow_initializer: false,
-        lambda_scope_boundaries: Vec::new(),
-        lambda_capture_scopes: Vec::new(),
-        lambda_capture_borrow_snapshots: Vec::new(),
-        lambda_captures: HashMap::default(),
-        function_capture_effects: HashMap::default(),
-        current_capture_effect: CaptureEffect::default(),
-        collecting_effects: false,
-        nll: nll::NllState::default(),
-        current_function_owner: String::new(),
-        module_context: String::new(),
-        function_visibility: HashMap::default(),
-        global_declarations: HashMap::default(),
-        global_types: HashMap::default(),
-        global_states: HashMap::default(),
-        move_state: ownership::MoveState::default(),
-        conditional_depth: 0,
-        conditional_assignments: Vec::new(),
-        detached_loans: crate::collections::HashSet::default(),
-    };
+    let mut checker = Checker::new();
     checker.collect_signatures(program)?;
     for global in &program.globals {
         checker.check_global(&global.name, global.span)?;

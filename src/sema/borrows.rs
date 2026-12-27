@@ -492,6 +492,9 @@ impl Checker {
                         _ => return Err(at(span, "indexing requires an array (or vector)")),
                     };
                 }
+                BorrowProjection::Payload(_, _) => {
+                    return Err(at(span, "enum payloads cannot be projected as a place"));
+                }
                 BorrowProjection::Unknown => {
                     return Err(at(
                         span,
