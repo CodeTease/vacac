@@ -274,13 +274,12 @@ impl Checker {
                             AccessMode::Read,
                             *span,
                         )?;
-                        if self.type_contains_function(target_type)?
-                            && let Some(origin) =
-                                self.referenced_component_origin(&provenance, &projections)
-                        {
-                            self.expression_reference_origins
-                                .insert((span.file, span.line, span.column), origin);
-                        }
+                        self.record_referenced_place_origin(
+                            &provenance,
+                            &projections,
+                            target_type,
+                            *span,
+                        )?;
                         return Ok(target_type);
                     }
                     Some(ReferencePlaceAccess::Raw { target_type }) => {

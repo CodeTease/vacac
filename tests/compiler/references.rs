@@ -2970,3 +2970,116 @@ fn widening_stays_precise_on_dense_provenance_graphs() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn reference_field_access_preserves_parameter_and_aggregate_provenance() {
+    // Reading a closure field through a reference parameter must keep the
+    // caller's captured local borrowed.
+    assert_compile_error(
+        r#"
+        struct Holder { f: fn() -> i64 }
+        fn get_f<'a>(h: &'a Holder) -> fn() -> i64 { (*h).f }
+        fn main() -> i64 {
+            let x = 42;
+            const r: &i64 = &x;
+            let holder = Holder { f: fn() -> i64 { *r } };
+            const f = get_f(&holder);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-field-access-closure-parameter-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // Reading a reference field through a reference parameter must preserve
+    // the parameter origin so valid lifetime-annotated returns type-check.
+    let result = compile_and_run(
+        r#"
+        struct Holder<'a> { r: &'a i64 }
+        fn get_r<'a>(h: &'a Holder<'a>) -> &'a i64 { (*h).r }
+        fn main() -> i64 {
+            const base = 42;
+            let holder = Holder { r: &base };
+            *get_r(&holder) - 42
+        }
+        "#,
+        "references-field-access-reference-parameter-origin",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // A reference-bearing field read through a reference preserves its
+    // parameter origin, so returning it under the wrong lifetime is rejected.
+    assert_compile_error(
+        r#"
+        struct Holder<'a> { r: &'a i64 }
+        fn get_r<'a, 'b>(other: &'a i64, h: &'b Holder<'b>) -> &'a i64 { (*h).r }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-field-access-mismatched-lifetime",
+        "returned reference has lifetime `'b`, expected `'a`",
+    );
+
+    // Reading a function-bearing field from a joined reference keeps both the
+    // local and parameter provenance sides.
+    assert_compile_error(
+        r#"
+        struct Holder { f: fn() -> i64 }
+        fn pick<'a>(h: &'a Holder, flag: bool) -> fn() -> i64 {
+            let pure = Holder { f: fn() -> i64 { 0 } };
+            const a = &pure;
+            const joined = if flag { a } else { h };
+            (*joined).f
+        }
+        fn main() -> i64 {
+            let x = 42;
+            const r: &i64 = &x;
+            let holder = Holder { f: fn() -> i64 { *r } };
+            const f = pick(&holder, false);
+            x = 43;
+            f()
+        }
+        "#,
+        "references-field-access-joined-reference-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // Nested aggregate field holding a closure accessed through a reference
+    // preserves provenance as well.
+    assert_compile_error(
+        r#"
+        struct Inner { f: fn() -> i64 }
+        struct Outer { inner: Inner }
+        fn get_inner<'a>(o: &'a Outer) -> Inner { (*o).inner }
+        fn main() -> i64 {
+            let x = 42;
+            const r: &i64 = &x;
+            let outer = Outer { inner: Inner { f: fn() -> i64 { *r } } };
+            let inner = get_inner(&outer);
+            x = 43;
+            (inner.f)()
+        }
+        "#,
+        "references-field-access-nested-aggregate-origin",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // Pure sibling field read through a reference does not keep a captured
+    // local borrowed when reading the field from a local struct.
+    let result = compile_and_run(
+        r#"
+        struct Pair { f: fn() -> i64, g: fn() -> i64 }
+        fn main() -> i64 {
+            let x = 42;
+            const r: &i64 = &x;
+            let pair = Pair { f: fn() -> i64 { *r }, g: fn() -> i64 { 7 } };
+            const p = &pair;
+            const g = (*p).g;
+            x = 43;
+            g() - 7
+        }
+        "#,
+        "references-field-access-sibling-precision",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
