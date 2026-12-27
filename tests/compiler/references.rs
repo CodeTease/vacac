@@ -3519,3 +3519,204 @@ fn dereferenced_projected_aggregates_keep_pointee_component_lifetimes() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn nested_references_tuple_elements_and_bounded_arrays_keep_provenance() {
+    // Returning a nested reference field through either `(*o).inner` or
+    // dereferencing `*o` first yields `&'b Inner<'c>`, rejecting `'a` and `'c`.
+    let result = compile_and_run(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_inner_proj<'a, 'b, 'c>(o: &'a Outer<'b, 'c>) -> &'b Inner<'c> {
+            (*o).inner
+        }
+        fn get_inner_deref<'a, 'b, 'c>(o: &'a Outer<'b, 'c>) -> &'b Inner<'c> {
+            const outer = *o;
+            outer.inner
+        }
+        fn main() -> i64 {
+            const val = 21;
+            const stored = Inner { r: &val };
+            let o = Outer { inner: &stored };
+            *(*get_inner_proj(&o)).r + *(*get_inner_deref(&o)).r - 42
+        }
+        "#,
+        "references-nested-reference-return-accepted",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_inner<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, fallback: &'a Inner<'c>) -> &'a Inner<'c> {
+            const outer = *o;
+            outer.inner
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-nested-reference-return-wrong-outer-lifetime",
+        "returned reference has lifetime `'b`, expected `'a`",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_inner<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, fallback: &'c Inner<'c>) -> &'c Inner<'c> {
+            const outer = *o;
+            outer.inner
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-nested-reference-return-wrong-inner-lifetime",
+        "returned reference has lifetime `'b`, expected `'c`",
+    );
+
+    // Dereferencing a tuple element obtained from destructuring a dereferenced
+    // tuple parameter (or projected tuple field) must resolve that element's
+    // own pointee type instead of rebuilding the enclosing tuple's provenance.
+    let result = compile_and_run(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { pair: &'b (Inner<'c>, &'b Inner<'c>) }
+        enum Choice<'b, 'c> { One(&'b Inner<'c>), Empty }
+        fn from_tuple_deref<'a, 'b, 'c>(
+            pair: &'a (&'b i64, &'b Inner<'c>),
+            other: &'c i64,
+        ) -> &'c i64 {
+            const (_left, right) = *pair;
+            const inner = *right;
+            inner.r
+        }
+        fn from_tuple_field<'a, 'b, 'c>(
+            pair: &'a (&'b i64, &'b Inner<'c>),
+            other: &'c i64,
+        ) -> &'c i64 {
+            const (_left, right) = *pair;
+            (*right).r
+        }
+        fn from_nested_tuple<'a, 'b, 'c>(
+            o: &'a Outer<'b, 'c>,
+            other: &'c i64,
+        ) -> &'c i64 {
+            const (_first, second) = *(*o).pair;
+            const inner = *second;
+            inner.r
+        }
+        fn from_enum_payload<'a, 'b, 'c>(
+            c: &'a Choice<'b, 'c>,
+            other: &'c i64,
+        ) -> &'c i64 {
+            match *c {
+                Choice::One(p) => {
+                    const inner = *p;
+                    inner.r
+                },
+                Choice::Empty => { other },
+            }
+        }
+        fn main() -> i64 {
+            const v1 = 10;
+            const v2 = 11;
+            const inner = Inner { r: &v2 };
+            const pair = (&v1, &inner);
+            const outer_pair = (Inner { r: &v2 }, &inner);
+            let o = Outer { pair: &outer_pair };
+            let c = Choice::One(&inner);
+            *from_tuple_deref(&pair, &v2)
+                + *from_tuple_field(&pair, &v2)
+                + *from_nested_tuple(&o, &v2)
+                + *from_enum_payload(&c, &v2)
+                - 44
+        }
+        "#,
+        "references-tuple-and-enum-element-deref-own-lifetime",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        fn get_r<'a, 'b, 'c>(pair: &'a (&'b i64, &'b Inner<'c>), other: &'b i64) -> &'b i64 {
+            const (_left, right) = *pair;
+            const inner = *right;
+            inner.r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-tuple-element-deref-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        fn get_r<'a, 'b, 'c>(pair: &'a (&'b i64, &'b Inner<'c>), other: &'b i64) -> &'b i64 {
+            const (_left, right) = *pair;
+            (*right).r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-tuple-element-field-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        enum Choice<'b, 'c> { One(&'b Inner<'c>), Empty }
+        fn get_r<'a, 'b, 'c>(c: &'a Choice<'b, 'c>, other: &'b i64) -> &'b i64 {
+            match *c {
+                Choice::One(p) => {
+                    const inner = *p;
+                    inner.r
+                },
+                Choice::Empty => { other },
+            }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-enum-payload-deref-wrong-lifetime",
+        "not all returned reference paths originate from lifetime `'b`",
+    );
+
+    // Deep/large nested fixed arrays stay bounded via the shared component
+    // budget while preserving the element lifetime in collapsed flat subtrees.
+    assert_compile_error(
+        r#"
+        fn bad<'a, 'b, 'c>(arr: &'a [[&'c i64; 1024]; 1024], other: &'b i64) -> &'b i64 {
+            const copy = *arr;
+            copy[1023][1023]
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-nested-large-array-budget-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+    let result = compile_and_run(
+        r#"
+        fn good<'a, 'b, 'c>(arr: &'a [[&'c i64; 16]; 80], other: &'c i64) -> &'c i64 {
+            const copy = *arr;
+            copy[79][15]
+        }
+        fn main() -> i64 {
+            const v = 9;
+            let row: [&i64; 16] = [
+                &v, &v, &v, &v, &v, &v, &v, &v, &v, &v, &v, &v, &v, &v, &v, &v,
+            ];
+            let grid: [[&i64; 16]; 80] = [
+                row, row, row, row, row, row, row, row, row, row,
+                row, row, row, row, row, row, row, row, row, row,
+                row, row, row, row, row, row, row, row, row, row,
+                row, row, row, row, row, row, row, row, row, row,
+                row, row, row, row, row, row, row, row, row, row,
+                row, row, row, row, row, row, row, row, row, row,
+                row, row, row, row, row, row, row, row, row, row,
+                row, row, row, row, row, row, row, row, row, row,
+            ];
+            *good(&grid, &v) - 9
+        }
+        "#,
+        "references-nested-array-budget-collapsed-tail-preserved",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}

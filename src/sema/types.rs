@@ -19,10 +19,11 @@ const MAX_WIDENED_PLACES: usize = 512;
 /// treats conservatively.
 const MAX_WIDENED_SOURCES: usize = 1024;
 
-/// Maximum fixed-size array length expanded into per-element provenance entries
-/// when recomputing an aggregate behind a reference. Larger arrays fall back to
-/// a flat element origin so compilation stays bounded without losing sources.
-const MAX_ARRAY_COMPONENT_ELEMENTS: usize = 1024;
+/// Maximum provenance tree nodes expanded while computing component origins for
+/// one parameter-derived aggregate or pointee. Once exhausted, remaining
+/// subtrees switch to flat origins so nested arrays or wide aggregates cannot
+/// trigger superlinear work.
+const MAX_PARAMETER_COMPONENT_NODES: usize = 1024;
 
 #[derive(Clone, Copy)]
 pub(super) enum ReferencedPlaceKind {
@@ -383,6 +384,9 @@ impl Checker {
                 BorrowProjection::Index(Some(index)) => {
                     usize::try_from(*index).ok().map(OriginComponent::Element)
                 }
+                BorrowProjection::Payload(variant, index) => {
+                    Some(OriginComponent::Payload(variant.clone(), *index))
+                }
                 _ => None,
             };
             let Some(component) = component else {
@@ -473,7 +477,7 @@ impl Checker {
         let mut current = ty;
         let mut behind_reference = false;
         for projection in projections {
-            while let Type::Reference(element, _) | Type::MutableReference(element, _) = current {
+            if let Type::Reference(element, _) | Type::MutableReference(element, _) = current {
                 current = element;
                 behind_reference = true;
             }
@@ -516,10 +520,49 @@ impl Checker {
                     }
                     current = &field.ty;
                 }
-                BorrowProjection::Index(_) => match current {
+                BorrowProjection::Index(index) => match current {
                     Type::Array(element, _) | Type::Vector(element) => current = element,
+                    Type::Tuple(elements) => {
+                        let element_index =
+                            (*index).and_then(|value| usize::try_from(value).ok())?;
+                        current = elements.get(element_index)?;
+                    }
                     _ => return None,
                 },
+                BorrowProjection::Payload(variant_name, payload_index) => {
+                    let (aggregate, arguments) = match current {
+                        Type::Named(aggregate) => (aggregate, &[][..]),
+                        Type::Applied(aggregate, arguments) => (aggregate, arguments.as_slice()),
+                        _ => return None,
+                    };
+                    let declaration = &self.enums[*self.enum_ids.get(aggregate)?];
+                    let variant = declaration
+                        .variants
+                        .iter()
+                        .find(|variant| variant.name == *variant_name)?;
+                    let payload = variant.payload.get(*payload_index)?;
+                    let use_site = arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(argument) => {
+                                Some(Self::scoped_lifetime(&bound, argument))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    if use_site.len() != declaration.lifetime_params.len() {
+                        return None;
+                    }
+                    if !(declaration.lifetime_params.is_empty() && aggregate.contains("::<")) {
+                        bound = declaration
+                            .lifetime_params
+                            .iter()
+                            .cloned()
+                            .zip(use_site)
+                            .collect();
+                    }
+                    current = payload;
+                }
                 BorrowProjection::Unknown => return None,
             }
         }
@@ -587,12 +630,51 @@ impl Checker {
         behind_reference: bool,
         span: Span,
     ) -> Option<ReferenceProvenance> {
+        let mut budget = MAX_PARAMETER_COMPONENT_NODES;
+        self.parameter_type_component_origin_with_budget(
+            ty,
+            bound,
+            place,
+            index,
+            loans,
+            enclosing_lifetime,
+            behind_reference,
+            span,
+            &mut budget,
+        )
+    }
+
+    fn parameter_type_component_origin_with_budget(
+        &mut self,
+        ty: &Type,
+        bound: &[(String, String)],
+        place: &BorrowPlace,
+        index: usize,
+        loans: &[usize],
+        enclosing_lifetime: Option<&str>,
+        behind_reference: bool,
+        span: Span,
+        budget: &mut usize,
+    ) -> Option<ReferenceProvenance> {
         let resolved = self.resolve_type(ty, span).ok()?;
         let has_references = self.type_has_references(resolved).ok()?;
         let may_yield_function = self.type_may_yield_function(resolved).ok()?;
         if !has_references && !may_yield_function {
             return Some(ReferenceProvenance::function_free());
         }
+        if *budget == 0 {
+            return self.flat_parameter_type_origin(
+                ty,
+                bound,
+                place,
+                index,
+                loans,
+                enclosing_lifetime,
+                behind_reference,
+                span,
+            );
+        }
+        *budget -= 1;
         match ty {
             Type::Reference(_, declared) => {
                 let lifetime = declared
@@ -639,10 +721,10 @@ impl Checker {
                 Some(origin)
             }
             Type::Tuple(elements) => {
-                let mut components = HashMap::default();
-                for (element_index, element) in elements.iter().enumerate() {
-                    let child = self.parameter_type_component_origin(
-                        element,
+                if elements.len() > *budget {
+                    *budget = 0;
+                    return self.flat_parameter_type_origin(
+                        ty,
                         bound,
                         place,
                         index,
@@ -650,38 +732,15 @@ impl Checker {
                         enclosing_lifetime,
                         behind_reference,
                         span,
-                    )?;
-                    components.insert(OriginComponent::Element(element_index), child);
+                    );
                 }
-                Some(ReferenceProvenance::product(components))
-            }
-            Type::Array(element, length) => {
-                if *length as usize <= MAX_ARRAY_COMPONENT_ELEMENTS {
-                    let mut components = HashMap::default();
-                    for element_index in 0..(*length as usize) {
-                        let mut element_place = place.clone();
-                        element_place
-                            .projections
-                            .push(BorrowProjection::Index(Some(element_index as i64)));
-                        let child = self.parameter_type_component_origin(
-                            element,
-                            bound,
-                            &element_place,
-                            index,
-                            loans,
-                            enclosing_lifetime,
-                            behind_reference,
-                            span,
-                        )?;
-                        components.insert(OriginComponent::Element(element_index), child);
-                    }
-                    Some(ReferenceProvenance::product(components))
-                } else {
+                let mut components = HashMap::default();
+                for (element_index, element) in elements.iter().enumerate() {
                     let mut element_place = place.clone();
                     element_place
                         .projections
-                        .push(BorrowProjection::Index(None));
-                    let mut origin = self.parameter_type_component_origin(
+                        .push(BorrowProjection::Index(Some(element_index as i64)));
+                    let child = self.parameter_type_component_origin_with_budget(
                         element,
                         bound,
                         &element_place,
@@ -690,10 +749,46 @@ impl Checker {
                         enclosing_lifetime,
                         behind_reference,
                         span,
+                        budget,
                     )?;
-                    origin.components = None;
-                    Some(origin)
+                    components.insert(OriginComponent::Element(element_index), child);
                 }
+                Some(ReferenceProvenance::product(components))
+            }
+            Type::Array(element, length) => {
+                if (*length as usize) > *budget {
+                    *budget = 0;
+                    return self.flat_parameter_type_origin(
+                        ty,
+                        bound,
+                        place,
+                        index,
+                        loans,
+                        enclosing_lifetime,
+                        behind_reference,
+                        span,
+                    );
+                }
+                let mut components = HashMap::default();
+                for element_index in 0..(*length as usize) {
+                    let mut element_place = place.clone();
+                    element_place
+                        .projections
+                        .push(BorrowProjection::Index(Some(element_index as i64)));
+                    let child = self.parameter_type_component_origin_with_budget(
+                        element,
+                        bound,
+                        &element_place,
+                        index,
+                        loans,
+                        enclosing_lifetime,
+                        behind_reference,
+                        span,
+                        budget,
+                    )?;
+                    components.insert(OriginComponent::Element(element_index), child);
+                }
+                Some(ReferenceProvenance::product(components))
             }
             Type::Named(aggregate) | Type::Applied(aggregate, _) => {
                 let arguments = match ty {
@@ -725,13 +820,26 @@ impl Checker {
                                 .zip(use_site)
                                 .collect()
                         };
+                    if declaration.fields.len() > *budget {
+                        *budget = 0;
+                        return self.flat_parameter_type_origin(
+                            ty,
+                            bound,
+                            place,
+                            index,
+                            loans,
+                            enclosing_lifetime,
+                            behind_reference,
+                            span,
+                        );
+                    }
                     let mut components = HashMap::default();
                     for field in &declaration.fields {
                         let mut field_place = place.clone();
                         field_place
                             .projections
                             .push(BorrowProjection::Field(field.name.clone()));
-                        let child = self.parameter_type_component_origin(
+                        let child = self.parameter_type_component_origin_with_budget(
                             &field.ty,
                             &child_bound,
                             &field_place,
@@ -740,6 +848,7 @@ impl Checker {
                             enclosing_lifetime,
                             behind_reference,
                             field.span,
+                            budget,
                         )?;
                         components.insert(OriginComponent::Field(field.name.clone()), child);
                     }
@@ -769,18 +878,42 @@ impl Checker {
                                 .zip(use_site)
                                 .collect()
                         };
+                    let total_payloads: usize = declaration
+                        .variants
+                        .iter()
+                        .map(|variant| variant.payload.len())
+                        .sum();
+                    if total_payloads > *budget {
+                        *budget = 0;
+                        return self.flat_parameter_type_origin(
+                            ty,
+                            bound,
+                            place,
+                            index,
+                            loans,
+                            enclosing_lifetime,
+                            behind_reference,
+                            span,
+                        );
+                    }
                     let mut components = HashMap::default();
                     for variant in &declaration.variants {
                         for (payload_index, payload) in variant.payload.iter().enumerate() {
-                            let child = self.parameter_type_component_origin(
+                            let mut payload_place = place.clone();
+                            payload_place.projections.push(BorrowProjection::Payload(
+                                variant.name.clone(),
+                                payload_index,
+                            ));
+                            let child = self.parameter_type_component_origin_with_budget(
                                 payload,
                                 &child_bound,
-                                place,
+                                &payload_place,
                                 index,
                                 loans,
                                 enclosing_lifetime,
                                 behind_reference,
                                 variant.span,
+                                budget,
                             )?;
                             components.insert(
                                 OriginComponent::Payload(variant.name.clone(), payload_index),
@@ -807,6 +940,263 @@ impl Checker {
                     origin.mark_function_free();
                 }
                 Some(origin)
+            }
+            _ => None,
+        }
+    }
+
+    fn flat_parameter_type_origin(
+        &mut self,
+        ty: &Type,
+        bound: &[(String, String)],
+        place: &BorrowPlace,
+        index: usize,
+        loans: &[usize],
+        enclosing_lifetime: Option<&str>,
+        behind_reference: bool,
+        span: Span,
+    ) -> Option<ReferenceProvenance> {
+        let resolved = self.resolve_type(ty, span).ok()?;
+        let has_references = self.type_has_references(resolved).ok()?;
+        let may_yield_function = self.type_may_yield_function(resolved).ok()?;
+        if !has_references && !may_yield_function {
+            return Some(ReferenceProvenance::function_free());
+        }
+        let mut sources = Vec::new();
+        let mut collected_function = false;
+        let mut visited = crate::collections::HashSet::default();
+        self.collect_flat_parameter_sources(
+            ty,
+            bound,
+            place,
+            index,
+            loans,
+            enclosing_lifetime,
+            behind_reference,
+            span,
+            &mut visited,
+            &mut sources,
+            &mut collected_function,
+        )?;
+        let mut origin = ReferenceProvenance {
+            sources,
+            ..ReferenceProvenance::default()
+        };
+        if !collected_function {
+            origin.mark_function_free();
+        }
+        Some(origin)
+    }
+
+    fn collect_flat_parameter_sources(
+        &mut self,
+        ty: &Type,
+        bound: &[(String, String)],
+        place: &BorrowPlace,
+        index: usize,
+        loans: &[usize],
+        enclosing_lifetime: Option<&str>,
+        behind_reference: bool,
+        span: Span,
+        visited: &mut crate::collections::HashSet<(ValueType, Vec<(String, String)>)>,
+        sources: &mut Vec<ReferenceSource>,
+        may_hold_function: &mut bool,
+    ) -> Option<()> {
+        let resolved = self.resolve_type(ty, span).ok()?;
+        let has_references = self.type_has_references(resolved).ok()?;
+        let may_yield_function = self.type_may_yield_function(resolved).ok()?;
+        if !has_references && !may_yield_function {
+            return Some(());
+        }
+        let mut push_source = |lifetime: Option<String>| {
+            let source = ReferenceSource::Parameter {
+                index,
+                lifetime,
+                place: place.clone(),
+                loans: loans.to_vec(),
+            };
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        };
+        match ty {
+            Type::Reference(_, declared) => {
+                let lifetime = declared
+                    .as_deref()
+                    .and_then(|name| Self::scoped_lifetime(bound, name))
+                    .filter(|name| !matches!(name.as_str(), "static" | "_"))
+                    .or_else(|| enclosing_lifetime.map(str::to_owned));
+                push_source(lifetime);
+                *may_hold_function |= may_yield_function;
+                Some(())
+            }
+            Type::MutableReference(_, declared) => {
+                let lifetime = if behind_reference {
+                    enclosing_lifetime.map(str::to_owned)
+                } else {
+                    declared
+                        .as_deref()
+                        .and_then(|name| Self::scoped_lifetime(bound, name))
+                        .filter(|name| !matches!(name.as_str(), "static" | "_"))
+                        .or_else(|| enclosing_lifetime.map(str::to_owned))
+                };
+                push_source(lifetime);
+                *may_hold_function |= may_yield_function;
+                Some(())
+            }
+            Type::Function(_, _) | Type::Weak(_) | Type::Vector(_) => {
+                push_source(enclosing_lifetime.map(str::to_owned));
+                *may_hold_function |= may_yield_function;
+                Some(())
+            }
+            Type::Tuple(elements) => {
+                let mut visited_bound = bound.to_vec();
+                visited_bound.sort();
+                if !visited.insert((resolved, visited_bound)) {
+                    return Some(());
+                }
+                for element in elements {
+                    self.collect_flat_parameter_sources(
+                        element,
+                        bound,
+                        place,
+                        index,
+                        loans,
+                        enclosing_lifetime,
+                        behind_reference,
+                        span,
+                        visited,
+                        sources,
+                        may_hold_function,
+                    )?;
+                }
+                Some(())
+            }
+            Type::Array(element, length) => {
+                if *length == 0 {
+                    return Some(());
+                }
+                let mut visited_bound = bound.to_vec();
+                visited_bound.sort();
+                if !visited.insert((resolved, visited_bound)) {
+                    return Some(());
+                }
+                self.collect_flat_parameter_sources(
+                    element,
+                    bound,
+                    place,
+                    index,
+                    loans,
+                    enclosing_lifetime,
+                    behind_reference,
+                    span,
+                    visited,
+                    sources,
+                    may_hold_function,
+                )
+            }
+            Type::Named(aggregate) | Type::Applied(aggregate, _) => {
+                let arguments = match ty {
+                    Type::Applied(_, arguments) => arguments.as_slice(),
+                    _ => &[],
+                };
+                if let Some(&struct_id) = self.struct_ids.get(aggregate) {
+                    let declaration = self.structs[struct_id].clone();
+                    let use_site = arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(argument) => {
+                                Some(Self::scoped_lifetime(bound, argument))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    if use_site.len() != declaration.lifetime_params.len() {
+                        return None;
+                    }
+                    let child_bound =
+                        if declaration.lifetime_params.is_empty() && aggregate.contains("::<") {
+                            bound.to_vec()
+                        } else {
+                            declaration
+                                .lifetime_params
+                                .iter()
+                                .cloned()
+                                .zip(use_site)
+                                .collect()
+                        };
+                    let mut visited_bound = child_bound.clone();
+                    visited_bound.sort();
+                    if !visited.insert((resolved, visited_bound)) {
+                        return Some(());
+                    }
+                    for field in &declaration.fields {
+                        self.collect_flat_parameter_sources(
+                            &field.ty,
+                            &child_bound,
+                            place,
+                            index,
+                            loans,
+                            enclosing_lifetime,
+                            behind_reference,
+                            field.span,
+                            visited,
+                            sources,
+                            may_hold_function,
+                        )?;
+                    }
+                    Some(())
+                } else if let Some(&enum_id) = self.enum_ids.get(aggregate) {
+                    let declaration = self.enums[enum_id].clone();
+                    let use_site = arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(argument) => {
+                                Some(Self::scoped_lifetime(bound, argument))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    if use_site.len() != declaration.lifetime_params.len() {
+                        return None;
+                    }
+                    let child_bound =
+                        if declaration.lifetime_params.is_empty() && aggregate.contains("::<") {
+                            bound.to_vec()
+                        } else {
+                            declaration
+                                .lifetime_params
+                                .iter()
+                                .cloned()
+                                .zip(use_site)
+                                .collect()
+                        };
+                    let mut visited_bound = child_bound.clone();
+                    visited_bound.sort();
+                    if !visited.insert((resolved, visited_bound)) {
+                        return Some(());
+                    }
+                    for variant in &declaration.variants {
+                        for payload in &variant.payload {
+                            self.collect_flat_parameter_sources(
+                                payload,
+                                &child_bound,
+                                place,
+                                index,
+                                loans,
+                                enclosing_lifetime,
+                                behind_reference,
+                                variant.span,
+                                visited,
+                                sources,
+                                may_hold_function,
+                            )?;
+                        }
+                    }
+                    Some(())
+                } else {
+                    None
+                }
             }
             _ => None,
         }
@@ -848,11 +1238,11 @@ impl Checker {
             bound,
             place.projections.iter().chain(projections.iter()),
         )?;
-        if dereference {
-            while let Type::Reference(element, _) | Type::MutableReference(element, _) = current {
-                current = element;
-                behind_reference = true;
-            }
+        if dereference
+            && let Type::Reference(element, _) | Type::MutableReference(element, _) = current
+        {
+            current = element;
+            behind_reference = true;
         }
         let current = current.clone();
         let mut full_place = place.clone();
@@ -3154,6 +3544,135 @@ impl From<ArrayElementType> for ValueType {
             ArrayElementType::MutableReference(index) => Self::MutableReference(index),
             ArrayElementType::Weak(index) => Self::Weak(index),
             ArrayElementType::RawPointer(index) => Self::RawPointer(index),
+        }
+    }
+}
+
+#[cfg(test)]
+mod projected_origin_tests {
+    use super::*;
+
+    fn count_provenance_nodes(origin: &ReferenceProvenance) -> usize {
+        1 + origin
+            .components
+            .as_ref()
+            .map(|components| {
+                components
+                    .values()
+                    .map(count_provenance_nodes)
+                    .sum::<usize>()
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn single_dereference_unwraps_only_one_reference_layer() {
+        let mut checker = Checker::new();
+        let span = Span {
+            line: 1,
+            column: 1,
+            end_column: 1,
+            file: None,
+        };
+        checker.structs.push(crate::ast::StructDecl {
+            name: "Inner".to_owned(),
+            generic_params: Vec::new(),
+            lifetime_params: vec!["c".to_owned()],
+            fields: vec![crate::ast::StructField {
+                name: "r".to_owned(),
+                ty: Type::Reference(Box::new(Type::I64), Some("c".to_owned())),
+                span,
+            }],
+            span,
+            is_public: true,
+            module: String::new(),
+        });
+        checker.struct_ids.insert("Inner".to_owned(), 0);
+        checker.callable_lifetimes = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        checker.parameter_types = vec![Type::Reference(
+            Box::new(Type::Reference(
+                Box::new(Type::Applied(
+                    "Inner".to_owned(),
+                    vec![Type::Lifetime("c".to_owned())],
+                )),
+                Some("b".to_owned()),
+            )),
+            Some("a".to_owned()),
+        )];
+        let source = ReferenceSource::Parameter {
+            index: 0,
+            lifetime: Some("a".to_owned()),
+            place: BorrowPlace::parameter(0, 0),
+            loans: vec![0],
+        };
+        let origin = checker
+            .projected_parameter_origin(&source, &[], true, span)
+            .expect("single dereference origin");
+        assert!(origin.components.is_none());
+        assert_eq!(
+            origin.sources,
+            vec![ReferenceSource::Parameter {
+                index: 0,
+                lifetime: Some("b".to_owned()),
+                place: BorrowPlace::parameter(0, 0),
+                loans: vec![0],
+            }]
+        );
+    }
+
+    #[test]
+    fn component_budget_collapses_deep_nested_arrays_to_flat_origins() {
+        let mut checker = Checker::new();
+        let span = Span {
+            line: 1,
+            column: 1,
+            end_column: 1,
+            file: None,
+        };
+        checker.callable_lifetimes = vec!["a".to_owned(), "b".to_owned()];
+        let leaf = Type::Reference(Box::new(Type::I64), Some("b".to_owned()));
+        let big_2d = Type::Array(Box::new(Type::Array(Box::new(leaf.clone()), 1024)), 1024);
+        checker.parameter_types = vec![Type::Reference(Box::new(big_2d), Some("a".to_owned()))];
+        let source = ReferenceSource::Parameter {
+            index: 0,
+            lifetime: Some("a".to_owned()),
+            place: BorrowPlace::parameter(0, 0),
+            loans: vec![0],
+        };
+        let origin = checker
+            .projected_parameter_origin(&source, &[], true, span)
+            .expect("bounded 2d array origin");
+        assert!(count_provenance_nodes(&origin) <= MAX_PARAMETER_COMPONENT_NODES);
+        assert!(origin.components.is_none());
+        assert_eq!(
+            origin.sources,
+            vec![ReferenceSource::Parameter {
+                index: 0,
+                lifetime: Some("b".to_owned()),
+                place: BorrowPlace::parameter(0, 0),
+                loans: vec![0],
+            }]
+        );
+
+        let deep_3d = Type::Array(
+            Box::new(Type::Array(Box::new(Type::Array(Box::new(leaf), 16)), 16)),
+            16,
+        );
+        checker.parameter_types = vec![Type::Reference(Box::new(deep_3d), Some("a".to_owned()))];
+        let origin_3d = checker
+            .projected_parameter_origin(&source, &[], true, span)
+            .expect("bounded 3d array origin");
+        assert!(count_provenance_nodes(&origin_3d) <= MAX_PARAMETER_COMPONENT_NODES * 2);
+        let projected = origin_3d
+            .project(&OriginComponent::Element(15))
+            .project(&OriginComponent::Element(15))
+            .project(&OriginComponent::Element(15));
+        assert_eq!(projected.sources.len(), 1);
+        match &projected.sources[0] {
+            ReferenceSource::Parameter { lifetime, .. } => {
+                assert_eq!(lifetime.as_deref(), Some("b"));
+            }
+            other => panic!("expected parameter source, got {other:?}"),
         }
     }
 }
