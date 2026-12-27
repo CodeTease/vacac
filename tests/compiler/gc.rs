@@ -834,69 +834,89 @@ fn assert_gc_summary(stderr: &str) -> &str {
     summary
 }
 
-#[test]
-fn precise_generational_fixtures_reclaim_promote_and_barrier_old_to_young_edges() {
-    for (fixture, name) in [
-        (
-            include_str!("gc/generational_reclaim.vca"),
-            "generational-reclaim",
-        ),
-        (
-            include_str!("gc/generational_promotion.vca"),
-            "generational-promotion",
-        ),
-        (
-            include_str!("gc/generational_old_to_young.vca"),
-            "generational-old-to-young",
-        ),
-        (
-            include_str!("gc/generational_vector_growth.vca"),
-            "generational-vector-growth",
-        ),
-        (
-            include_str!("gc/generational_large_object.vca"),
-            "generational-large-object",
-        ),
-        (
-            include_str!("gc/scalar_vec_fast_path.vca"),
-            "scalar-vec-fast-path",
-        ),
-    ] {
-        for level in ["-O0", "-O3"] {
-            let (dir, compile) = run_compiler_with_args(
-                fixture,
-                &format!("{name}-{level}"),
-                &["--gc=precise", level, "-o", "program"],
-            );
-            assert!(compile.status.success(), "{name} {level}: {compile:?}");
-            let mut settings = vec![
-                ("VACA_GC_GENERATIONAL", "1"),
-                ("VACA_GC_NURSERY", "2048"),
-                ("VACA_GC_THRESHOLD", "4194304"),
-                ("VACA_GC_GROWTH", "10000"),
-                ("VACA_GC_STATS", "1"),
-            ];
-            for verify in [false, true] {
-                for stress_minor in [false, true] {
-                    settings.truncate(5);
-                    if verify {
-                        settings.push(("VACA_GC_VERIFY", "1"));
-                    }
-                    if stress_minor {
-                        settings.push(("VACA_GC_STRESS_MINOR", "1"));
-                    }
-                    let run = run_with_gc_settings(&dir.join("program"), &settings);
-                    assert!(
-                        run.status.success(),
-                        "{name} {level} verify={verify} stress_minor={stress_minor}: {run:?}"
-                    );
-                    let stderr = String::from_utf8(run.stderr).unwrap();
-                    assert_gc_summary(&stderr);
+fn assert_generational_fixture(fixture: &str, name: &str) {
+    for level in ["-O0", "-O3"] {
+        let (dir, compile) = run_compiler_with_args(
+            fixture,
+            &format!("{name}-{level}"),
+            &["--gc=precise", level, "-o", "program"],
+        );
+        assert!(compile.status.success(), "{name} {level}: {compile:?}");
+        let mut settings = vec![
+            ("VACA_GC_GENERATIONAL", "1"),
+            ("VACA_GC_NURSERY", "2048"),
+            ("VACA_GC_THRESHOLD", "4194304"),
+            ("VACA_GC_GROWTH", "10000"),
+            ("VACA_GC_STATS", "1"),
+        ];
+        for verify in [false, true] {
+            for stress_minor in [false, true] {
+                settings.truncate(5);
+                if verify {
+                    settings.push(("VACA_GC_VERIFY", "1"));
                 }
+                if stress_minor {
+                    settings.push(("VACA_GC_STRESS_MINOR", "1"));
+                }
+                let run = run_with_gc_settings(&dir.join("program"), &settings);
+                assert!(
+                    run.status.success(),
+                    "{name} {level} verify={verify} stress_minor={stress_minor}: {run:?}"
+                );
+                let stderr = String::from_utf8(run.stderr).unwrap();
+                assert_gc_summary(&stderr);
             }
-            fs::remove_dir_all(dir).unwrap();
         }
+        fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn precise_generational_reclaim_fixture_passes_all_modes() {
+    assert_generational_fixture(
+        include_str!("gc/generational_reclaim.vca"),
+        "generational-reclaim",
+    );
+}
+
+#[test]
+fn precise_generational_promotion_fixture_passes_all_modes() {
+    assert_generational_fixture(
+        include_str!("gc/generational_promotion.vca"),
+        "generational-promotion",
+    );
+}
+
+#[test]
+fn precise_generational_old_to_young_fixture_passes_all_modes() {
+    assert_generational_fixture(
+        include_str!("gc/generational_old_to_young.vca"),
+        "generational-old-to-young",
+    );
+}
+
+#[test]
+fn precise_generational_vector_growth_fixture_passes_all_modes() {
+    assert_generational_fixture(
+        include_str!("gc/generational_vector_growth.vca"),
+        "generational-vector-growth",
+    );
+}
+
+#[test]
+fn precise_generational_large_object_fixture_passes_all_modes() {
+    assert_generational_fixture(
+        include_str!("gc/generational_large_object.vca"),
+        "generational-large-object",
+    );
+}
+
+#[test]
+fn precise_scalar_vec_fast_path_fixture_passes_all_modes() {
+    assert_generational_fixture(
+        include_str!("gc/scalar_vec_fast_path.vca"),
+        "scalar-vec-fast-path",
+    );
 }
 
 #[test]
@@ -953,27 +973,28 @@ fn precise_generational_modes_are_on_by_default_with_explicit_fallbacks() {
     }
 }
 
+const INCREMENTAL_STRESS_SETTINGS: [(&str, &str); 11] = [
+    ("VACA_GC_GENERATIONAL", "1"),
+    ("VACA_GC_INCREMENTAL", "1"),
+    ("VACA_GC_NURSERY", "2048"),
+    ("VACA_GC_THRESHOLD", "1024"),
+    ("VACA_GC_GROWTH", "0"),
+    ("VACA_GC_SLICE_OBJECTS", "16"),
+    ("VACA_GC_STRESS_SLICE", "1"),
+    ("VACA_GC_VERIFY", "1"),
+    ("VACA_GC_TRACE", "1"),
+    ("VACA_GC_TRACE_SLICES", "1"),
+    ("VACA_GC_STATS", "1"),
+];
+
 #[test]
-fn precise_incremental_fixtures_mutate_roots_and_allocate_during_slices() {
+fn precise_incremental_mutation_interleaves_slices_and_barriers() {
     for level in ["-O0", "-O3"] {
-        let settings = [
-            ("VACA_GC_GENERATIONAL", "1"),
-            ("VACA_GC_INCREMENTAL", "1"),
-            ("VACA_GC_NURSERY", "2048"),
-            ("VACA_GC_THRESHOLD", "1024"),
-            ("VACA_GC_GROWTH", "0"),
-            ("VACA_GC_SLICE_OBJECTS", "16"),
-            ("VACA_GC_STRESS_SLICE", "1"),
-            ("VACA_GC_VERIFY", "1"),
-            ("VACA_GC_TRACE", "1"),
-            ("VACA_GC_TRACE_SLICES", "1"),
-            ("VACA_GC_STATS", "1"),
-        ];
         let run = run_gc_fixture(
             include_str!("gc/incremental_mutation.vca"),
             &format!("incremental-mutation-{level}"),
             level,
-            &settings,
+            &INCREMENTAL_STRESS_SETTINGS,
         );
         assert!(run.status.success(), "{level}: {run:?}");
         let stderr = String::from_utf8(run.stderr).unwrap();
@@ -1007,20 +1028,30 @@ fn precise_incremental_fixtures_mutate_roots_and_allocate_during_slices() {
             slices.iter().any(|line| line.contains("phase=sweep")),
             "{stderr}"
         );
+    }
+}
 
+#[test]
+fn precise_incremental_root_drop_reclaims_cleared_roots() {
+    for level in ["-O0", "-O3"] {
         let run = run_gc_fixture(
             include_str!("gc/incremental_root_drop.vca"),
             &format!("incremental-root-drop-{level}"),
             level,
-            &settings,
+            &INCREMENTAL_STRESS_SETTINGS,
         );
         assert!(run.status.success(), "{level}: {run:?}");
+    }
+}
 
+#[test]
+fn precise_incremental_slice_bounds_respect_object_budget() {
+    for level in ["-O0", "-O3"] {
         let run = run_gc_fixture(
             include_str!("gc/incremental_slice_bounds.vca"),
             &format!("incremental-slice-bounds-{level}"),
             level,
-            &settings,
+            &INCREMENTAL_STRESS_SETTINGS,
         );
         assert!(run.status.success(), "{level}: {run:?}");
         let stderr = String::from_utf8(run.stderr).unwrap();

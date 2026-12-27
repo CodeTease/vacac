@@ -28,6 +28,13 @@ enum_variant_names = "allow"
 # Release artifacts link LLVM statically so they do not need libLLVM at runtime.
 static-llvm = ["inkwell/llvm23-1-force-static"]
 
+[profile.dev-release]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 16
+strip = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"

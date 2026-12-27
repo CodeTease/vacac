@@ -521,7 +521,7 @@ fn impl_method_bounds_resolve_in_non_root_modules() {
         "pub trait Convert<T> { fn convert(value: Self) -> i64; }\ntrait Map<T> { fn map<U: Convert<T>>(value: Self, input: U) -> i64; }\nimpl Convert<i64> for i64 { fn convert(value: i64) -> i64 { 0 } }\nimpl Map<i64> for i64 { fn map<U: Convert<i64>>(value: i64, input: U) -> i64 { 0 } }\n",
     )
     .unwrap();
-    let compile = std::process::Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let compile = std::process::Command::new(compiler_bin())
         .arg(directory.join("main.vca"))
         .arg("-o")
         .arg(directory.join("program"))
@@ -556,7 +556,7 @@ fn public_generic_traits_work_across_modules() {
         "pub trait Tag<T> { fn tag(value: Self) -> T; }\npub struct Box<T> { value: T }\nimpl<T> Tag<T> for Box<T> { fn tag(value: Box<T>) -> T { value.value } }\n",
     )
     .unwrap();
-    let compile = std::process::Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let compile = std::process::Command::new(compiler_bin())
         .arg(directory.join("main.vca"))
         .arg("-o")
         .arg(directory.join("program"))
@@ -592,7 +592,7 @@ fn generic_trait_diagnostics_keep_module_locations() {
         "pub trait Tag<T> { fn tag(value: Self) -> T; }\nimpl Tag<i64> for i64 { fn tag(value: i64) -> bool { true } }\n",
     )
     .unwrap();
-    let compile = std::process::Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let compile = std::process::Command::new(compiler_bin())
         .arg(directory.join("main.vca"))
         .arg("--check")
         .arg("--json")

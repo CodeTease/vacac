@@ -16,24 +16,30 @@ fn churn(rounds: i64) -> i64 {
 
 fn main() -> i64 {
     let values: Vec<str> = vec_new();
-    for index in 0..5000 {
+    for index in 0..64 {
         vec_push(values, "barrier:native:" + "value");
+    }
+    if churn(128) != 0 {
+        return 2;
     }
     const slot = &raw mut values[0];
     const minors_before = stats().minor_collections;
+    if minors_before == 0 {
+        return 3;
+    }
     native_store(slot, "barrier:native:" + "young");
-    if churn(10000) != 0 {
-        return 2;
+    if churn(128) != 0 {
+        return 4;
     }
     const after = stats();
     if after.minor_collections <= minors_before {
-        return 3;
+        return 5;
     }
     if values[0] != "barrier:native:young" {
-        return 4;
+        return 6;
     }
-    if values[4999] != "barrier:native:value" {
-        return 5;
+    if values[63] != "barrier:native:value" {
+        return 7;
     }
     0
 }

@@ -81,7 +81,7 @@ fn optimization_flags_may_appear_before_the_source_path() {
     ));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("test.vca"), "fn main() -> i64 { 9 }\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["-O2", "test.vca", "--run"])
         .output()

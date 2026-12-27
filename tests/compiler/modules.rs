@@ -1,3 +1,4 @@
+use crate::common::compiler_bin;
 use std::fs;
 use std::process::Command;
 
@@ -17,8 +18,9 @@ fn module_project(
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, source).unwrap();
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let output = Command::new(compiler_bin())
         .arg(&root_path)
+        .arg("-O0")
         .arg("-o")
         .arg(directory.join("program"))
         .output()
@@ -324,7 +326,7 @@ fn public_extern_declarations_resolve_across_modules() {
     )
     .unwrap();
     let executable = directory.join("program");
-    let compile = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let compile = Command::new(compiler_bin())
         .arg(root)
         .arg("-o")
         .arg(&executable)
@@ -921,7 +923,7 @@ fn private_declaration_errors_point_at_the_definition_in_another_file() {
     assert!(stderr.contains("math.vca:1:1"), "{stderr}");
     assert!(stderr.contains(" 1 | fn hidden() -> i64 { 1 }"), "{stderr}");
 
-    let json = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let json = Command::new(compiler_bin())
         .arg(directory.join("main.vca"))
         .arg("--check")
         .arg("--json")

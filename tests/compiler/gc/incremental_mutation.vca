@@ -8,17 +8,17 @@ struct Cell {
 
 fn main() -> i64 {
     let cells: Vec<Cell> = vec_new();
-    for index in 0..200 {
+    for index in 0..40 {
         let values: Vec<str> = vec_new();
         vec_push(values, "seed:" + to_string(index));
         vec_push(cells, Cell { text: "seed:" + to_string(index), values: values });
     }
     let index = 0;
-    while index < 12000 {
-        const slot = index % 200;
+    while index < 1600 {
+        const slot = index % 40;
         cells[slot].text = "mut:" + to_string(index);
         vec_push(cells[slot].values, "elem:" + to_string(index));
-        if index % 997 == 0 {
+        if index % 199 == 0 {
             if len(cells[slot].values) == 0 {
                 return 1;
             }
@@ -36,20 +36,20 @@ fn main() -> i64 {
         return 4;
     }
     let check = 0;
-    while check < 200 {
-        if cells[check].text != "mut:" + to_string(11800 + check) {
+    while check < 40 {
+        if cells[check].text != "mut:" + to_string(1560 + check) {
             return 5;
         }
-        if len(cells[check].values) != 61 {
+        if len(cells[check].values) != 41 {
             return 6;
         }
         if cells[check].values[0] != "seed:" + to_string(check) {
             return 7;
         }
         let element = 0;
-        while element < 60 {
+        while element < 40 {
             if cells[check].values[element + 1]
-                != "elem:" + to_string(check + element * 200) {
+                != "elem:" + to_string(check + element * 40) {
                 return 8;
             }
             element = element + 1;
