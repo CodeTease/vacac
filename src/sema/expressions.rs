@@ -1,6 +1,7 @@
 use super::borrows::ReferencePlaceAccess;
 use super::declarations::{declared_reference_lifetime, reference_kind};
 use super::nll::ConflictKind;
+use super::types::ReferencedPlaceKind;
 use super::*;
 
 impl Checker {
@@ -230,6 +231,7 @@ impl Checker {
                             &provenance,
                             &projections,
                             target_type,
+                            ReferencedPlaceKind::from_projection(target_type),
                             *span,
                         )?;
                         return Ok(target_type);
@@ -278,6 +280,7 @@ impl Checker {
                             &provenance,
                             &projections,
                             target_type,
+                            ReferencedPlaceKind::from_projection(target_type),
                             *span,
                         )?;
                         return Ok(target_type);
@@ -627,7 +630,13 @@ impl Checker {
                         at(*span, "cannot establish the origin of this reference")
                     })?;
                     self.check_reference_access(&provenance, &[], AccessMode::Read, *span)?;
-                    self.record_referenced_place_origin(&provenance, &[], target, *span)?;
+                    self.record_referenced_place_origin(
+                        &provenance,
+                        &[],
+                        target,
+                        ReferencedPlaceKind::Dereference(target),
+                        *span,
+                    )?;
                     return Ok(target);
                 }
                 let value_type = self.check_expr(
@@ -1185,7 +1194,24 @@ impl Checker {
                         } else {
                             BorrowKind::Shared
                         };
-                        let provenance = self.parameter_loan(index, None, kind);
+                        let mut provenance = self.parameter_loan(index, None, kind);
+                        let loans = provenance
+                            .sources
+                            .first()
+                            .map(|source| source.loans().to_vec())
+                            .unwrap_or_default();
+                        if let Some(detailed) = self.parameter_type_component_origin(
+                            &param.ty,
+                            &[],
+                            &BorrowPlace::parameter(self.current_callable_id, index),
+                            index,
+                            &loans,
+                            None,
+                            false,
+                            param.span,
+                        ) {
+                            provenance = detailed;
+                        }
                         self.reference_origins
                             .insert((lambda_scope, param.name.clone()), provenance);
                     }
@@ -1197,7 +1223,7 @@ impl Checker {
                             .reference_origins
                             .get_mut(&(lambda_scope, param.name.clone()))
                         {
-                            origin.set_capture_effect(effect);
+                            origin.merge_capture_effect(effect);
                         } else {
                             let provenance = self
                                 .parameter_loan(index, None, BorrowKind::Shared)

@@ -19,6 +19,41 @@ const MAX_WIDENED_PLACES: usize = 512;
 /// treats conservatively.
 const MAX_WIDENED_SOURCES: usize = 1024;
 
+/// Maximum fixed-size array length expanded into per-element provenance entries
+/// when recomputing an aggregate behind a reference. Larger arrays fall back to
+/// a flat element origin so compilation stays bounded without losing sources.
+const MAX_ARRAY_COMPONENT_ELEMENTS: usize = 1024;
+
+#[derive(Clone, Copy)]
+pub(super) enum ReferencedPlaceKind {
+    /// A field or index access whose result is the selected shared reference
+    /// itself.
+    SharedReference,
+    /// A field or index access whose result is a mutable reference.
+    MutableReference,
+    /// A field or index access whose result is a non-reference value.
+    ProjectedValue(ValueType),
+    /// A dereference (`*ref`) yielding the pointee value.
+    Dereference(ValueType),
+}
+
+impl ReferencedPlaceKind {
+    pub(super) fn from_projection(ty: ValueType) -> Self {
+        match ty {
+            ValueType::Reference(_) => Self::SharedReference,
+            ValueType::MutableReference(_) => Self::MutableReference,
+            other => Self::ProjectedValue(other),
+        }
+    }
+
+    fn target_type(self) -> Option<ValueType> {
+        match self {
+            Self::SharedReference | Self::MutableReference => None,
+            Self::ProjectedValue(ty) | Self::Dereference(ty) => Some(ty),
+        }
+    }
+}
+
 impl Checker {
     pub(super) fn record_reference_join(
         &mut self,
@@ -426,34 +461,21 @@ impl Checker {
             .map(|(_, argument)| argument.clone())
     }
 
-    /// Declared lifetime of the reference a projection path selects out of
-    /// `ty`, whose own lifetime names are resolved through `bound`.
-    ///
-    /// Each projection selects a field or element of the type the previous step
-    /// produced. A projection applied to a reference read out of an earlier step
-    /// dereferences that reference, exactly as `(*(*h).field).next` spells out,
-    /// so the walk follows reference pointees between projections.
-    ///
-    /// Only a shared reference carries its own lifetime out of a place. A
-    /// mutable reference read out of borrowed content cannot be copied, only
-    /// reborrowed for at most the enclosing borrow, so it keeps the enclosing
-    /// source's lifetime.
-    ///
-    /// Returns `None` when this walk cannot establish the answer: an unknown
-    /// projection, a projection this language has no place for, a declaration
-    /// that is unavailable or is not applied the lifetimes it declares, or a
-    /// selected value that is not a shared reference with a usable declared
-    /// lifetime.
-    fn projected_reference_lifetime<'a>(
-        &self,
+    /// Walk `projections` out of `ty` (whose lifetime names resolve through
+    /// `bound`), returning the target AST type, the lifetime mapping at that
+    /// site, and whether any reference indirection was crossed along the path.
+    fn projected_type_and_bound<'a, 'p>(
+        &'a self,
         ty: &'a Type,
         mut bound: Vec<(String, String)>,
-        projections: impl Iterator<Item = &'a BorrowProjection>,
-    ) -> Option<String> {
+        projections: impl Iterator<Item = &'p BorrowProjection>,
+    ) -> Option<(&'a Type, Vec<(String, String)>, bool)> {
         let mut current = ty;
+        let mut behind_reference = false;
         for projection in projections {
             while let Type::Reference(element, _) | Type::MutableReference(element, _) = current {
                 current = element;
+                behind_reference = true;
             }
             match projection {
                 BorrowProjection::Field(name) => {
@@ -484,12 +506,14 @@ impl Checker {
                     if use_site.len() != declaration.lifetime_params.len() {
                         return None;
                     }
-                    bound = declaration
-                        .lifetime_params
-                        .iter()
-                        .cloned()
-                        .zip(use_site)
-                        .collect();
+                    if !(declaration.lifetime_params.is_empty() && aggregate.contains("::<")) {
+                        bound = declaration
+                            .lifetime_params
+                            .iter()
+                            .cloned()
+                            .zip(use_site)
+                            .collect();
+                    }
                     current = &field.ty;
                 }
                 BorrowProjection::Index(_) => match current {
@@ -499,6 +523,44 @@ impl Checker {
                 BorrowProjection::Unknown => return None,
             }
         }
+        Some((current, bound, behind_reference))
+    }
+
+    /// Declared lifetime of the reference a source's place, extended by
+    /// `projections`, selects out of the callable being checked.
+    ///
+    /// Reading through a reference copies the selected field's own reference, so
+    /// `(*h).r` with `h: &'a Holder<'b>` and `r: &'b i64` yields `&'b i64`
+    /// rather than a reference tied to the enclosing borrow's `'a`. The
+    /// callable's own lifetime parameters stand for themselves, which is what
+    /// keeps a name only a declaration introduces unestablished.
+    ///
+    /// Only a shared reference carries its own lifetime out of a place. A
+    /// mutable reference read out of borrowed content cannot be copied, only
+    /// reborrowed for at most the enclosing borrow, so it keeps the enclosing
+    /// source's lifetime.
+    fn projected_parameter_lifetime(
+        &self,
+        place: &BorrowPlace,
+        projections: &[BorrowProjection],
+    ) -> Option<String> {
+        let BorrowRoot::Parameter { callable, index } = &place.root else {
+            return None;
+        };
+        if *callable != self.current_callable_id {
+            return None;
+        }
+        let parameter_ty = self.parameter_types.get(*index)?;
+        let bound = self
+            .callable_lifetimes
+            .iter()
+            .map(|name| (name.clone(), name.clone()))
+            .collect();
+        let (current, bound, _) = self.projected_type_and_bound(
+            parameter_ty,
+            bound,
+            place.projections.iter().chain(projections.iter()),
+        )?;
         let Type::Reference(_, Some(declared)) = current else {
             return None;
         };
@@ -512,45 +574,307 @@ impl Checker {
         }
     }
 
-    /// Declared lifetime of the reference a source's place, extended by
-    /// `projections`, selects out of the callable being checked.
-    ///
-    /// Reading through a reference copies the selected field's own reference, so
-    /// `(*h).r` with `h: &'a Holder<'b>` and `r: &'b i64` yields `&'b i64`
-    /// rather than a reference tied to the enclosing borrow's `'a`. The
-    /// callable's own lifetime parameters stand for themselves, which is what
-    /// keeps a name only a declaration introduces unestablished.
-    fn projected_parameter_lifetime(
-        &self,
+    /// Component provenance for an aggregate or pointee value described by AST
+    /// type `ty`, with lifetime names mapped via `bound`, rooted at `place`.
+    pub(super) fn parameter_type_component_origin(
+        &mut self,
+        ty: &Type,
+        bound: &[(String, String)],
         place: &BorrowPlace,
+        index: usize,
+        loans: &[usize],
+        enclosing_lifetime: Option<&str>,
+        behind_reference: bool,
+        span: Span,
+    ) -> Option<ReferenceProvenance> {
+        let resolved = self.resolve_type(ty, span).ok()?;
+        let has_references = self.type_has_references(resolved).ok()?;
+        let may_yield_function = self.type_may_yield_function(resolved).ok()?;
+        if !has_references && !may_yield_function {
+            return Some(ReferenceProvenance::function_free());
+        }
+        match ty {
+            Type::Reference(_, declared) => {
+                let lifetime = declared
+                    .as_deref()
+                    .and_then(|name| Self::scoped_lifetime(bound, name))
+                    .filter(|name| !matches!(name.as_str(), "static" | "_"))
+                    .or_else(|| enclosing_lifetime.map(str::to_owned));
+                let mut origin = ReferenceProvenance {
+                    sources: vec![ReferenceSource::Parameter {
+                        index,
+                        lifetime,
+                        place: place.clone(),
+                        loans: loans.to_vec(),
+                    }],
+                    ..ReferenceProvenance::default()
+                };
+                if !may_yield_function {
+                    origin.mark_function_free();
+                }
+                Some(origin)
+            }
+            Type::MutableReference(_, declared) => {
+                let lifetime = if behind_reference {
+                    enclosing_lifetime.map(str::to_owned)
+                } else {
+                    declared
+                        .as_deref()
+                        .and_then(|name| Self::scoped_lifetime(bound, name))
+                        .filter(|name| !matches!(name.as_str(), "static" | "_"))
+                        .or_else(|| enclosing_lifetime.map(str::to_owned))
+                };
+                let mut origin = ReferenceProvenance {
+                    sources: vec![ReferenceSource::Parameter {
+                        index,
+                        lifetime,
+                        place: place.clone(),
+                        loans: loans.to_vec(),
+                    }],
+                    ..ReferenceProvenance::default()
+                };
+                if !may_yield_function {
+                    origin.mark_function_free();
+                }
+                Some(origin)
+            }
+            Type::Tuple(elements) => {
+                let mut components = HashMap::default();
+                for (element_index, element) in elements.iter().enumerate() {
+                    let child = self.parameter_type_component_origin(
+                        element,
+                        bound,
+                        place,
+                        index,
+                        loans,
+                        enclosing_lifetime,
+                        behind_reference,
+                        span,
+                    )?;
+                    components.insert(OriginComponent::Element(element_index), child);
+                }
+                Some(ReferenceProvenance::product(components))
+            }
+            Type::Array(element, length) => {
+                if *length as usize <= MAX_ARRAY_COMPONENT_ELEMENTS {
+                    let mut components = HashMap::default();
+                    for element_index in 0..(*length as usize) {
+                        let mut element_place = place.clone();
+                        element_place
+                            .projections
+                            .push(BorrowProjection::Index(Some(element_index as i64)));
+                        let child = self.parameter_type_component_origin(
+                            element,
+                            bound,
+                            &element_place,
+                            index,
+                            loans,
+                            enclosing_lifetime,
+                            behind_reference,
+                            span,
+                        )?;
+                        components.insert(OriginComponent::Element(element_index), child);
+                    }
+                    Some(ReferenceProvenance::product(components))
+                } else {
+                    let mut element_place = place.clone();
+                    element_place
+                        .projections
+                        .push(BorrowProjection::Index(None));
+                    let mut origin = self.parameter_type_component_origin(
+                        element,
+                        bound,
+                        &element_place,
+                        index,
+                        loans,
+                        enclosing_lifetime,
+                        behind_reference,
+                        span,
+                    )?;
+                    origin.components = None;
+                    Some(origin)
+                }
+            }
+            Type::Named(aggregate) | Type::Applied(aggregate, _) => {
+                let arguments = match ty {
+                    Type::Applied(_, arguments) => arguments.as_slice(),
+                    _ => &[],
+                };
+                if let Some(&struct_id) = self.struct_ids.get(aggregate) {
+                    let declaration = self.structs[struct_id].clone();
+                    let use_site = arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(argument) => {
+                                Some(Self::scoped_lifetime(bound, argument))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    if use_site.len() != declaration.lifetime_params.len() {
+                        return None;
+                    }
+                    let child_bound =
+                        if declaration.lifetime_params.is_empty() && aggregate.contains("::<") {
+                            bound.to_vec()
+                        } else {
+                            declaration
+                                .lifetime_params
+                                .iter()
+                                .cloned()
+                                .zip(use_site)
+                                .collect()
+                        };
+                    let mut components = HashMap::default();
+                    for field in &declaration.fields {
+                        let mut field_place = place.clone();
+                        field_place
+                            .projections
+                            .push(BorrowProjection::Field(field.name.clone()));
+                        let child = self.parameter_type_component_origin(
+                            &field.ty,
+                            &child_bound,
+                            &field_place,
+                            index,
+                            loans,
+                            enclosing_lifetime,
+                            behind_reference,
+                            field.span,
+                        )?;
+                        components.insert(OriginComponent::Field(field.name.clone()), child);
+                    }
+                    Some(ReferenceProvenance::product(components))
+                } else if let Some(&enum_id) = self.enum_ids.get(aggregate) {
+                    let declaration = self.enums[enum_id].clone();
+                    let use_site = arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(argument) => {
+                                Some(Self::scoped_lifetime(bound, argument))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    if use_site.len() != declaration.lifetime_params.len() {
+                        return None;
+                    }
+                    let child_bound =
+                        if declaration.lifetime_params.is_empty() && aggregate.contains("::<") {
+                            bound.to_vec()
+                        } else {
+                            declaration
+                                .lifetime_params
+                                .iter()
+                                .cloned()
+                                .zip(use_site)
+                                .collect()
+                        };
+                    let mut components = HashMap::default();
+                    for variant in &declaration.variants {
+                        for (payload_index, payload) in variant.payload.iter().enumerate() {
+                            let child = self.parameter_type_component_origin(
+                                payload,
+                                &child_bound,
+                                place,
+                                index,
+                                loans,
+                                enclosing_lifetime,
+                                behind_reference,
+                                variant.span,
+                            )?;
+                            components.insert(
+                                OriginComponent::Payload(variant.name.clone(), payload_index),
+                                child,
+                            );
+                        }
+                    }
+                    Some(ReferenceProvenance::product(components))
+                } else {
+                    None
+                }
+            }
+            Type::Function(_, _) | Type::Weak(_) | Type::Vector(_) => {
+                let mut origin = ReferenceProvenance {
+                    sources: vec![ReferenceSource::Parameter {
+                        index,
+                        lifetime: enclosing_lifetime.map(str::to_owned),
+                        place: place.clone(),
+                        loans: loans.to_vec(),
+                    }],
+                    ..ReferenceProvenance::default()
+                };
+                if !may_yield_function {
+                    origin.mark_function_free();
+                }
+                Some(origin)
+            }
+            _ => None,
+        }
+    }
+
+    /// Recompute component provenance for a parameter-derived aggregate or
+    /// dereferenced pointee so fields inside it keep their own declared
+    /// lifetimes instead of inheriting the enclosing reference's lifetime.
+    fn projected_parameter_origin(
+        &mut self,
+        source: &ReferenceSource,
         projections: &[BorrowProjection],
-    ) -> Option<String> {
+        dereference: bool,
+        span: Span,
+    ) -> Option<ReferenceProvenance> {
+        let ReferenceSource::Parameter {
+            index: source_index,
+            lifetime: enclosing_lifetime,
+            place,
+            loans,
+        } = source
+        else {
+            return None;
+        };
         let BorrowRoot::Parameter { callable, index } = &place.root else {
             return None;
         };
         if *callable != self.current_callable_id {
             return None;
         }
-        let pointee = match self.parameter_types.get(*index)? {
-            Type::Reference(element, _) | Type::MutableReference(element, _) => element.as_ref(),
-            _ => return None,
-        };
+        let parameter_ty = self.parameter_types.get(*index)?;
         let bound = self
             .callable_lifetimes
             .iter()
             .map(|name| (name.clone(), name.clone()))
             .collect();
-        self.projected_reference_lifetime(
-            pointee,
+        let (mut current, bound, mut behind_reference) = self.projected_type_and_bound(
+            parameter_ty,
             bound,
             place.projections.iter().chain(projections.iter()),
+        )?;
+        if dereference {
+            while let Type::Reference(element, _) | Type::MutableReference(element, _) = current {
+                current = element;
+                behind_reference = true;
+            }
+        }
+        let current = current.clone();
+        let mut full_place = place.clone();
+        full_place.projections.extend_from_slice(projections);
+        self.parameter_type_component_origin(
+            &current,
+            &bound,
+            &full_place,
+            *source_index,
+            loans,
+            enclosing_lifetime.as_deref(),
+            behind_reference,
+            span,
         )
     }
 
     pub(super) fn referenced_component_origin(
-        &self,
+        &mut self,
         reference: &ReferenceProvenance,
         projections: &[BorrowProjection],
+        kind: ReferencedPlaceKind,
+        span: Span,
     ) -> Option<ReferenceProvenance> {
         let mut result: Option<ReferenceProvenance> = None;
         for source in &reference.sources {
@@ -562,18 +886,39 @@ impl Checker {
             let origin = match resolved {
                 Some(origin) => origin,
                 // A parameter place, an unknown projection, or a source without a
-                // place cannot be resolved here. Dropping it would lose the
+                // place cannot be resolved locally. Dropping it would lose the
                 // provenance of that side of a joined reference, so it is
-                // forwarded instead. A reference selected by the projections
-                // keeps its own declared lifetime rather than the enclosing
-                // parameter's.
-                None => Self::forwarded_source_origin(
-                    source,
-                    projections,
-                    source
-                        .place()
-                        .and_then(|place| self.projected_parameter_lifetime(place, projections)),
-                ),
+                // handled according to what the access produced:
+                // - Only a field/index access selecting a shared reference
+                //   itself replaces the parameter lifetime with the field's own
+                //   declared lifetime.
+                // - A mutable reference keeps the enclosing borrow's lifetime.
+                // - A dereference or projected aggregate recomputes component
+                //   provenance from the pointee's declared type so inner fields
+                //   keep their own lifetimes rather than inheriting the
+                //   dereferenced pointer's lifetime.
+                None => match kind {
+                    ReferencedPlaceKind::SharedReference => Self::forwarded_source_origin(
+                        source,
+                        projections,
+                        source.place().and_then(|place| {
+                            self.projected_parameter_lifetime(place, projections)
+                        }),
+                    ),
+                    ReferencedPlaceKind::MutableReference => {
+                        Self::forwarded_source_origin(source, projections, None)
+                    }
+                    ReferencedPlaceKind::ProjectedValue(_)
+                    | ReferencedPlaceKind::Dereference(_) => {
+                        self.projected_parameter_origin(
+                            source,
+                            projections,
+                            matches!(kind, ReferencedPlaceKind::Dereference(_)),
+                            span,
+                        )
+                        .unwrap_or_else(|| Self::forwarded_source_origin(source, projections, None))
+                    }
+                },
             };
             if let Some(result) = &mut result {
                 result.extend(origin);
@@ -676,8 +1021,13 @@ impl Checker {
         reference: &ReferenceProvenance,
         projections: &[BorrowProjection],
         target_type: ValueType,
+        kind: ReferencedPlaceKind,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        debug_assert!(
+            kind.target_type().is_none_or(|ty| ty == target_type),
+            "referenced place access kind must match target type"
+        );
         let may_yield_function = self.type_may_yield_function(target_type)?;
         let has_references = self.type_has_references(target_type)?;
         if !may_yield_function && !has_references {
@@ -685,9 +1035,12 @@ impl Checker {
                 .remove(&(span.file, span.line, span.column));
             return Ok(());
         }
-        let origin = self
-            .referenced_component_origin(reference, projections)
+        let mut origin = self
+            .referenced_component_origin(reference, projections, kind, span)
             .unwrap_or_else(|| reference.clone());
+        if !may_yield_function {
+            origin.mark_function_free();
+        }
         self.expression_reference_origins
             .insert((span.file, span.line, span.column), origin);
         Ok(())

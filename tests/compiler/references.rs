@@ -3214,3 +3214,308 @@ fn reference_field_access_records_the_projected_fields_own_lifetime() {
         "returned reference has lifetime `'a`, expected `'b`",
     );
 }
+
+#[test]
+fn dereferenced_projected_aggregates_keep_pointee_component_lifetimes() {
+    // Dereferencing a projected reference field into an aggregate must keep
+    // each component's own declared lifetime instead of assigning the
+    // enclosing reference's lifetime `'b` to `inner.r`.
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_r<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'b i64) -> &'b i64 {
+            const inner = *(*o).inner;
+            inner.r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-projected-field-wrong-outer-field-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_r<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'a i64) -> &'a i64 {
+            const inner = *(*o).inner;
+            inner.r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-projected-field-wrong-param-lifetime",
+        "returned reference has lifetime `'c`, expected `'a`",
+    );
+    let result = compile_and_run(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_r<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'c i64) -> &'c i64 {
+            const inner = *(*o).inner;
+            inner.r
+        }
+        fn main() -> i64 {
+            const val = 7;
+            const other = 42;
+            const stored = Inner { r: &val };
+            let o = Outer { inner: &stored };
+            *get_r(&o, &other) - 7
+        }
+        "#,
+        "references-deref-projected-field-own-component-lifetime",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // Caller loans through the dereferenced projected field stay tracked.
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_r<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'c i64) -> &'c i64 {
+            const inner = *(*o).inner;
+            inner.r
+        }
+        fn main() -> i64 {
+            let x = 7;
+            let other = 42;
+            const stored = Inner { r: &x };
+            let o = Outer { inner: &stored };
+            const alias = get_r(&o, &other);
+            x = 8;
+            *alias
+        }
+        "#,
+        "references-deref-projected-field-keeps-caller-loan",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // Pattern destructuring and `match` over a dereferenced projected field
+    // see the same component lifetimes.
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_r<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'b i64) -> &'b i64 {
+            const Inner { r } = *(*o).inner;
+            r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-projected-destructure-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_r<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'b i64) -> &'b i64 {
+            match *(*o).inner {
+                Inner { r } => { r },
+            }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-projected-match-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+
+    // Direct parameter dereferences, by-value aggregate projections, and
+    // by-value aggregate parameters also preserve inner component lifetimes.
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        fn get_r<'a, 'c>(h: &'a Inner<'c>, other: &'a i64) -> &'a i64 {
+            const inner = *h;
+            inner.r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-param-aggregate-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'a`",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: Inner<'c>, tag: &'b i64 }
+        fn get_r<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'b i64) -> &'b i64 {
+            const inner = (*o).inner;
+            inner.r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-projected-by-value-aggregate-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn get_r<'b, 'c>(o: Outer<'b, 'c>, other: &'b i64) -> &'b i64 {
+            const inner = *o.inner;
+            inner.r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-by-value-param-projected-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+
+    // Tuples, fixed arrays (constant and dynamic index), enums, and
+    // multi-level references all recompute component lifetimes accurately.
+    assert_compile_error(
+        r#"
+        struct Outer<'b, 'c> { pair: &'b (&'c i64, &'b i64) }
+        fn get_left<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'b i64) -> &'b i64 {
+            const (left, _right) = *(*o).pair;
+            left
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-projected-tuple-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+    assert_compile_error(
+        r#"
+        struct Outer<'b, 'c> { arr: &'b [&'c i64; 2] }
+        fn get_elem<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, i: i64, other: &'b i64) -> &'b i64 {
+            const arr = *(*o).arr;
+            arr[i]
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-projected-array-wrong-lifetime",
+        "returned reference has lifetime `'c`, expected `'b`",
+    );
+    assert_compile_error(
+        r#"
+        enum Choice<'b, 'c> { Left(&'b i64), Right(&'c i64) }
+        struct Outer<'b, 'c> { choice: &'b Choice<'b, 'c> }
+        fn pick<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, other: &'b i64) -> &'b i64 {
+            match *(*o).choice {
+                Choice::Left(r) => { r },
+                Choice::Right(r) => { r },
+            }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-projected-enum-wrong-lifetime",
+        "not all returned reference paths originate from lifetime `'b`",
+    );
+    assert_compile_error(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn pick<'a, 'b, 'c>(
+            o1: &'a Outer<'b, 'c>,
+            o2: &'a Outer<'c, 'b>,
+            flag: bool,
+        ) -> &'c i64 {
+            const p = if flag { (*o1).inner } else { (*o2).inner };
+            const inner = *p;
+            inner.r
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-deref-projected-joined-swapped-lifetimes",
+        "not all returned reference paths originate from lifetime `'c`",
+    );
+
+    let result = compile_and_run(
+        r#"
+        struct Leaf<'d> { r: &'d i64 }
+        struct Mid<'c, 'd> { leaf: &'c Leaf<'d> }
+        struct Top<'b, 'c, 'd> {
+            mid: &'b Mid<'c, 'd>,
+            pair: &'b (&'c i64, &'d i64),
+            arr: &'b [&'d i64; 2],
+        }
+        fn from_nested<'a, 'b, 'c, 'd>(t: &'a Top<'b, 'c, 'd>, other: &'d i64) -> &'d i64 {
+            const mid = *(*t).mid;
+            const leaf = *mid.leaf;
+            leaf.r
+        }
+        fn from_reborrow<'a, 'b, 'c, 'd>(t: &'a Top<'b, 'c, 'd>, other: &'d i64) -> &'d i64 {
+            const p = &*(*t).mid;
+            const mid = *p;
+            const leaf = *mid.leaf;
+            leaf.r
+        }
+        fn from_match<'a, 'b, 'c, 'd>(t: &'a Top<'b, 'c, 'd>, other: &'d i64) -> &'d i64 {
+            match *(*(*t).mid).leaf {
+                Leaf { r } => { r },
+            }
+        }
+        fn from_tuple<'a, 'b, 'c, 'd>(t: &'a Top<'b, 'c, 'd>, other: &'d i64) -> &'d i64 {
+            const (_left, right) = *(*t).pair;
+            right
+        }
+        fn from_array<'a, 'b, 'c, 'd>(t: &'a Top<'b, 'c, 'd>, i: i64, other: &'d i64) -> &'d i64 {
+            const arr = *(*t).arr;
+            arr[i]
+        }
+        fn main() -> i64 {
+            const v1 = 10;
+            const v2 = 20;
+            const v3 = 12;
+            const leaf = Leaf { r: &v1 };
+            const mid = Mid { leaf: &leaf };
+            const pair = (&v2, &v3);
+            const arr = [&v1, &v3];
+            let top = Top { mid: &mid, pair: &pair, arr: &arr };
+            *from_nested(&top, &v1)
+                + *from_reborrow(&top, &v1)
+                + *from_match(&top, &v1)
+                + *from_tuple(&top, &v1)
+                + *from_array(&top, 1, &v1)
+                - 54
+        }
+        "#,
+        "references-deref-projected-multi-level-and-aggregates",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // Local pointee component provenance is preserved across dereferences of
+    // projected fields and local overrides.
+    let result = compile_and_run(
+        r#"
+        struct Inner { r: &i64, s: &i64 }
+        struct Outer { inner: &Inner }
+        fn main() -> i64 {
+            let x = 1;
+            let y = 42;
+            const stored = Inner { r: &x, s: &y };
+            const outer = Outer { inner: &stored };
+            const p = &outer;
+            const inner = *(*p).inner;
+            const s = inner.s;
+            x = 2;
+            *s - 42
+        }
+        "#,
+        "references-deref-projected-local-preserves-component-provenance",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    let result = compile_and_run(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b, 'c> { inner: &'b Inner<'c> }
+        fn override_and_deref<'a, 'b, 'c>(o: &'a Outer<'b, 'c>, replacement: &'b i64) -> &'b i64 {
+            let inner = *(*o).inner;
+            inner.r = replacement;
+            const p = &inner;
+            const copy = *p;
+            copy.r
+        }
+        fn main() -> i64 {
+            const v1 = 1;
+            const v2 = 7;
+            const stored = Inner { r: &v1 };
+            let o = Outer { inner: &stored };
+            *override_and_deref(&o, &v2) - 7
+        }
+        "#,
+        "references-deref-projected-rebound-local-preserves-overwritten-field",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}

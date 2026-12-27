@@ -1079,7 +1079,29 @@ impl Checker {
                     }
                 }
                 let lifetime = (names.len() == 1).then(|| names.remove(0));
-                let provenance = self.parameter_loan(parameter_index, lifetime, kind);
+                let mut provenance = self.parameter_loan(parameter_index, lifetime.clone(), kind);
+                let bound: Vec<(String, String)> = self
+                    .callable_lifetimes
+                    .iter()
+                    .map(|name| (name.clone(), name.clone()))
+                    .collect();
+                let loans = provenance
+                    .sources
+                    .first()
+                    .map(|source| source.loans().to_vec())
+                    .unwrap_or_default();
+                if let Some(detailed) = self.parameter_type_component_origin(
+                    &param.ty,
+                    &bound,
+                    &BorrowPlace::parameter(self.current_callable_id, parameter_index),
+                    parameter_index,
+                    &loans,
+                    lifetime.as_deref(),
+                    false,
+                    param.span,
+                ) {
+                    provenance = detailed;
+                }
                 self.reference_origins
                     .insert((0, param.name.clone()), provenance);
             }
@@ -1088,7 +1110,7 @@ impl Checker {
             {
                 let effect = CaptureEffect::all();
                 if let Some(origin) = self.reference_origins.get_mut(&(0, param.name.clone())) {
-                    origin.set_capture_effect(effect);
+                    origin.merge_capture_effect(effect);
                 } else {
                     let provenance = self
                         .parameter_loan(parameter_index, None, BorrowKind::Shared)
