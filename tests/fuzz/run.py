@@ -527,8 +527,10 @@ def main():
     workers = max(1, os.cpu_count() or 2)
     failures = 0
     executor = ThreadPoolExecutor(max_workers=workers)
-    futures = [executor.submit(task) for task in tasks]
+    futures = []
     try:
+        for task in tasks:
+            futures.append(executor.submit(task))
         for future in futures:
             ok, message = future.result()
             print(message)
