@@ -4,10 +4,7 @@ use std::process::Command;
 
 #[test]
 fn help_and_version_are_available_without_a_source_file() {
-    let help = Command::new(env!("CARGO_BIN_EXE_vacac"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let help = Command::new(compiler_bin()).arg("--help").output().unwrap();
     assert!(help.status.success());
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("Usage:"));
@@ -16,7 +13,7 @@ fn help_and_version_are_available_without_a_source_file() {
     assert!(help.contains("-O0, -O1, -O2, -O3"));
     assert!(help.contains("--json"));
 
-    let version = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let version = Command::new(compiler_bin())
         .arg("--version")
         .output()
         .unwrap();
@@ -354,7 +351,7 @@ fn cli_test_dir(test_name: &str) -> std::path::PathBuf {
 fn options_may_appear_before_the_source_path() {
     let dir = cli_test_dir("options-before-source");
     fs::write(dir.join("test.vca"), "fn main() -> i64 { 0 }\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["--quiet", "--check", "test.vca"])
         .output()
@@ -374,7 +371,7 @@ fn options_may_appear_before_the_source_path() {
 fn option_values_may_appear_before_the_source_path() {
     let dir = cli_test_dir("option-value-before-source");
     fs::write(dir.join("test.vca"), "fn main() -> i64 { 7 }\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["-o", "program", "test.vca"])
         .output()
@@ -393,7 +390,7 @@ fn option_values_may_appear_before_the_source_path() {
 fn double_dash_allows_a_source_path_that_begins_with_a_dash() {
     let dir = cli_test_dir("dash-source");
     fs::write(dir.join("-program.vca"), "fn main() -> i64 { 0 }\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["--check", "--", "-program.vca"])
         .output()
@@ -410,7 +407,7 @@ fn double_dash_allows_a_source_path_that_begins_with_a_dash() {
 fn dash_prefixed_output_paths_are_passed_safely_to_the_linker() {
     let dir = cli_test_dir("dash-output");
     fs::write(dir.join("test.vca"), "fn main() -> i64 { 5 }\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["test.vca", "-o", "-E"])
         .output()
@@ -461,7 +458,7 @@ fn native_stdlib_runtime_is_linked_only_when_needed() {
 
     let compile = |name: &str, args: &[&str], source: &str| {
         fs::write(dir.join(format!("{name}.vca")), source).unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+        let result = Command::new(compiler_bin())
             .current_dir(&dir)
             .arg(format!("{name}.vca"))
             .args(args)
@@ -519,7 +516,7 @@ fn output_paths_that_match_the_source_file_are_rejected() {
         let dir = cli_test_dir(&format!("collision-source-{label}"));
         let source = "fn main() -> i64 { 0 }\n";
         fs::write(dir.join("test.vca"), source).unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+        let result = Command::new(compiler_bin())
             .current_dir(&dir)
             .args(args)
             .output()
@@ -547,7 +544,7 @@ fn output_paths_that_match_the_derived_object_are_rejected() {
     let dir = cli_test_dir("collision-derived-object");
     let source = "fn main() -> i64 { 0 }\n";
     fs::write(dir.join("test.vca"), source).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["test.vca", "-o", "test.vca"])
         .output()
@@ -562,7 +559,7 @@ fn output_paths_that_match_the_derived_object_are_rejected() {
 fn executable_and_object_outputs_must_differ() {
     let dir = cli_test_dir("collision-object-executable");
     fs::write(dir.join("test.vca"), "fn main() -> i64 { 0 }\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["test.vca", "-o", "program.o"])
         .output()
@@ -583,7 +580,7 @@ fn output_paths_that_match_link_object_inputs_are_rejected() {
     let object = dir.join("support.o");
     let object_bytes = b"not a real object file";
     fs::write(&object, object_bytes).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["test.vca", "--link-object", "support.o", "-o", "support"])
         .output()
@@ -600,7 +597,7 @@ fn dotted_output_paths_still_detect_source_collisions() {
     let source = "fn main() -> i64 { 0 }\n";
     fs::create_dir_all(dir.join("nested")).unwrap();
     fs::write(dir.join("test.vca"), source).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["test.vca", "-o", "nested/../test.vca"])
         .output()
@@ -618,7 +615,7 @@ fn hard_linked_output_paths_cannot_overwrite_the_source_file() {
     let source = "fn main() -> i64 { 0 }\n";
     fs::write(dir.join("test.vca"), source).unwrap();
     fs::hard_link(dir.join("test.vca"), dir.join("alias.vca")).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["test.vca", "-o", "alias.vca"])
         .output()
@@ -639,7 +636,7 @@ fn outputs_cannot_overwrite_a_module_source_file() {
     )
     .unwrap();
     fs::write(dir.join("child.vca"), module_source).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let result = Command::new(compiler_bin())
         .current_dir(&dir)
         .args(["main.vca", "-o", "child.vca"])
         .output()

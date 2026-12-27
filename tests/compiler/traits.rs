@@ -18,8 +18,9 @@ fn module_project(
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, source).unwrap();
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let output = Command::new(compiler_bin())
         .arg(&root_path)
+        .arg("-O0")
         .arg("-o")
         .arg(directory.join("program"))
         .output()

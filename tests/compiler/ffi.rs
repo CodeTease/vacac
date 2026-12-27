@@ -1,3 +1,4 @@
+use crate::common::compiler_bin;
 use std::fs;
 use std::process::Command;
 
@@ -70,7 +71,7 @@ fn compile_with_native_inputs(
 ) -> std::process::Output {
     let source_path = directory.join("main.vca");
     fs::write(&source_path, source).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vacac"));
+    let mut command = Command::new(compiler_bin());
     command.arg(&source_path).arg(mode).current_dir(directory);
     for object in objects {
         command.arg("--link-object").arg(object);

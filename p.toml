@@ -56,6 +56,56 @@ description = "Tests with the legacy leak-until-exit allocator"
 timeout = 1800
 cmds = ["VACAC_TEST_GC=off cargo test --locked"]
 
+[runner.check-fast]
+description = "Fast local gate: format check, clippy, and unit tests"
+deps = ["fmt-check", "clippy"]
+cmds = ["cargo test --bin vacac --locked"]
+
+[runner.build-fast]
+description = "Fast optimized local compiler at target/dev-release/vacac (no LTO)"
+timeout = 1800
+cmds = ["cargo build --profile dev-release --locked"]
+sources = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "build.rs",
+    "src/**/*.rs",
+    "stdlib/**/*.vca",
+    "runtime/*.c",
+    "runtime/*.h",
+]
+outputs = ["target/dev-release/vacac"]
+
+[runner.test-fast]
+description = "Full test suite using the fast dev-release compiler"
+timeout = 1800
+deps = ["build-fast"]
+cmds = ["VACAC_TEST_BIN=target/dev-release/vacac cargo test --locked"]
+
+[runner.examples-fast]
+description = "Check and run every example using the dev-release compiler"
+timeout = 1800
+deps = ["build-fast"]
+cmds = ["VACAC=target/dev-release/vacac scripts/test-examples.sh"]
+
+[runner.demos-fast]
+description = "Build and test examples/demos CLI tools using the dev-release compiler"
+timeout = 1800
+deps = ["build-fast"]
+cmds = ["VACAC=target/dev-release/vacac scripts/test-demos.sh"]
+
+[runner.fuzz-fast]
+description = "Adversarial corpus using the dev-release compiler"
+timeout = 1800
+deps = ["build-fast"]
+cmds = ["python3 tests/fuzz/run.py target/dev-release/vacac"]
+
+[runner.gc-sanitizers-fast]
+description = "Fast local GC sanitizer pass (ASan/UBSan at -O0) using the dev-release compiler"
+timeout = 1800
+deps = ["build-fast"]
+cmds = ["VACAC=target/dev-release/vacac scripts/test-gc-sanitizers.sh --opt -O0 --tool asan"]
+
 # --- Release build and the example / corpus scripts -------------------------
 
 [runner.build]

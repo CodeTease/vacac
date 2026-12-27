@@ -1,6 +1,23 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
+
+pub(crate) fn compiler_bin() -> OsString {
+    match std::env::var_os("VACAC_TEST_BIN") {
+        Some(value) => {
+            let path = std::path::PathBuf::from(&value);
+            if path.is_relative() {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(path)
+                    .into_os_string()
+            } else {
+                value
+            }
+        }
+        None => OsString::from(env!("CARGO_BIN_EXE_vacac")),
+    }
+}
 
 /// The GC matrix sets `VACAC_TEST_GC` to `precise` or `off` for the whole test
 /// process. Append the matching compiler flag to every invocation unless the
@@ -44,8 +61,9 @@ pub(crate) fn compile_source(
     let source_path = dir.join("test.vca");
     let executable = dir.join("program");
     fs::write(&source_path, source).unwrap();
-    let compile = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let compile = Command::new(compiler_bin())
         .arg(&source_path)
+        .arg("-O0")
         .arg("-o")
         .arg(&executable)
         .args(test_gc_args(&[]))
@@ -63,7 +81,7 @@ pub(crate) fn run_compiler_with_args(
     fs::create_dir_all(&dir).unwrap();
     let source_path = dir.join("test.vca");
     fs::write(&source_path, source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let output = Command::new(compiler_bin())
         .arg(&source_path)
         .args(test_gc_args(args))
         .current_dir(&dir)
@@ -83,7 +101,7 @@ pub(crate) fn run_compiler_without_gc_override(
     fs::create_dir_all(&dir).unwrap();
     let source_path = dir.join("test.vca");
     fs::write(&source_path, source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_vacac"))
+    let output = Command::new(compiler_bin())
         .arg(&source_path)
         .args(args)
         .current_dir(&dir)
@@ -131,7 +149,7 @@ pub(crate) fn compile_and_run_with_stdin(
 }
 
 pub(crate) fn assert_compile_error(source: &str, test_name: &str, diagnostic: &str) {
-    let (dir, compile) = compile_source(source, test_name);
+    let (dir, compile) = run_compiler_with_args(source, test_name, &["--check"]);
     let stderr = String::from_utf8_lossy(&compile.stderr);
     assert!(!compile.status.success(), "compiler unexpectedly succeeded");
     assert!(
