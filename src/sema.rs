@@ -878,6 +878,13 @@ struct Checker {
     /// a named lifetime.
     return_lifetime_elided: bool,
     return_parameter_indices: Vec<usize>,
+    /// Declared parameter types of the callable being checked, indexed like
+    /// `parameter_loan`. Reading a reference out of a parameter's pointee needs
+    /// the declared types to tell which lifetime that reference names.
+    parameter_types: Vec<Type>,
+    /// Lifetime parameters the callable being checked declares. A projected
+    /// reference only keeps a lifetime this scope declares.
+    callable_lifetimes: Vec<String>,
     enum_ids: HashMap<String, usize>,
     enums: Vec<EnumDecl>,
     struct_ids: HashMap<String, usize>,
@@ -960,6 +967,8 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         return_lifetime: None,
         return_lifetime_elided: false,
         return_parameter_indices: Vec::new(),
+        parameter_types: Vec::new(),
+        callable_lifetimes: Vec::new(),
         enum_ids: HashMap::default(),
         enums: Vec::new(),
         struct_ids: HashMap::default(),

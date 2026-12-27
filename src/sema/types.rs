@@ -383,18 +383,168 @@ impl Checker {
     /// Forwarded provenance of a source whose place this function cannot
     /// resolve. Keeping it means a joined reference does not silently lose its
     /// parameter or opaque side when the other side resolves.
+    ///
+    /// `projected_lifetime` is the declared lifetime of a reference the
+    /// projections select out of the source's own place. It replaces the
+    /// lifetime of a parameter source, because a reference read out of a
+    /// parameter's pointee carries the lifetime its own type names, not the
+    /// enclosing borrow's.
     fn forwarded_source_origin(
         source: &ReferenceSource,
         projections: &[BorrowProjection],
+        projected_lifetime: Option<String>,
     ) -> ReferenceProvenance {
         let mut source = source.clone();
         if let Some(place) = source.place_mut() {
             place.projections.extend_from_slice(projections);
         }
+        if let (ReferenceSource::Parameter { lifetime, .. }, Some(projected_lifetime)) =
+            (&mut source, projected_lifetime)
+        {
+            *lifetime = Some(projected_lifetime);
+        }
         ReferenceProvenance {
             sources: vec![source],
             ..ReferenceProvenance::default()
         }
+    }
+
+    /// Lifetime `name` stands for in the scope `bound` describes, or `None`
+    /// when that scope does not declare it.
+    ///
+    /// `bound` pairs every lifetime name in scope with the name it stands for
+    /// at the aggregate use site. A name the scope does not declare is not
+    /// established, so a declaration's own parameter name never leaks into a
+    /// callable scope.
+    fn scoped_lifetime(bound: &[(String, String)], name: &str) -> Option<String> {
+        if matches!(name, "static" | "_") {
+            return Some(name.to_owned());
+        }
+        bound
+            .iter()
+            .find(|(declared, _)| declared == name)
+            .map(|(_, argument)| argument.clone())
+    }
+
+    /// Declared lifetime of the reference a projection path selects out of
+    /// `ty`, whose own lifetime names are resolved through `bound`.
+    ///
+    /// Each projection selects a field or element of the type the previous step
+    /// produced. A projection applied to a reference read out of an earlier step
+    /// dereferences that reference, exactly as `(*(*h).field).next` spells out,
+    /// so the walk follows reference pointees between projections.
+    ///
+    /// Only a shared reference carries its own lifetime out of a place. A
+    /// mutable reference read out of borrowed content cannot be copied, only
+    /// reborrowed for at most the enclosing borrow, so it keeps the enclosing
+    /// source's lifetime.
+    ///
+    /// Returns `None` when this walk cannot establish the answer: an unknown
+    /// projection, a projection this language has no place for, a declaration
+    /// that is unavailable or is not applied the lifetimes it declares, or a
+    /// selected value that is not a shared reference with a usable declared
+    /// lifetime.
+    fn projected_reference_lifetime<'a>(
+        &self,
+        ty: &'a Type,
+        mut bound: Vec<(String, String)>,
+        projections: impl Iterator<Item = &'a BorrowProjection>,
+    ) -> Option<String> {
+        let mut current = ty;
+        for projection in projections {
+            while let Type::Reference(element, _) | Type::MutableReference(element, _) = current {
+                current = element;
+            }
+            match projection {
+                BorrowProjection::Field(name) => {
+                    let (aggregate, arguments) = match current {
+                        Type::Named(aggregate) => (aggregate, &[][..]),
+                        Type::Applied(aggregate, arguments) => (aggregate, arguments.as_slice()),
+                        _ => return None,
+                    };
+                    let declaration = &self.structs[*self.struct_ids.get(aggregate)?];
+                    let field = declaration
+                        .fields
+                        .iter()
+                        .find(|field| field.name == *name)?;
+                    // The field's type names this declaration's parameters, so
+                    // they are re-bound to the names its use site applied. A use
+                    // site that does not apply every parameter leaves those
+                    // names open, and a name that scope does not declare is not
+                    // established either.
+                    let use_site = arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Type::Lifetime(argument) => {
+                                Some(Self::scoped_lifetime(&bound, argument))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    if use_site.len() != declaration.lifetime_params.len() {
+                        return None;
+                    }
+                    bound = declaration
+                        .lifetime_params
+                        .iter()
+                        .cloned()
+                        .zip(use_site)
+                        .collect();
+                    current = &field.ty;
+                }
+                BorrowProjection::Index(_) => match current {
+                    Type::Array(element, _) | Type::Vector(element) => current = element,
+                    _ => return None,
+                },
+                BorrowProjection::Unknown => return None,
+            }
+        }
+        let Type::Reference(_, Some(declared)) = current else {
+            return None;
+        };
+        let lifetime = Self::scoped_lifetime(&bound, declared)?;
+        // `'static` and elided references do not name a lifetime a declared
+        // return contract can be matched against, so the enclosing source is
+        // kept for them.
+        match lifetime.as_str() {
+            "static" | "_" => None,
+            _ => Some(lifetime),
+        }
+    }
+
+    /// Declared lifetime of the reference a source's place, extended by
+    /// `projections`, selects out of the callable being checked.
+    ///
+    /// Reading through a reference copies the selected field's own reference, so
+    /// `(*h).r` with `h: &'a Holder<'b>` and `r: &'b i64` yields `&'b i64`
+    /// rather than a reference tied to the enclosing borrow's `'a`. The
+    /// callable's own lifetime parameters stand for themselves, which is what
+    /// keeps a name only a declaration introduces unestablished.
+    fn projected_parameter_lifetime(
+        &self,
+        place: &BorrowPlace,
+        projections: &[BorrowProjection],
+    ) -> Option<String> {
+        let BorrowRoot::Parameter { callable, index } = &place.root else {
+            return None;
+        };
+        if *callable != self.current_callable_id {
+            return None;
+        }
+        let pointee = match self.parameter_types.get(*index)? {
+            Type::Reference(element, _) | Type::MutableReference(element, _) => element.as_ref(),
+            _ => return None,
+        };
+        let bound = self
+            .callable_lifetimes
+            .iter()
+            .map(|name| (name.clone(), name.clone()))
+            .collect();
+        self.projected_reference_lifetime(
+            pointee,
+            bound,
+            place.projections.iter().chain(projections.iter()),
+        )
     }
 
     pub(super) fn referenced_component_origin(
@@ -414,8 +564,16 @@ impl Checker {
                 // A parameter place, an unknown projection, or a source without a
                 // place cannot be resolved here. Dropping it would lose the
                 // provenance of that side of a joined reference, so it is
-                // forwarded unchanged instead.
-                None => Self::forwarded_source_origin(source, projections),
+                // forwarded instead. A reference selected by the projections
+                // keeps its own declared lifetime rather than the enclosing
+                // parameter's.
+                None => Self::forwarded_source_origin(
+                    source,
+                    projections,
+                    source
+                        .place()
+                        .and_then(|place| self.projected_parameter_lifetime(place, projections)),
+                ),
             };
             if let Some(result) = &mut result {
                 result.extend(origin);

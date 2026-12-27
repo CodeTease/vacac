@@ -3083,3 +3083,134 @@ fn reference_field_access_preserves_parameter_and_aggregate_provenance() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn reference_field_access_records_the_projected_fields_own_lifetime() {
+    // A reference field read through a reference parameter keeps the lifetime
+    // its own type names, not the enclosing borrow's. The outer borrow of
+    // `holder` and the inner lifetime must be distinct here.
+    let result = compile_and_run(
+        r#"
+        struct Holder<'b> { r: &'b i64 }
+        fn get_r<'a, 'b>(h: &'a Holder<'b>, other: &'b i64) -> &'b i64 { (*h).r }
+        fn main() -> i64 {
+            const inner = 7;
+            const outer = 42;
+            let holder = Holder { r: &inner };
+            *get_r(&holder, &outer) - 7
+        }
+        "#,
+        "references-field-access-projected-own-lifetime",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // The same lifetime swap in the other direction stays rejected: the field
+    // names `'b`, so it cannot be returned under `'a`.
+    assert_compile_error(
+        r#"
+        struct Holder<'b> { r: &'b i64 }
+        fn get_r<'a, 'b>(h: &'a Holder<'b>, other: &'b i64) -> &'a i64 { (*h).r }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-field-access-projected-wrong-lifetime",
+        "returned reference has lifetime `'b`, expected `'a`",
+    );
+
+    // A nested aggregate projects through each field's own use site.
+    let result = compile_and_run(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b> { inner: Inner<'b>, tag: i64 }
+        fn get_r<'a, 'b>(o: &'a Outer<'b>, other: &'b i64) -> &'b i64 { (*o).inner.r }
+        fn main() -> i64 {
+            const inner = 7;
+            const outer = 42;
+            let o = Outer { inner: Inner { r: &inner }, tag: 0 };
+            *get_r(&o, &outer) - 7
+        }
+        "#,
+        "references-field-access-nested-projected-lifetime",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // A fixed-array element selects the same way.
+    let result = compile_and_run(
+        r#"
+        struct Holder<'b> { rs: [&'b i64; 2] }
+        fn get_r<'a, 'b>(h: &'a Holder<'b>, other: &'b i64) -> &'b i64 { (*h).rs[1] }
+        fn main() -> i64 {
+            const first = 3;
+            const second = 4;
+            const outer = 42;
+            let holder = Holder { rs: [&first, &second] };
+            *get_r(&holder, &outer) - 4
+        }
+        "#,
+        "references-field-access-array-element-projected-lifetime",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // A field read through a reference stored in another field follows the
+    // stored reference's own pointee.
+    let result = compile_and_run(
+        r#"
+        struct Inner<'c> { r: &'c i64 }
+        struct Outer<'b> { inner: &'b Inner<'b> }
+        fn get_r<'a, 'b>(o: &'a Outer<'b>, other: &'b i64) -> &'b i64 { (*(*o).inner).r }
+        fn main() -> i64 {
+            const inner = 7;
+            const outer = 42;
+            const stored = Inner { r: &inner };
+            let o = Outer { inner: &stored };
+            *get_r(&o, &outer) - 7
+        }
+        "#,
+        "references-field-access-stored-reference-projected-lifetime",
+    );
+    assert_eq!(result.status.code(), Some(0));
+
+    // The loan really is the inner one: the holder's own binding is done, but
+    // the place the field points at stays borrowed.
+    assert_compile_error(
+        r#"
+        struct Holder<'b> { r: &'b i64 }
+        fn get_r<'a, 'b>(h: &'a Holder<'b>, other: &'b i64) -> &'b i64 { (*h).r }
+        fn main() -> i64 {
+            let x = 1;
+            let y = 2;
+            const holder = Holder { r: &x };
+            const alias = get_r(&holder, &y);
+            x = 3;
+            *alias
+        }
+        "#,
+        "references-field-access-projected-lifetime-keeps-inner-loan",
+        "cannot modify `x` while it is borrowed",
+    );
+
+    // A mutably borrowed pointer's own return is unaffected when the field
+    // names another lifetime, and joining the two paths is still rejected.
+    assert_compile_error(
+        r#"
+        struct Holder<'b> { r: &'b i64 }
+        fn pick<'a, 'b>(h: &'a Holder<'b>, other: &'a i64, flag: bool) -> &'a i64 {
+            if flag { (*h).r } else { other }
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-field-access-projected-joined-origin",
+        "not all returned reference paths originate from lifetime `'a`",
+    );
+
+    // A mutable reference stored behind a shared borrow can only be reborrowed
+    // within the enclosing borrow, so it never picks up its own lifetime.
+    assert_compile_error(
+        r#"
+        struct Holder<'b> { r: &'b mut i64 }
+        fn get_r<'a, 'b>(h: &'a Holder<'b>, slot: &'b mut i64) -> &'b mut i64 { &mut *(*h).r }
+        fn main() -> i64 { 0 }
+        "#,
+        "references-field-access-mutable-field-keeps-enclosing-lifetime",
+        "returned reference has lifetime `'a`, expected `'b`",
+    );
+}

@@ -1033,6 +1033,15 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
+    /// Whether `ty` can hand out a reference of `kind` named `lifetime`, as a
+    /// mirror of the sema origin walk.
+    ///
+    /// `behind_reference` records that `ty` was reached by reading through a
+    /// reference parameter. A shared reference read out of such a pointee keeps
+    /// its own declared lifetime, and reference pointees keep being walked, so a
+    /// shared reference stored further in is reached too. A mutable reference
+    /// behind a borrow contributes nothing of its own: it cannot be copied out
+    /// of borrowed content, only reborrowed within the enclosing borrow.
     fn type_has_reference_lifetime(
         &self,
         ty: &Type,
@@ -1040,6 +1049,7 @@ impl<'ctx> Codegen<'ctx> {
         kind: ReferenceKind,
         substitutions: &crate::collections::HashMap<String, String>,
         visited: &mut crate::collections::HashSet<(ValueType, Vec<(String, String)>)>,
+        behind_reference: bool,
     ) -> bool {
         let matches = |found: &str| {
             substitutions
@@ -1049,16 +1059,51 @@ impl<'ctx> Codegen<'ctx> {
                 == lifetime
         };
         match ty {
-            Type::Reference(_, Some(found)) => kind == ReferenceKind::Shared && matches(found),
-            Type::MutableReference(_, Some(found)) => {
-                kind == ReferenceKind::Mutable && matches(found)
+            Type::Reference(element, found) => {
+                let declared =
+                    kind == ReferenceKind::Shared && found.as_deref().is_some_and(matches);
+                declared
+                    || (behind_reference
+                        && self.type_has_reference_lifetime(
+                            element,
+                            lifetime,
+                            kind,
+                            substitutions,
+                            visited,
+                            behind_reference,
+                        ))
+            }
+            Type::MutableReference(element, _) if behind_reference => self
+                .type_has_reference_lifetime(
+                    element,
+                    lifetime,
+                    kind,
+                    substitutions,
+                    visited,
+                    behind_reference,
+                ),
+            Type::MutableReference(_, found) => {
+                kind == ReferenceKind::Mutable && found.as_deref().is_some_and(matches)
             }
             Type::Tuple(elements) => elements.iter().any(|element| {
-                self.type_has_reference_lifetime(element, lifetime, kind, substitutions, visited)
+                self.type_has_reference_lifetime(
+                    element,
+                    lifetime,
+                    kind,
+                    substitutions,
+                    visited,
+                    behind_reference,
+                )
             }),
-            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
-                self.type_has_reference_lifetime(element, lifetime, kind, substitutions, visited)
-            }
+            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => self
+                .type_has_reference_lifetime(
+                    element,
+                    lifetime,
+                    kind,
+                    substitutions,
+                    visited,
+                    behind_reference,
+                ),
             Type::Named(name) | Type::Applied(name, _) => {
                 let aggregate = self
                     .struct_ids
@@ -1107,6 +1152,7 @@ impl<'ctx> Codegen<'ctx> {
                             kind,
                             &field_substitutions,
                             visited,
+                            behind_reference,
                         )
                     }),
                     ValueType::Enum(index) => self.enums[index].variants.iter().any(|variant| {
@@ -1117,6 +1163,7 @@ impl<'ctx> Codegen<'ctx> {
                                 kind,
                                 &field_substitutions,
                                 visited,
+                                behind_reference,
                             )
                         })
                     }),
@@ -1200,14 +1247,34 @@ impl<'ctx> Codegen<'ctx> {
                     })?;
                 if !function.lifetime_params.contains(&lifetime)
                     || !function.params.iter().any(|param| {
-                        let mut visited = crate::collections::HashSet::default();
-                        self.type_has_reference_lifetime(
+                        let substitutions = crate::collections::HashMap::default();
+                        // The parameter's own declared reference authorizes a
+                        // return of its own borrow.
+                        let own = self.type_has_reference_lifetime(
                             &param.ty,
                             &lifetime,
                             return_kind,
-                            &crate::collections::HashMap::default(),
-                            &mut visited,
-                        )
+                            &substitutions,
+                            &mut crate::collections::HashSet::default(),
+                            false,
+                        );
+                        // A shared reference stored inside a reference
+                        // parameter's pointee keeps its own declared lifetime,
+                        // exactly as sema records it.
+                        let pointee = match &param.ty {
+                            Type::Reference(element, _) | Type::MutableReference(element, _) => {
+                                self.type_has_reference_lifetime(
+                                    element,
+                                    &lifetime,
+                                    return_kind,
+                                    &substitutions,
+                                    &mut crate::collections::HashSet::default(),
+                                    true,
+                                )
+                            }
+                            _ => false,
+                        };
+                        own || pointee
                     })
                 {
                     return Err(Diagnostic::at(

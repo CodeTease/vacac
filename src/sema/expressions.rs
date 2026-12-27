@@ -1152,6 +1152,13 @@ impl Checker {
                 let previous_callable_id = self.current_callable_id;
                 self.current_callable_id = self.next_callable_id;
                 self.next_callable_id += 1;
+                let previous_parameter_types = std::mem::replace(
+                    &mut self.parameter_types,
+                    params.iter().map(|param| param.ty.clone()).collect(),
+                );
+                // A lambda declares no lifetime parameters of its own, so a
+                // projected reference keeps the enclosing callable's source.
+                let previous_callable_lifetimes = std::mem::take(&mut self.callable_lifetimes);
                 for (index, (param, ty)) in params.iter().zip(param_types.iter()).enumerate() {
                     self.scopes
                         .last_mut()
@@ -1225,6 +1232,8 @@ impl Checker {
                 let lambda_effect =
                     std::mem::replace(&mut self.current_capture_effect, previous_capture_effect);
                 self.current_callable_id = previous_callable_id;
+                self.parameter_types = previous_parameter_types;
+                self.callable_lifetimes = previous_callable_lifetimes;
                 self.current_return_type = previous_return_type;
                 self.return_lifetime = previous_return_lifetime;
                 self.return_lifetime_elided = previous_return_lifetime_elided;
