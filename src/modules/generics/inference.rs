@@ -189,6 +189,14 @@ impl Specializer {
                 }
                 Ok(())
             }
+            (Type::Named(pattern), Type::Applied(actual_name, actual_args))
+                if pattern == actual_name
+                    && actual_args
+                        .iter()
+                        .all(|argument| matches!(argument, Type::Lifetime(_))) =>
+            {
+                Ok(())
+            }
             (Type::Named(pattern), Type::Named(actual)) if pattern == actual => Ok(()),
             (Type::I64, Type::I64)
             | (Type::F32, Type::F32)
