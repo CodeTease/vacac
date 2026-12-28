@@ -99,10 +99,8 @@ impl<'a> Scope<'a> {
 
     fn find(&self, name: &str, module: &str) -> Option<&'a Symbol> {
         if name.contains("::") {
-            self.symbols.get(name).or_else(|| {
-                let local = qualify(module, name);
-                self.symbols.get(&local)
-            })
+            let local = qualify(module, name);
+            self.symbols.get(&local).or_else(|| self.symbols.get(name))
         } else {
             let local = qualify(module, name);
             self.symbols.get(&local).or_else(|| self.symbols.get(name))
