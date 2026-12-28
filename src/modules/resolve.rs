@@ -99,10 +99,8 @@ impl<'a> Scope<'a> {
 
     fn find(&self, name: &str, module: &str) -> Option<&'a Symbol> {
         if name.contains("::") {
-            self.symbols.get(name).or_else(|| {
-                let local = qualify(module, name);
-                self.symbols.get(&local)
-            })
+            let local = qualify(module, name);
+            self.symbols.get(&local).or_else(|| self.symbols.get(name))
         } else {
             let local = qualify(module, name);
             self.symbols.get(&local).or_else(|| self.symbols.get(name))
@@ -137,7 +135,13 @@ fn collect_imports(
             .clone()
             .unwrap_or_else(|| declaration.path.last().cloned().unwrap_or_default());
         let span = declaration.span;
-        if let Some(reason) = reserved_import_reason(&alias) {
+        let identity_std_import = full.starts_with("std::")
+            && declaration
+                .path
+                .last()
+                .is_some_and(|segment| segment == &alias)
+            && !is_builtin(&alias);
+        if !identity_std_import && let Some(reason) = reserved_import_reason(&alias) {
             return Err(Diagnostic::at(
                 span.into(),
                 format!("cannot import `{full}` as `{alias}`: {reason}"),
@@ -243,7 +247,51 @@ fn reserved_import_reason(name: &str) -> Option<&'static str> {
     if name == "std" {
         return Some("the `std` namespace is reserved for the standard library");
     }
-    is_builtin(name).then_some("the name is a compiler built-in")
+    if let Some(reason) = is_builtin(name).then_some("the name is a compiler built-in") {
+        return Some(reason);
+    }
+    if is_reserved_alias(name) {
+        return Some("the name is a reserved compiler/runtime name");
+    }
+    None
+}
+
+/// Every compiler/runtime name sema and codegen reserve; importing a
+/// declaration under one of them would shadow the reserved meaning.
+fn is_reserved_alias(name: &str) -> bool {
+    matches!(
+        name,
+        "print_i64"
+            | "print_f32"
+            | "print_f64"
+            | "print"
+            | "println"
+            | "read_i64"
+            | "printf"
+            | "strcmp"
+            | "vaca_main"
+            | "main"
+            | "getchar"
+            | "exit"
+            | "strlen"
+            | "malloc"
+            | "vaca_alloc"
+            | "memcpy"
+            | "vaca_str_concat"
+            | "len"
+            | "vec_new"
+            | "vec_push"
+            | "weak_new"
+            | "weak_get"
+            | "weak_is_alive"
+            | "realloc"
+            | "vaca_vec_new"
+            | "vaca_vec_push"
+            | "Weak"
+            | "Self"
+    ) || crate::ast::is_std_intrinsic(name)
+        || name.starts_with("vaca_gc_")
+        || name.starts_with("vaca_std_")
 }
 
 fn is_builtin(name: &str) -> bool {
@@ -258,6 +306,9 @@ fn is_builtin(name: &str) -> bool {
             | "len"
             | "vec_new"
             | "vec_push"
+            | "weak_new"
+            | "weak_get"
+            | "weak_is_alive"
     ) || crate::ast::is_std_intrinsic(name)
 }
 
@@ -841,6 +892,10 @@ impl<'a> Resolver<'a> {
         self.scopes.iter().rev().any(|scope| scope.contains(name))
     }
 
+    // The block span threads to nested blocks; statements that carry their
+    // own span report diagnostics against it, so the parameter itself has no
+    // remaining direct use inside this function.
+    #[allow(clippy::only_used_in_recursion)]
     fn resolve_block(
         &mut self,
         block: &mut crate::ast::Block,
@@ -852,12 +907,16 @@ impl<'a> Resolver<'a> {
             for statement in &mut block.statements {
                 match statement {
                     Stmt::Let {
-                        pattern, ty, value, ..
+                        pattern,
+                        ty,
+                        value,
+                        span: let_span,
+                        ..
                     } => {
                         if let Some(ty) = ty {
-                            resolve_type(ty, self.module, span, self.scope)?;
+                            resolve_type(ty, self.module, *let_span, self.scope)?;
                         }
-                        resolve_pattern(pattern, self.module, span, self.scope, false)?;
+                        resolve_pattern(pattern, self.module, *let_span, self.scope, false)?;
                         self.resolve_expr(value)?;
                         self.bind_pattern(pattern);
                     }
@@ -1043,6 +1102,12 @@ impl<'a> Resolver<'a> {
                     if is_std_module(self.module)
                         && let Some((enum_name, variant_name)) = prelude_variant(name)
                     {
+                        if args.is_empty() {
+                            return Err(Diagnostic::at(
+                                (*span).into(),
+                                "enum variant payload must contain at least one value",
+                            ));
+                        }
                         let type_arguments = std::mem::take(type_arguments);
                         let payload = std::mem::take(args);
                         *expr = Expr::Variant {
@@ -1093,6 +1158,12 @@ impl<'a> Resolver<'a> {
                         && canonical.is_none()
                         && let Some((enum_name, variant_name)) = prelude_variant(name)
                     {
+                        if args.is_empty() {
+                            return Err(Diagnostic::at(
+                                (*span).into(),
+                                "enum variant payload must contain at least one value",
+                            ));
+                        }
                         let type_arguments = std::mem::take(type_arguments);
                         let payload = std::mem::take(args);
                         *expr = Expr::Variant {
