@@ -139,7 +139,10 @@ impl Parser {
         }
         if self.at(&TokenKind::Amp) {
             let operator = self.advance().clone();
-            if matches!(&self.peek().kind, TokenKind::Ident(name) if name == "raw") {
+            let raw_borrow = matches!(&self.peek().kind, TokenKind::Ident(name) if name == "raw")
+                && (matches!(&self.peek_n(1).kind, TokenKind::Ident(name) if name == "mut")
+                    || matches!(&self.peek_n(1).kind, TokenKind::Const));
+            if raw_borrow {
                 self.advance();
                 let op = if matches!(&self.peek().kind, TokenKind::Ident(name) if name == "mut") {
                     self.advance();
