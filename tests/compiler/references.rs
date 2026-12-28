@@ -3841,3 +3841,37 @@ fn nested_references_tuple_elements_and_bounded_arrays_keep_provenance() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn variables_named_raw_can_be_borrowed() {
+    let result = compile_and_run(
+        r#"
+        struct Point { x: i64 }
+
+        fn main() -> i64 {
+            let raw = 5;
+            const shared: &i64 = &raw;
+            if *shared != 5 { return 1; }
+            const mutable: &mut i64 = &mut raw;
+            *mutable = 6;
+            if raw != 6 { return 2; }
+            let point = Point { x: 7 };
+            const field: &i64 = &point.x;
+            if *field != 7 { return 3; }
+            const again: &i64 = &raw;
+            if *again != 6 { return 4; }
+            const raw_const: *const i64 = &raw const raw;
+            if *raw_const != 6 { return 5; }
+            let target = 3;
+            const raw_mut: *mut i64 = &raw mut target;
+            *raw_mut = 9;
+            if target != 9 { return 6; }
+            const plain_const: *const i64 = &raw const target;
+            if *plain_const != 9 { return 7; }
+            0
+        }
+        "#,
+        "references-borrow-variable-named-raw",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
