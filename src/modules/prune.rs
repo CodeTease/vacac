@@ -1,5 +1,5 @@
 use super::is_std_module;
-use crate::ast::{Block, Expr, Function, GenericParam, Program, Stmt, TraitRef, Type};
+use crate::ast::{Block, Expr, Function, GenericParam, Param, Program, Stmt, TraitRef, Type};
 use crate::collections::{HashMap, HashSet};
 
 /// Whether a declared type mentions one of the given named types anywhere in
@@ -38,6 +38,34 @@ fn type_mentions_std(ty: &Type, names: &HashSet<&str>) -> bool {
         | Type::Lifetime(_)
         | Type::SelfType => false,
     }
+}
+
+/// Whether a generic parameter's bounds carry one of the named types in their
+/// type arguments, e.g. the `HashMap` in `T: Wrap<HashMap<i64, i64>>`.
+fn bounds_mention_std(parameters: &[GenericParam], names: &HashSet<&str>) -> bool {
+    parameters.iter().any(|parameter| {
+        parameter.bounds.iter().any(|bound| {
+            bound
+                .type_arguments
+                .iter()
+                .any(|argument| type_mentions_std(argument, names))
+        })
+    })
+}
+
+/// Whether a function or trait-method signature mentions one of the named types
+/// in its parameters, return type, or generic bounds.
+fn signature_mentions_std(
+    params: &[Param],
+    return_type: &Type,
+    generic_params: &[GenericParam],
+    names: &HashSet<&str>,
+) -> bool {
+    params
+        .iter()
+        .any(|param| type_mentions_std(&param.ty, names))
+        || type_mentions_std(return_type, names)
+        || bounds_mention_std(generic_params, names)
 }
 
 /// Remove standard-library functions and impls that cannot be reached from
@@ -172,11 +200,12 @@ pub(super) fn prune_unused_std(program: &mut Program) {
             .iter()
             .filter(|function| !is_std_module(&function.module))
             .any(|function| {
-                function
-                    .params
-                    .iter()
-                    .any(|param| type_mentions_std(&param.ty, &std_types))
-                    || type_mentions_std(&function.return_type, &std_types)
+                signature_mentions_std(
+                    &function.params,
+                    &function.return_type,
+                    &function.generic_params,
+                    &std_types,
+                )
             })
             || program
                 .structs
@@ -187,6 +216,7 @@ pub(super) fn prune_unused_std(program: &mut Program) {
                         .fields
                         .iter()
                         .any(|field| type_mentions_std(&field.ty, &std_types))
+                        || bounds_mention_std(&declaration.generic_params, &std_types)
                 })
             || program
                 .enums
@@ -198,7 +228,7 @@ pub(super) fn prune_unused_std(program: &mut Program) {
                             .payload
                             .iter()
                             .any(|payload| type_mentions_std(payload, &std_types))
-                    })
+                    }) || bounds_mention_std(&declaration.generic_params, &std_types)
                 })
             || program.globals.iter().any(|global| {
                 global
@@ -212,7 +242,42 @@ pub(super) fn prune_unused_std(program: &mut Program) {
                     .iter()
                     .any(|param| type_mentions_std(&param.ty, &std_types))
                     || type_mentions_std(&function.return_type, &std_types)
-            }));
+            })
+            || program
+                .traits
+                .iter()
+                .filter(|declaration| !is_std_module(&declaration.module))
+                .any(|declaration| {
+                    bounds_mention_std(&declaration.generic_params, &std_types)
+                        || declaration.functions.iter().any(|function| {
+                            signature_mentions_std(
+                                &function.params,
+                                &function.return_type,
+                                &function.generic_params,
+                                &std_types,
+                            )
+                        })
+                })
+            || program
+                .impls
+                .iter()
+                .filter(|implementation| !is_std_module(&implementation.module))
+                .any(|implementation| {
+                    implementation
+                        .trait_arguments
+                        .iter()
+                        .any(|argument| type_mentions_std(argument, &std_types))
+                        || type_mentions_std(&implementation.target, &std_types)
+                        || bounds_mention_std(&implementation.generic_params, &std_types)
+                        || implementation.functions.iter().any(|function| {
+                            signature_mentions_std(
+                                &function.params,
+                                &function.return_type,
+                                &function.generic_params,
+                                &std_types,
+                            )
+                        })
+                }));
     let keep_std_impls = std_impls_present
         && (!refs.reachable.is_empty() || !refs.traits.is_empty() || mentions_std_type);
     if keep_std_impls {

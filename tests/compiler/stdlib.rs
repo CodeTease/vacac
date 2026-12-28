@@ -1506,6 +1506,85 @@ fn unused_std_impl_specializations_are_pruned() {
 }
 
 #[test]
+fn std_impls_survive_trait_and_impl_signatures_using_std_types() {
+    let result = compile_and_run(
+        r#"
+        use std::collections::HashMap;
+
+        trait Holder {
+            fn size(map: HashMap<i64, i64>) -> i64;
+        }
+
+        struct S {
+            x: i64,
+        }
+
+        impl Holder for S {
+            fn size(map: HashMap<i64, i64>) -> i64 {
+                0
+            }
+        }
+
+        fn main() -> i64 {
+            0
+        }
+        "#,
+        "stdlib-prune-trait-impl-signature",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn std_impls_survive_trait_default_body_signature_using_std_types() {
+    let result = compile_and_run(
+        r#"
+        use std::collections::HashMap;
+
+        trait Holder {
+            fn size(map: HashMap<i64, i64>) -> i64 {
+                0
+            }
+        }
+
+        struct S {
+            x: i64,
+        }
+
+        impl Holder for S {}
+
+        fn main() -> i64 {
+            0
+        }
+        "#,
+        "stdlib-prune-trait-default-body-signature",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn std_impls_survive_generic_bounds_using_std_types() {
+    let result = compile_and_run(
+        r#"
+        use std::collections::HashMap;
+
+        trait Wrap<A> {}
+
+        impl Wrap<HashMap<i64, i64>> for i64 {}
+
+        fn pick<T: Wrap<HashMap<i64, i64>>>(value: T) -> i64 {
+            0
+        }
+
+        fn main() -> i64 {
+            pick(3)
+        }
+        "#,
+        "stdlib-prune-generic-bound",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn compiler_owned_functions_are_internal_but_user_symbols_stay_external() {
     let source = r#"
         use std::cmp::Eq;
