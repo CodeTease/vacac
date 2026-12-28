@@ -892,6 +892,10 @@ impl<'a> Resolver<'a> {
         self.scopes.iter().rev().any(|scope| scope.contains(name))
     }
 
+    // The block span threads to nested blocks; statements that carry their
+    // own span report diagnostics against it, so the parameter itself has no
+    // remaining direct use inside this function.
+    #[allow(clippy::only_used_in_recursion)]
     fn resolve_block(
         &mut self,
         block: &mut crate::ast::Block,
@@ -903,12 +907,16 @@ impl<'a> Resolver<'a> {
             for statement in &mut block.statements {
                 match statement {
                     Stmt::Let {
-                        pattern, ty, value, ..
+                        pattern,
+                        ty,
+                        value,
+                        span: let_span,
+                        ..
                     } => {
                         if let Some(ty) = ty {
-                            resolve_type(ty, self.module, span, self.scope)?;
+                            resolve_type(ty, self.module, *let_span, self.scope)?;
                         }
-                        resolve_pattern(pattern, self.module, span, self.scope, false)?;
+                        resolve_pattern(pattern, self.module, *let_span, self.scope, false)?;
                         self.resolve_expr(value)?;
                         self.bind_pattern(pattern);
                     }
