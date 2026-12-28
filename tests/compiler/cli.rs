@@ -18,9 +18,33 @@ fn help_and_version_are_available_without_a_source_file() {
         .output()
         .unwrap();
     assert!(version.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&version.stdout).trim(),
-        format!("vacac {}", env!("CARGO_PKG_VERSION"))
+    let version_output = String::from_utf8_lossy(&version.stdout);
+    let lines: Vec<&str> = version_output.lines().collect();
+    assert!(
+        lines.len() >= 4,
+        "expected at least 4 version lines: {version_output}"
+    );
+    assert_eq!(lines[0], format!("vacac {}", env!("CARGO_PKG_VERSION")));
+    assert!(
+        lines[1].starts_with("commit: "),
+        "line 2 should be commit: {}",
+        lines[1]
+    );
+    assert!(
+        lines[2].starts_with("target: "),
+        "line 3 should be target: {}",
+        lines[2]
+    );
+    assert!(
+        lines[3].starts_with("llvm:   "),
+        "line 4 should be llvm: {}",
+        lines[3]
+    );
+    // Check llvm line contains either (static) or (dynamic)
+    assert!(
+        lines[3].contains("(static)") || lines[3].contains("(dynamic)"),
+        "llvm line should indicate static/dynamic linkage: {}",
+        lines[3]
     );
 }
 
