@@ -383,3 +383,31 @@ fn malformed_and_out_of_range_f64_literals_report_lexer_diagnostics() {
         "f64 literal is out of range",
     );
 }
+
+#[test]
+fn float_remainder_rejects_libm_fmod_name_collisions() {
+    assert_compile_error(
+        "fn fmod(left: f64, right: f64) -> f64 { 123.0 }\nfn rem(left: f64, right: f64) -> f64 { left % right }\nfn main() -> i64 { print_f64(rem(5.5, 2.0)); 0 }\n",
+        "float-remainder-fmod-collision",
+        "function `fmod` conflicts with a C library function used by the float remainder lowering",
+    );
+    assert_compile_error(
+        "fn fmodf(left: f32, right: f32) -> f32 { 99.0f32 }\nfn rem(left: f32, right: f32) -> f32 { left % right }\nfn main() -> i64 { print_f32(rem(5.5f32, 2.0f32)); 0 }\n",
+        "float-remainder-fmodf-collision",
+        "function `fmodf` conflicts with a C library function used by the float remainder lowering",
+    );
+    assert_compile_error(
+        "extern \"C\" fn fmod(left: f64, right: f64) -> f64;\nfn rem(left: f64, right: f64) -> f64 { left % right }\nfn main() -> i64 { print_f64(rem(5.5, 2.0)); 0 }\n",
+        "float-remainder-fmod-extern-collision",
+        "extern function `fmod` conflicts with a C library function used by the float remainder lowering",
+    );
+}
+
+#[test]
+fn user_fmod_without_float_remainder_still_compiles() {
+    let result = compile_and_run(
+        "fn fmod(left: f64, right: f64) -> f64 { 123.0 }\nfn main() -> i64 { 0 }\n",
+        "float-remainder-fmod-unused",
+    );
+    assert!(result.status.success());
+}
