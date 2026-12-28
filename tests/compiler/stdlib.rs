@@ -331,6 +331,34 @@ fn standard_library_runtime_rejects_c_library_name_collisions() {
 }
 
 #[test]
+fn standard_library_rejects_errno_location_name_collisions() {
+    for (use_source, label) in [
+        (
+            "match std::fs::read_dir(\"/tmp\") { Ok(_) => { 0 }, Err(_) => { 1 } }",
+            "fs",
+        ),
+        (
+            "match std::env::current_dir() { Ok(_) => { 0 }, Err(_) => { 1 } }",
+            "env",
+        ),
+        ("std::time::sleep_millis(1)", "time"),
+    ] {
+        assert_compile_error(
+            &format!(
+                "fn __errno_location() -> i64 {{ 42 }}\nfn main() -> i64 {{ {use_source}; 0 }}\n"
+            ),
+            &format!("stdlib-errno-location-collision-{label}"),
+            "function `__errno_location` conflicts with a C library function used by the standard library",
+        );
+    }
+    assert_compile_error(
+        "extern \"C\" fn __errno_location() -> i64;\nfn main() -> i64 { match std::fs::read_dir(\"/tmp\") { Ok(_) => { 0 }, Err(_) => { 1 } } }\n",
+        "stdlib-errno-location-extern-collision",
+        "extern function `__errno_location` conflicts with a C library function used by the standard library",
+    );
+}
+
+#[test]
 fn standard_library_math_rejects_pow_library_name_collisions() {
     assert_compile_error(
         "use std::math::sqrt;\nfn pow(base: f64, exponent: f64) -> f64 { base + exponent }\nfn main() -> i64 { if sqrt(4.0) == 2.0 { 0 } else { 1 } }\n",
