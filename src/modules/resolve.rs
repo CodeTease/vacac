@@ -256,6 +256,9 @@ fn is_builtin(name: &str) -> bool {
             | "len"
             | "vec_new"
             | "vec_push"
+            | "weak_new"
+            | "weak_get"
+            | "weak_is_alive"
     ) || crate::ast::is_std_intrinsic(name)
 }
 
