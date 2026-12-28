@@ -342,7 +342,8 @@ impl Specializer {
                                     .iter()
                                     .filter(|argument| !matches!(argument, Type::Lifetime(_)))
                                     .cloned()
-                                    .collect(),
+                                    .map(|ty| self.normalize_type(ty, substitutions, *variant_span))
+                                    .collect::<Result<Vec<_>, _>>()?,
                                 None => {
                                     return self.process_expr(expr, substitutions, variables);
                                 }
