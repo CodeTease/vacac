@@ -1,7 +1,7 @@
 # vacawc
 
 A GNU `wc`-compatible line, word, character, byte, and maximum-line-length
-counter written in Vaca and compiled with `vacac` 0.14.
+counter written in Vaca and compiled with `vacac` 0.14+.
 
 The counting engine, UTF-8 decoder, option parser, totals/width layout, and
 diagnostics are implemented in `main.vca`. The small C file in `native/`

@@ -1,7 +1,7 @@
 # vacacut
 
 A GNU `cut`-compatible byte, character, and field selector written in Vaca and
-compiled with `vacac` 0.14.
+compiled with `vacac` 0.14+.
 
 Option parsing, range-list parsing, byte and field selection, output layout,
 diagnostics, and coreutils-style quoting are implemented in `main.vca`. The

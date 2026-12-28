@@ -1,7 +1,7 @@
 # Vaca JSON parser
 
 A strict [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) JSON parser,
-validator, and pretty-printer written in Vaca and compiled with `vacac` 0.14.
+validator, and pretty-printer written in Vaca and compiled with `vacac` 0.14+.
 
 ## Files
 

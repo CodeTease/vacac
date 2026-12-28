@@ -6,7 +6,13 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.15.0] - 2026-12-28
+
+This release makes compiled programs and the compiler faster: small vectors
+store their elements inline, string builders allocate once, `std` is pruned
+after monomorphization, and precise-GC builds skip root frames and the exit
+drain. It also closes several reference and closure provenance gaps in the
+type checker.
 
 ### Added
 
@@ -15,6 +21,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use it to avoid rescanning the whole string for every byte.
 - `std::gc::stats()` exposes `address_index_builds` and `base_index_builds`,
   process-lifetime counts of the collector's lazily built lookup indexes.
+- `std::vec::vec_reserve(values, additional)` makes room for `additional` more
+  elements without changing the length. Negative and overflowing requests exit
+  with status 1, and growth may move existing elements. `vec_extend`, the
+  `hash_map_keys`/`hash_map_values`/`hash_map_entries` results, and hash-map
+  growth reserve their buffers up front.
+- `--gc-finalize` requests the full managed-heap drain at process exit for
+  executable, `--run`, and `--emit-llvm` builds. It is rejected with
+  `--gc=off` and `--check`.
+- `examples/demos/` ships complete command-line tools, each with a small C
+  shim and its own test suite: `json`, a strict RFC 8259 parser, validator,
+  and pretty-printer; `vacacut`, a GNU `cut`-compatible byte, character, and
+  field selector; and `vacawc`, a GNU `wc`-compatible line, word, character,
+  byte, and display-width counter. `scripts/test-demos.sh` builds and tests
+  all three, accepts `VACAC=` and `VACAC_GC=`, and runs in CI for both GC
+  modes; `scripts/test-examples.sh` leaves the demos to it.
+- `docs/gitbook-docs.yaml` configures the GitBook site sync for the user
+  documentation.
 
 ### Changed
 
@@ -54,6 +77,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compile time is now roughly linear in input size instead of superlinear.
 - The `compile-O0` CodSpeed benchmarks now pass `-O0` and measure the mode they
   describe.
+- `std::str::join`, `replace`, `repeat`, and `to_string_radix` compute the
+  result length first and fill a single exact-size managed allocation through
+  the new `__std_str_alloc` and `__std_str_copy` intrinsics, instead of
+  concatenating in a loop. Joining 64 parts now allocates once rather than
+  once per part, and `replace` no longer allocates a slice for every gap.
+  `repeat` returns `None` when the result would exceed `i64::MAX - 1` bytes.
+- `HashMap` tracks tombstones alongside the live count. Inserting an existing
+  key no longer triggers a rehash, and when a new key would push the used
+  slots past the three-quarter load factor the tombstones are compacted at
+  the same capacity unless live entries already require growth, so
+  remove/insert churn under collisions no longer degrades into long
+  tombstone probe chains. `Deque<T>` is now a growable ring buffer:
+  `deque_push_front` and `deque_pop_front` no longer shift or periodically
+  compact the stored elements, and `deque_clear` releases the elements but
+  keeps the ring capacity.
+- Precise-GC builds omit GC root frames from generated functions that cannot
+  reach a collection, such as leaf helpers that only compare or copy values.
+  Calls through function values, user FFI, and unknown declarations keep a
+  function may-collect, and compiler-owned helpers classified as GC-inert
+  never allocate managed memory, collect, or call back into generated code.
+- Unreachable `std` functions and globals are pruned a second time after trait
+  lowering and generic specialization, before semantic analysis, once calls
+  have concrete targets. Unused impl specializations no longer reach sema or
+  codegen. User functions stay roots so native code can still re-enter them
+  by symbol, and bare same-module `std` references such as `math::gcd`'s
+  `I64_MIN` are followed during the walk.
+- Standard-library functions, their generic and trait specializations, and
+  compiler-generated helpers are emitted with internal linkage so LLVM can
+  inline and remove them without preserving an external ABI. User-defined
+  functions and the entry points stay externally visible for native
+  re-entry, and the internalized definitions are not a native ABI.
+- The compiler uses a small deterministic FxHash-style hasher for its
+  internal maps and sets, discards LLVM local value names outside
+  `--emit-llvm`, and avoids candidate allocations while pruning, which trims
+  front-end time and memory on large programs. Global names are unaffected.
+- `--run` defaults to `-O1` when no optimization level is given, because the
+  program is about to be executed. Pass `-O0 --run` when compile-and-run
+  startup time matters more than program speed. Executable and `--emit-llvm`
+  builds keep the historical no-IR-pipeline default.
+- Precise builds no longer drain the managed heap on exit by default and
+  leave it for the operating system to reclaim, whether the program returns
+  from `main`, calls `std::process::exit`, traps, or hits an allocator
+  failure. Pass `--gc-finalize` to keep the previous behavior. GC diagnostics
+  (`VACA_GC_STATS`, `VACA_GC_TRACE`, `VACA_GC_TRACE_SLICES`, `VACA_GC_VERIFY`,
+  or any stress setting) force the drain so their exit summaries inspect the
+  emptied heap; when a drain runs it still happens before libc `atexit`
+  handlers, and native cleanup must not rely on managed addresses surviving
+  into an `atexit` handler.
+- Local development: a `dev-release` Cargo profile (optimized, no LTO) and
+  the `VACAC_TEST_BIN` override let the new `p build-fast`, `p check-fast`,
+  `p test-fast`, `p examples-fast`, `p demos-fast`, `p fuzz-fast`, and
+  `p gc-sanitizers-fast` tasks run every check against a quickly rebuilt
+  compiler at `target/dev-release/vacac`. `scripts/test-gc-sanitizers.sh`
+  accepts `--filter`, `--opt`, `--tool`, and `-j` to run a subset in
+  parallel, the adversarial corpus runs its cases concurrently, and
+  integration tests compile fixtures at `-O0` and use `--check` for
+  compile-error assertions.
 
 ### Fixed
 
@@ -76,6 +156,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when `VACA_GC_THRESHOLD` or `VACA_GC_NURSERY` is raised above that limit.
   This avoids promoting and sweeping the dead nursery and avoids retaining
   allocations made during the major cycle until the next major collection.
+- Stores through a raw pointer captured by a closure, such as
+  `(*p).field = value`, emit the precise-GC write barrier against the
+  allocation that owns the target slot instead of the closure environment.
+  Previously a young value stored into an old-generation object through such
+  a pointer could be reclaimed by a minor collection.
+- Recursive by-value layouts that go through a lifetime-parameterized type,
+  such as `struct Node<'a> { next: Node<'a> }` or
+  `enum Loop<'a> { Next(Loop<'a>), Stop }`, are rejected as recursive like
+  other cycles instead of passing the layout check.
+- `for` loops over arrays keep each element's reference and capture origins.
+  A closure or aggregate element that captures a local can no longer escape
+  through `return` from the loop body, an element reference keeps its source
+  loaned, and an element originating from a reference parameter can still be
+  returned under that parameter's lifetime. A missing element capture effect
+  widens conservatively instead of silently becoming "no captures", and
+  loop-scoped origins are released once the loop ends.
+- `?` keeps reference and capture origins. The unwrapped `Ok` value and the
+  `Err` payload propagated to the caller are checked like any other value, so
+  a closure or aggregate that captures a local can no longer escape through
+  `result?` or through the error path, while payloads originating from
+  reference parameters still return under the parameter's lifetime. Capture
+  effects are merged across both `try` paths, a projected payload keeps only
+  its own sources rather than its siblings', and references, weak handles,
+  and raw pointers to function values widen a missing capture effect to all
+  arguments.
+- Reading through `*r` or `(*arr)[i]` records the borrowed place's own
+  provenance, so a closure or reference reached through a dereference keeps
+  its captures and loans. Reference-typed call arguments are widened with the
+  provenance of the places they point at, following every reference layer and
+  keeping unresolved sources, so a closure stored behind a reference and
+  passed to a callee keeps the caller's binding loaned. Widening is bounded
+  and deduplicated so dense provenance graphs check without stalling, and
+  values that can never hold a function keep their precise capture summary.
+- Field access through references preserves provenance. Reading a closure or
+  reference field of a referenced aggregate keeps the borrow's origins and
+  merges capture effects, including for joined references and nested
+  aggregates, while a pure sibling field does not keep unrelated captures
+  alive. Enum payload and tuple component projections are followed so nested
+  references keep accurate provenance, and projection depth is capped.
+- A shared reference field read through a reference parameter carries the
+  lifetime its own type names rather than the enclosing borrow's. With
+  `struct Holder<'b> { r: &'b i64 }`, `(*h).r` for `h: &'a Holder<'b>` is a
+  `&'b i64`: it can be returned under `'b` but not under `'a`. A mutable
+  reference stored behind a borrow still keeps the enclosing parameter's
+  lifetime.
+- A `break value;` in a value-producing `loop` is checked like an `if` branch
+  result. Previously it only rejected a top-level reference, so a closure or
+  aggregate hiding a reference to a loop-body local could escape through the
+  loop result without loan or capture tracking. Break values now form the
+  loop's result origin, including breaks in nested blocks and inner loops.
+  Loans opened inside the loop body are stripped from the break value, so the
+  outlying loans a captured reference still depends on remain enforced on the
+  loop result; previously a `match` over the loop could lose them and allow
+  mutating the still-borrowed outer binding.
 
 ## [0.14.0] - 2026-12-20
 
@@ -872,6 +1006,7 @@ checks source in Rust and emits native Linux ELF executables through LLVM 23.
   Linux x86_64 binaries and `SHA256SUMS`.
 - Apache License 2.0.
 
+[0.15.0]: https://github.com/CodeTease/vacac/releases/tag/v0.15.0
 [0.14.0]: https://github.com/CodeTease/vacac/releases/tag/v0.14.0
 [0.13.0]: https://github.com/CodeTease/vacac/releases/tag/v0.13.0
 [0.12.0]: https://github.com/CodeTease/vacac/releases/tag/v0.12.0
