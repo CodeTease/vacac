@@ -642,13 +642,13 @@ fn link_object(
                     "could not write standard-library runtime object: {e}"
                 ))
             })?;
-            command.arg(object);
+            command.arg(linker_argument(&object));
         }
         if precise_gc {
             let object = runtime.path().join("vaca_gc.o");
             std::fs::write(&object, GC_RUNTIME_OBJECT)
                 .map_err(|e| Diagnostic::new(format!("could not write GC runtime object: {e}")))?;
-            command.arg(object);
+            command.arg(linker_argument(&object));
         }
     }
     for path in link_search {
