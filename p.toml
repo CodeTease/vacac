@@ -16,6 +16,9 @@ description = "A small static compiler for the Vaca language"
 # The helper scripts under scripts/ are bash scripts; forcing bash keeps the
 # inline tasks below consistent with them on every Unix shell.
 shell = "bash"
+# Log error output into .p/logs/ in case we need.
+log_strategy = "error-only"
+log_plain = true
 
 # Match Cargo's CI behavior and keep panic backtraces visible in test output.
 [env]
@@ -154,6 +157,10 @@ description = "Build and test examples/demos CLI tools with the legacy allocator
 timeout = 1800
 deps = ["build"]
 cmds = ["VACAC_GC=off scripts/test-demos.sh"]
+
+[runner.skills]
+description = "scripts/generate-skill.sh: Generate agents skills from docs/"
+cmds = ["scripts/generate-skill.sh"]
 
 [runner.fuzz]
 description = "tests/fuzz/run.py: adversarial corpus at default settings"
