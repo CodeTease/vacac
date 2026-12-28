@@ -678,3 +678,48 @@ fn outputs_cannot_overwrite_a_module_source_file() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+#[test]
+fn runtime_object_paths_beginning_with_a_dash_reach_the_linker_as_files() {
+    let dir = cli_test_dir("runtime-object-dash-tmpdir");
+    fs::create_dir_all(dir.join("-dash")).unwrap();
+    fs::write(dir.join("main.vca"), "fn main() -> i64 { 0 }\n").unwrap();
+    let result = Command::new(compiler_bin())
+        .current_dir(&dir)
+        .env("TMPDIR", "-dash")
+        .args(["main.vca", "-o", "program"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "linker rejected escaped runtime object paths: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = Command::new(dir.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn native_stdlib_object_path_beginning_with_a_dash_reaches_the_linker_as_a_file() {
+    let dir = cli_test_dir("native-stdlib-object-dash-tmpdir");
+    fs::create_dir_all(dir.join("-dash")).unwrap();
+    fs::write(
+        dir.join("main.vca"),
+        "use std::time::monotonic_millis;\nfn main() -> i64 { if monotonic_millis() >= 0 { 0 } else { 1 } }\n",
+    )
+    .unwrap();
+    let result = Command::new(compiler_bin())
+        .current_dir(&dir)
+        .env("TMPDIR", "-dash")
+        .args(["main.vca", "-o", "program", "--gc=off"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "linker rejected escaped stdlib runtime object paths: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = Command::new(dir.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let _ = fs::remove_dir_all(dir);
+}
