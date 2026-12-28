@@ -390,6 +390,11 @@ def main():
             "loop_break_capture_loan.vca",
             "cannot modify `value` while it is borrowed",
         ),
+        lambda: diagnostic_case(
+            compiler, "match over a loop break value drops dead loop-body loans",
+            "loop_break_scrutinee_loan.vca",
+            "cannot modify `x` while it is borrowed",
+        ),
         lambda: check_result(
             "distinct constant array places permit a mutable loan",
             run([compiler, CORPUS / "mutable_array_disjoint.vca", "--run"]),

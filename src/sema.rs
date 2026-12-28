@@ -956,6 +956,10 @@ struct LoopContext {
     /// expression's result the same way `if` branches are.
     break_value_origins: Vec<ReferenceProvenance>,
     enclosing_scopes: usize,
+    /// Loan scopes open when the loop was entered. Every loan created in a
+    /// scope at or after this depth dies when a `break` leaves the loop, so a
+    /// break value must not carry it outward.
+    enclosing_loans: usize,
     moves: ownership::LoopMoveContext,
 }
 

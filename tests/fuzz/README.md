@@ -53,7 +53,8 @@ additionally exercised with `--emit-llvm`.
   reference returns through function values and lambdas, returned closures that
   capture reference parameters, rejected block-local capture escapes (through
   vector storage and value-producing `loop` breaks), a loop break value that
-  keeps a captured parameter loaned, and
+  keeps a captured parameter loaned, a `match` over a loop that must not
+  inherit dead loop-body loans, and
   representative rejected origins/aliases. A child reborrow blocks overlapping access through
   its parent until the child's last use, while disjoint field and
   constant-index projections remain usable. Place tracking permits simultaneous

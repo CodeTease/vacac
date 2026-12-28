@@ -1510,10 +1510,13 @@ fn function_values_track_parameter_captures_through_calls_and_returns() {
 fn loop_break_values_carry_reference_and_function_provenance() {
     // A value `break` is the loop's branch result. Like an `if` branch it may
     // hand out a closure or aggregate that references an outliving binding,
-    // and the binding stays loaned until the result's last use.
+    // and the binding stays loaned until the result's last use. Loans created
+    // inside the loop body die with it, so a `match` over the loop rebinds the
+    // scrutinee with live loans instead of inheriting the dead ones.
     let result = compile_and_run(
         r#"
         struct Pair { a: i64, b: &i64 }
+        struct Holder { callback: fn() -> i64 }
         fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } }
 
         fn main() -> i64 {
@@ -1533,13 +1536,20 @@ fn loop_break_values_carry_reference_and_function_provenance() {
                 const inner: &i64 = &local;
                 break *inner;
             };
-            // 40 + (1 + 40) + 40 + 2
-            callback() + copy.a + *copy.b + forwarded() + copied
+            let matched = match loop {
+                const inner: &i64 = &x;
+                const holder = Holder { callback: fn() -> i64 { *inner } };
+                break holder;
+            } {
+                other => { other.callback() }
+            };
+            // 40 + (1 + 40) + 40 + 2 + 40
+            callback() + copy.a + *copy.b + forwarded() + copied + matched
         }
         "#,
         "references-loop-break-provenance",
     );
-    assert_eq!(result.status.code(), Some(123));
+    assert_eq!(result.status.code(), Some(163));
 
     for (source, name, diagnostic) in [
         (
@@ -1595,6 +1605,21 @@ fn loop_break_values_carry_reference_and_function_provenance() {
         (
             "fn main() -> i64 { let x = 42; const r: &i64 = &x; let f: fn() -> i64 = loop { break fn() -> i64 { *r }; }; x = 43; f() }",
             "references-loop-break-result-loan",
+            "cannot modify `x` while it is borrowed",
+        ),
+        (
+            "struct Holder { callback: fn() -> i64 } fn main() -> i64 { let x = 40; match loop { const r: &i64 = &x; const holder = Holder { callback: fn() -> i64 { *r } }; break holder; } { other => { x = 1; other.callback() } } }",
+            "references-loop-break-scrutinee-drops-dead-loans",
+            "cannot modify `x` while it is borrowed",
+        ),
+        (
+            "struct Holder { callback: fn() -> i64 } fn main() -> i64 { let x = 40; match loop { const r: &i64 = &x; const holder = Holder { callback: fn() -> i64 { *r } }; break holder; } { other => { const m = &mut x; *m = 1; other.callback() } } }",
+            "references-loop-break-scrutinee-blocks-mutable-reborrow",
+            "`x` is already mutably borrowed",
+        ),
+        (
+            "struct Holder { callback: fn() -> i64 } fn main() -> i64 { let x = 40; let flag = true; match loop { if flag { const r: &i64 = &x; const holder = Holder { callback: fn() -> i64 { *r } }; break holder; } } { other => { x = 1; other.callback() } } }",
+            "references-loop-break-scrutinee-drops-nested-block-loans",
             "cannot modify `x` while it is borrowed",
         ),
     ] {

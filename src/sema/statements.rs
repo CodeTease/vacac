@@ -752,6 +752,7 @@ impl Checker {
                     continue_origins: Vec::new(),
                     break_value_origins: Vec::new(),
                     enclosing_scopes: self.scopes.len(),
+                    enclosing_loans: self.loans.len(),
                     moves: ownership::LoopMoveContext {
                         entry: self.move_snapshot(),
                         breaks: Vec::new(),
@@ -808,6 +809,7 @@ impl Checker {
                 self.nll.link(header, exit);
                 self.nll.push_loop(header, exit);
                 self.nll.set_current(Some(body_entry));
+                let enclosing_loans = self.loans.len();
                 self.push_loan_scope();
                 let snapshot = self.reference_origins.clone();
                 self.loop_contexts.push(LoopContext {
@@ -817,6 +819,7 @@ impl Checker {
                     continue_origins: Vec::new(),
                     break_value_origins: Vec::new(),
                     enclosing_scopes: loop_scope,
+                    enclosing_loans,
                     moves: ownership::LoopMoveContext {
                         entry: self.move_snapshot(),
                         breaks: Vec::new(),
@@ -874,6 +877,7 @@ impl Checker {
                 self.nll.link(header, exit);
                 self.nll.push_loop(header, exit);
                 self.nll.set_current(Some(body_entry));
+                let enclosing_loans = self.loans.len();
                 self.push_loan_scope();
                 let snapshot = self.reference_origins.clone();
                 if self.type_has_references(element_type)?
@@ -899,6 +903,7 @@ impl Checker {
                     continue_origins: Vec::new(),
                     break_value_origins: Vec::new(),
                     enclosing_scopes: loop_scope,
+                    enclosing_loans,
                     moves: ownership::LoopMoveContext {
                         entry: self.move_snapshot(),
                         breaks: Vec::new(),
@@ -967,7 +972,7 @@ impl Checker {
                     if value_type == ValueType::Unit {
                         return Err(at(*span, "a loop break value cannot have type `unit`"));
                     }
-                    let value_origin = self.break_value_origin(value, value_type)?;
+                    let mut value_origin = self.break_value_origin(value, value_type)?;
                     let expected = self
                         .loop_contexts
                         .last()
@@ -982,17 +987,28 @@ impl Checker {
                     } else {
                         self.loop_contexts.last_mut().unwrap().result_type = Some(value_type);
                     }
-                    let enclosing_scopes = self
-                        .loop_contexts
-                        .last()
-                        .expect("loop context exists")
-                        .enclosing_scopes;
+                    let (enclosing_scopes, enclosing_loans) = {
+                        let context = self.loop_contexts.last().expect("loop context exists");
+                        (context.enclosing_scopes, context.enclosing_loans)
+                    };
                     self.reject_loop_local_escape(
                         &value_origin,
                         value_type,
                         enclosing_scopes,
                         span_of_expr(value),
                     )?;
+                    // The break leaves every loan scope opened inside the loop
+                    // body, so a loan created there is already dead by the time
+                    // the loop result is bound. Drop those loans and the owned
+                    // capability they backed, as an `if` branch tail does, so
+                    // the consumer rebinds the value with live loans instead of
+                    // inheriting stale ones.
+                    let exited_loans: Vec<usize> = self.loans[enclosing_loans..]
+                        .iter()
+                        .flatten()
+                        .map(|loan| loan.id)
+                        .collect();
+                    value_origin.remove_loans(&exited_loans);
                     self.loop_contexts
                         .last_mut()
                         .unwrap()

@@ -1588,6 +1588,7 @@ impl Checker {
                     continue_origins: Vec::new(),
                     break_value_origins: Vec::new(),
                     enclosing_scopes: self.scopes.len(),
+                    enclosing_loans: self.loans.len(),
                     moves: ownership::LoopMoveContext {
                         entry: self.move_snapshot(),
                         breaks: Vec::new(),
