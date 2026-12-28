@@ -2535,8 +2535,21 @@ impl<'ctx> Codegen<'ctx> {
     pub(in crate::codegen) fn emit_std_fs_builtin(&mut self, name: &str) -> Result<(), Diagnostic> {
         self.reject_runtime_libc_collisions(
             &[
-                "access", "closedir", "fclose", "ferror", "fopen", "fread", "fwrite", "mkdir",
-                "opendir", "readdir", "remove", "rename", "rmdir", "unlink",
+                "access",
+                "closedir",
+                "fclose",
+                "ferror",
+                "fopen",
+                "fread",
+                "fwrite",
+                "mkdir",
+                "opendir",
+                "readdir",
+                "remove",
+                "rename",
+                "rmdir",
+                "unlink",
+                "__errno_location",
             ],
             "the standard library",
         )?;
@@ -3357,7 +3370,10 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<(), Diagnostic> {
         // `vaca_std_env_var` and `vaca_std_current_dir` in the native runtime
         // call these libc entry points.
-        self.reject_runtime_libc_collisions(&["getcwd", "getenv"], "the standard library")?;
+        self.reject_runtime_libc_collisions(
+            &["getcwd", "getenv", "__errno_location"],
+            "the standard library",
+        )?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
         let i64_type = self.i64_type();
@@ -3843,7 +3859,7 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<(), Diagnostic> {
         // The native clock and sleep helpers call these libc functions.
         self.reject_runtime_libc_collisions(
-            &["clock_gettime", "nanosleep"],
+            &["clock_gettime", "nanosleep", "__errno_location"],
             "the standard library",
         )?;
         let i64_type = self.i64_type();
