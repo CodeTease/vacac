@@ -240,6 +240,15 @@ impl<'ctx> Codegen<'ctx> {
         rhs: FloatValue<'ctx>,
         span: Span,
     ) -> Result<TypedValue<'ctx>, Diagnostic> {
+        if matches!(op, BinaryOp::Remainder) {
+            // LLVM lowers `frem` to a call to libm `fmod`/`fmodf` on this
+            // target, so a user function with either name would interpose the
+            // runtime's own float remainder lowering.
+            self.reject_runtime_libc_collisions(
+                &["fmod", "fmodf"],
+                "the float remainder lowering",
+            )?;
+        }
         let value = match op {
             BinaryOp::Add => Some(self.builder.build_float_add(lhs, rhs, "float.add")),
             BinaryOp::Subtract => Some(self.builder.build_float_sub(lhs, rhs, "float.sub")),
