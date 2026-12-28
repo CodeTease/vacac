@@ -63,6 +63,11 @@ impl Specializer {
                             Some((template, _)) if template == name => expected_name.clone(),
                             _ => return self.process_expr(expr, substitutions, variables),
                         }
+                    } else if let Type::Applied(expected_name, _) = expected {
+                        match self.struct_instances.get(expected_name) {
+                            Some((template, _)) if template == name => expected_name.clone(),
+                            _ => return self.process_expr(expr, substitutions, variables),
+                        }
                     } else {
                         return self.process_expr(expr, substitutions, variables);
                     }
@@ -329,6 +334,21 @@ impl Specializer {
                                     ),
                                 )
                             })?,
+                        Type::Applied(concrete_name, applied_args) => {
+                            let instance = self.enum_instances.get(concrete_name);
+                            match instance.filter(|(template, _)| template == enum_name) {
+                                Some((_, arguments)) => arguments.clone(),
+                                None if concrete_name == enum_name => applied_args
+                                    .iter()
+                                    .filter(|argument| !matches!(argument, Type::Lifetime(_)))
+                                    .cloned()
+                                    .map(|ty| self.normalize_type(ty, substitutions, *variant_span))
+                                    .collect::<Result<Vec<_>, _>>()?,
+                                None => {
+                                    return self.process_expr(expr, substitutions, variables);
+                                }
+                            }
+                        }
                         _ => {
                             return self.process_expr(expr, substitutions, variables);
                         }

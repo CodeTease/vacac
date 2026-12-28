@@ -373,3 +373,89 @@ fn generic_constructors_and_patterns_follow_function_value_types() {
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn generic_unification_ignores_reference_lifetime_names() {
+    let result = compile_and_run(
+        r#"
+        fn same<T>(left: T, right: T) -> i64 { 0 }
+        fn pick<'a, 'b>(left: &'a i64, right: &'b i64) -> i64 {
+            same(left, right) + same::<&i64>(left, right)
+        }
+        fn main() -> i64 {
+            const LEFT: i64 = 1;
+            const RIGHT: i64 = 2;
+            pick(&LEFT, &RIGHT)
+        }
+        "#,
+        "generics-unification-ignores-lifetime-names",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn generic_unification_ignores_lifetime_arguments_of_applied_types() {
+    let result = compile_and_run(
+        r#"
+        struct Span<'a> { reference: &'a i64 }
+        fn same<T>(left: T, right: T) -> i64 { 0 }
+        fn pick<'a, 'b>(left: Span<'a>, right: Span<'b>) -> i64 { same(left, right) }
+        fn main() -> i64 {
+            const BASE: i64 = 42;
+            pick(Span { reference: &BASE }, Span { reference: &BASE })
+        }
+        "#,
+        "generics-unification-ignores-applied-lifetimes",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn trait_impl_matches_lifetime_applied_use_site() {
+    let result = compile_and_run(
+        r#"
+        struct View<'a> { reference: &'a i64 }
+        trait Tag { fn tag(value: Self) -> i64; }
+        impl Tag for View { fn tag(value: View) -> i64 { *value.reference } }
+        const BASE: i64 = 42;
+        fn main() -> i64 {
+            let view: View<'static> = View { reference: &BASE };
+            <View<'static> as Tag>::tag(view) - 42
+        }
+        "#,
+        "generics-impl-matches-lifetime-applied-use-site",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn contextual_expected_type_supplies_arguments_for_lifetime_parameterized_struct() {
+    let result = compile_and_run(
+        r#"
+        struct Pair<'a, T> { value: T, reference: &'a i64 }
+        fn main() -> i64 {
+            const BASE: i64 = 42;
+            let pair: Pair<'static, i64> = Pair { value: 1, reference: &BASE };
+            pair.value - 1
+        }
+        "#,
+        "generics-expected-type-lifetime-struct",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn contextual_expected_type_supplies_arguments_for_lifetime_parameterized_enum() {
+    let result = compile_and_run(
+        r#"
+        enum Wrap<'a, T> { A(T, &'a i64), B }
+        fn main() -> i64 {
+            let wrap: Wrap<'static, i64> = Wrap::B;
+            let text: Wrap<'static, str> = Wrap::B;
+            0
+        }
+        "#,
+        "generics-expected-type-lifetime-enum",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
