@@ -6,6 +6,55 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.1] - 2026-12-28
+
+This release fixes standard-library pruning for trait and generic-bound
+references, lifetime-name handling in generics, module-relative name
+resolution, native-symbol collisions in codegen, and empty prelude variant
+calls, and ships two new coreutils-compatible encoding demos.
+
+### Added
+
+- `examples/demos/base64` ships a GNU `base64`-compatible RFC 4648
+  encoder/decoder with a native byte-I/O support layer for raw input and
+  output bytes, along with tests, build scripts, and documentation, wired
+  into `scripts/test-demos.sh` and the examples overview.
+- `examples/demos/base32` ships a GNU `base32`-compatible RFC 4648
+  encoder/decoder backed by a native C support layer, with a test suite
+  hooked into the demo test runner and documentation.
+- `--version` reports build metadata: the short git commit hash (suffixed
+  `-dirty` when the working tree is modified), the target triple, and the
+  LLVM version with static/dynamic linkage. `build.rs` generates these as
+  compile-time constants and reruns when git state changes.
+- `scripts/generate-skill.sh` generates the Vaca agent skill (`SKILL.md`)
+  from `docs/`, exposed as the `p runner.skills` task.
+
+### Fixed
+
+- Post-monomorphization std pruning keeps standard-library impls that trait
+  method signatures, impl method signatures, impl targets and trait
+  arguments, or generic bounds' type arguments name std types. A program
+  that only names a std type there keeps the `Eq`/`Hash` impls its
+  instantiation proves instead of failing with `type i64 does not implement
+  trait std::cmp::Eq`.
+- User-defined `fmod`/`fmodf` are rejected when they interpose the float
+  remainder lowering, for `f64`, `f32`, and extern declarations.
+- Generic unification erases lifetime names: two references to the same type
+  no longer conflict when their lifetime names differ, an impl written for a
+  bare aggregate is selected at lifetime-applied use sites, and
+  lifetime-parameterized aggregates are recognized in contextual expected
+  types, so struct and enum constructor arms read them. Applied enum
+  arguments are normalized before `instantiate_enum` so a raw
+  `Type::Parameter` cannot build a self-referential substitution.
+- Qualified names resolve relative to the current module first instead of
+  the root scope, weak builtins are recognized in every module, reserved
+  compiler and runtime names are rejected as import aliases,
+  empty-payload bare prelude variant calls are rejected with `enum variant
+  payload must contain at least one value`, and let annotation and pattern
+  diagnostics are reported at the let statement.
+- User-defined `__errno_location` is rejected when it interposes the native
+  stdlib helpers used by the fs, env, and time support.
+
 ## [0.15.0] - 2026-12-28
 
 This release makes compiled programs and the compiler faster: small vectors
@@ -92,6 +141,11 @@ type checker.
   `deque_push_front` and `deque_pop_front` no longer shift or periodically
   compact the stored elements, and `deque_clear` releases the elements but
   keeps the ring capacity.
+- Non-GC vector reserve growth doubles the current capacity, floored at
+  the four-element minimum, until it covers the request instead of
+  reallocating to exactly the requested size every call, so a vector
+  reserved repeatedly as it grows reallocates O(log n) times instead of once
+  per reserve.
 - Precise-GC builds omit GC root frames from generated functions that cannot
   reach a collection, such as leaf helpers that only compare or copy values.
   Calls through function values, user FFI, and unknown declarations keep a
@@ -150,7 +204,16 @@ type checker.
   the managed heap.
 - The exact base-address table is built on demand, so scalar-only programs no
   longer pay for a base-table insertion and removal on every allocation and
-  sweep.
+  sweep. The lazy table is sized from the live object count when it is
+  built instead of a fixed 64 slots, and a base table that fills
+  unexpectedly reports a diagnostic instead of looping forever: previously
+  more than 64 live objects while building the lazy index could spin
+  forever, and a full table made `base_place` hang.
+- A vector truncated while pinned keeps its detached inline generation
+  traced until the last unpin: scans cover the frozen slots beyond the
+  live length, and unpin clears only the abandoned tail instead of the
+  whole frozen range, so a pin held across truncation cannot read
+  reclaimed memory.
 - Small-object churn now triggers a minor collection when the bounded minor
   work limit is reached instead of switching to incremental major collections
   when `VACA_GC_THRESHOLD` or `VACA_GC_NURSERY` is raised above that limit.
@@ -1006,6 +1069,7 @@ checks source in Rust and emits native Linux ELF executables through LLVM 23.
   Linux x86_64 binaries and `SHA256SUMS`.
 - Apache License 2.0.
 
+[0.15.1]: https://github.com/CodeTease/vacac/releases/tag/v0.15.1
 [0.15.0]: https://github.com/CodeTease/vacac/releases/tag/v0.15.0
 [0.14.0]: https://github.com/CodeTease/vacac/releases/tag/v0.14.0
 [0.13.0]: https://github.com/CodeTease/vacac/releases/tag/v0.13.0
