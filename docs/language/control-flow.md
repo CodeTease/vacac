@@ -28,6 +28,8 @@ let label = match code {
 
 An unconditional `loop` expression produces the value carried by its `break expression;` statement. All reachable value breaks must have the same non-`unit` type. `continue;` restarts the innermost loop.
 
+A break value is checked like an `if` branch result: a reference to any binding declared inside the loop body cannot escape through it, even when the `break` sits in a nested block or an inner loop. A closure or aggregate that carries a reference to an outliving binding is accepted and keeps that binding loaned until the loop result's last use; a top-level reference still cannot be broken out directly.
+
 Ordinary `while` and `for` loops still use bare `break;` and do not produce values:
 
 ```vaca

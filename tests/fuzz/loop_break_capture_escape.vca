@@ -1,0 +1,9 @@
+// A closure capturing a loop-body local cannot escape through a value `break`.
+fn main() -> i64 {
+    let callback: fn() -> i64 = loop {
+        let value = 42;
+        const reference: &i64 = &value;
+        break fn() -> i64 { *reference };
+    };
+    callback()
+}

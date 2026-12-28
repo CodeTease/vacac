@@ -75,7 +75,7 @@ a parameter (or static storage); a reference to a local binding cannot escape
 through a returned aggregate. A closure that captures a reference parameter may
 be returned as a function value, with the capture origin tracked through copies
 and calls. A closure that captures a block-local binding cannot escape that
-block. Capture-effect summaries are conservative for function-valued
+block, including through the break value of a value-producing `loop`. Capture-effect summaries are conservative for function-valued
 parameters, recursive bodies, and values whose provenance was lost; such a call
 treats every argument as a possible capture source. Storing a function-bearing
 parameter through caller-owned mutable storage is rejected conservatively.

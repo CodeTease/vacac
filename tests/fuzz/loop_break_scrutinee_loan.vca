@@ -1,0 +1,20 @@
+// Loans created inside a loop body die with the body. A `match` over the loop
+// must rebind the scrutinee with live loans instead of inheriting the dead
+// ones as an owned capability, so the captured binding stays borrowed.
+struct Holder {
+    callback: fn() -> i64,
+}
+
+fn main() -> i64 {
+    let x = 40;
+    match loop {
+        const reference: &i64 = &x;
+        const holder = Holder { callback: fn() -> i64 { *reference } };
+        break holder;
+    } {
+        other => {
+            x = 1;
+            other.callback()
+        }
+    }
+}

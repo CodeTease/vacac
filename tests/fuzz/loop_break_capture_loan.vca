@@ -1,0 +1,14 @@
+// A closure returned through a value `break` keeps its captured parameter
+// loaned: the break value's provenance reaches the function's capture effect.
+fn make(value: &i64) -> fn() -> i64 {
+    loop {
+        break fn() -> i64 { *value };
+    }
+}
+
+fn main() -> i64 {
+    let value = 42;
+    let callback = make(&value);
+    value = 43;
+    callback()
+}
