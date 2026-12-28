@@ -135,7 +135,13 @@ fn collect_imports(
             .clone()
             .unwrap_or_else(|| declaration.path.last().cloned().unwrap_or_default());
         let span = declaration.span;
-        if let Some(reason) = reserved_import_reason(&alias) {
+        let identity_std_import = full.starts_with("std::")
+            && declaration
+                .path
+                .last()
+                .is_some_and(|segment| segment == &alias)
+            && !is_builtin(&alias);
+        if !identity_std_import && let Some(reason) = reserved_import_reason(&alias) {
             return Err(Diagnostic::at(
                 span.into(),
                 format!("cannot import `{full}` as `{alias}`: {reason}"),
@@ -241,7 +247,51 @@ fn reserved_import_reason(name: &str) -> Option<&'static str> {
     if name == "std" {
         return Some("the `std` namespace is reserved for the standard library");
     }
-    is_builtin(name).then_some("the name is a compiler built-in")
+    if let Some(reason) = is_builtin(name).then_some("the name is a compiler built-in") {
+        return Some(reason);
+    }
+    if is_reserved_alias(name) {
+        return Some("the name is a reserved compiler/runtime name");
+    }
+    None
+}
+
+/// Every compiler/runtime name sema and codegen reserve; importing a
+/// declaration under one of them would shadow the reserved meaning.
+fn is_reserved_alias(name: &str) -> bool {
+    matches!(
+        name,
+        "print_i64"
+            | "print_f32"
+            | "print_f64"
+            | "print"
+            | "println"
+            | "read_i64"
+            | "printf"
+            | "strcmp"
+            | "vaca_main"
+            | "main"
+            | "getchar"
+            | "exit"
+            | "strlen"
+            | "malloc"
+            | "vaca_alloc"
+            | "memcpy"
+            | "vaca_str_concat"
+            | "len"
+            | "vec_new"
+            | "vec_push"
+            | "weak_new"
+            | "weak_get"
+            | "weak_is_alive"
+            | "realloc"
+            | "vaca_vec_new"
+            | "vaca_vec_push"
+            | "Weak"
+            | "Self"
+    ) || crate::ast::is_std_intrinsic(name)
+        || name.starts_with("vaca_gc_")
+        || name.starts_with("vaca_std_")
 }
 
 fn is_builtin(name: &str) -> bool {
