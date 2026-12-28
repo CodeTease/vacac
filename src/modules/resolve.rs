@@ -1094,6 +1094,12 @@ impl<'a> Resolver<'a> {
                     if is_std_module(self.module)
                         && let Some((enum_name, variant_name)) = prelude_variant(name)
                     {
+                        if args.is_empty() {
+                            return Err(Diagnostic::at(
+                                (*span).into(),
+                                "enum variant payload must contain at least one value",
+                            ));
+                        }
                         let type_arguments = std::mem::take(type_arguments);
                         let payload = std::mem::take(args);
                         *expr = Expr::Variant {
@@ -1144,6 +1150,12 @@ impl<'a> Resolver<'a> {
                         && canonical.is_none()
                         && let Some((enum_name, variant_name)) = prelude_variant(name)
                     {
+                        if args.is_empty() {
+                            return Err(Diagnostic::at(
+                                (*span).into(),
+                                "enum variant payload must contain at least one value",
+                            ));
+                        }
                         let type_arguments = std::mem::take(type_arguments);
                         let payload = std::mem::take(args);
                         *expr = Expr::Variant {
