@@ -1586,6 +1586,7 @@ impl Checker {
                     result_type: None,
                     break_origins: Vec::new(),
                     continue_origins: Vec::new(),
+                    break_value_origins: Vec::new(),
                     enclosing_scopes: self.scopes.len(),
                     moves: ownership::LoopMoveContext {
                         entry: self.move_snapshot(),
@@ -1594,7 +1595,7 @@ impl Checker {
                     },
                 });
                 let body_result = self.check_block(body, self.current_return_type, false);
-                let context = self.loop_contexts.pop().expect("loop context exists");
+                let mut context = self.loop_contexts.pop().expect("loop context exists");
                 let body_reachable = self.nll.current().is_some();
                 let body_moves = body_reachable.then(|| self.move_snapshot());
                 self.nll.link_current(entry);
@@ -1603,13 +1604,20 @@ impl Checker {
                 body_result?;
                 self.finish_loop_moves(&context.moves, body_moves.as_ref(), *span)?;
                 let result_type = context.result_type;
+                let break_value_origins = std::mem::take(&mut context.break_value_origins);
                 self.merge_loop_origins(context, snapshot, body_reachable);
-                result_type.ok_or_else(|| {
+                let result_type = result_type.ok_or_else(|| {
                     at(
                         *span,
                         "value-producing loop must contain a `break` with a value",
                     )
-                })
+                })?;
+                // The break values are the loop's branch results: join their
+                // provenance so the loop expression hands its binding the same
+                // origin an `if` expression would, and so a function value
+                // keeps its capture effect.
+                self.record_reference_join(*span, result_type, break_value_origins, "`loop`")?;
+                Ok(result_type)
             }
         }
     }

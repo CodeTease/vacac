@@ -1507,6 +1507,102 @@ fn function_values_track_parameter_captures_through_calls_and_returns() {
 }
 
 #[test]
+fn loop_break_values_carry_reference_and_function_provenance() {
+    // A value `break` is the loop's branch result. Like an `if` branch it may
+    // hand out a closure or aggregate that references an outliving binding,
+    // and the binding stays loaned until the result's last use.
+    let result = compile_and_run(
+        r#"
+        struct Pair { a: i64, b: &i64 }
+        fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } }
+
+        fn main() -> i64 {
+            let x = 40;
+            const r: &i64 = &x;
+            let callback: fn() -> i64 = loop {
+                if false {
+                    break fn() -> i64 { *r + 2 };
+                }
+                break fn() -> i64 { *r };
+            };
+            const pair = Pair { a: 1, b: &x };
+            let copy = loop { break pair; };
+            let forwarded = loop { break make(&x); };
+            let copied = loop {
+                let local = 2;
+                const inner: &i64 = &local;
+                break *inner;
+            };
+            // 40 + (1 + 40) + 40 + 2
+            callback() + copy.a + *copy.b + forwarded() + copied
+        }
+        "#,
+        "references-loop-break-provenance",
+    );
+    assert_eq!(result.status.code(), Some(123));
+
+    for (source, name, diagnostic) in [
+        (
+            "fn main() -> i64 { let f: fn() -> i64 = loop { let x = 42; const r: &i64 = &x; break fn() -> i64 { *r }; }; f() }",
+            "references-loop-break-closure-local-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "struct Pair { a: i64, b: &i64 } fn main() -> i64 { let p = loop { let x = 42; break Pair { a: 1, b: &x }; }; *p.b }",
+            "references-loop-break-aggregate-local-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn main() -> i64 { let pair = loop { let x = 42; const r: &i64 = &x; break (fn() -> i64 { *r }, fn() -> i64 { 2 }); }; let (first, second) = pair; first() + second() }",
+            "references-loop-break-tuple-closure-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn main() -> i64 { let items: Vec<&i64> = loop { let x = 42; const r: &i64 = &x; const one: Vec<&i64> = vec_new(); vec_push(one, r); break one; }; len(items) }",
+            "references-loop-break-vector-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn main() -> i64 { let flag = true; let f: fn() -> i64 = loop { if flag { let x = 42; const r: &i64 = &x; break fn() -> i64 { *r }; } break fn() -> i64 { 0 }; }; f() }",
+            "references-loop-break-nested-block-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn main() -> i64 { let f: fn() -> i64 = loop { let x = 42; const r: &i64 = &x; let g = loop { break fn() -> i64 { *r }; }; break g; }; f() }",
+            "references-loop-break-nested-loop-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn make(value: &i64) -> fn() -> i64 { fn() -> i64 { *value } } fn main() -> i64 { let callback = loop { let value = 42; break make(&value); }; callback() }",
+            "references-loop-break-call-capture-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "fn make() -> fn() -> i64 { loop { let value = 42; const r: &i64 = &value; break fn() -> i64 { *r }; } } fn main() -> i64 { make()() }",
+            "references-loop-break-return-capture-escape",
+            "a reference to a block-local binding cannot escape its scope",
+        ),
+        (
+            "struct Pair { a: i64, b: &i64 } fn main() -> i64 { let x = 42; let p = loop { break Pair { a: 1, b: &x }; }; *p.b }",
+            "references-loop-break-fresh-borrow-escape",
+            "references cannot escape through `loop` expressions",
+        ),
+        (
+            "fn make(value: &i64) -> fn() -> i64 { loop { break fn() -> i64 { *value }; } } fn main() -> i64 { let value = 42; let callback = make(&value); value = 43; callback() }",
+            "references-loop-break-capture-effect-loan",
+            "cannot modify `value` while it is borrowed",
+        ),
+        (
+            "fn main() -> i64 { let x = 42; const r: &i64 = &x; let f: fn() -> i64 = loop { break fn() -> i64 { *r }; }; x = 43; f() }",
+            "references-loop-break-result-loan",
+            "cannot modify `x` while it is borrowed",
+        ),
+    ] {
+        assert_compile_error(source, name, diagnostic);
+    }
+}
+
+#[test]
 fn shared_references_can_be_stored_in_aggregates_and_vectors() {
     let result = compile_and_run(
         r#"

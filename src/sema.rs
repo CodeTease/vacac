@@ -952,6 +952,9 @@ struct LoopContext {
     result_type: Option<ValueType>,
     break_origins: Vec<BindingOrigins>,
     continue_origins: Vec<BindingOrigins>,
+    /// Provenance of each reachable value `break`, joined into the loop
+    /// expression's result the same way `if` branches are.
+    break_value_origins: Vec<ReferenceProvenance>,
     enclosing_scopes: usize,
     moves: ownership::LoopMoveContext,
 }

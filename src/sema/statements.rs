@@ -139,6 +139,61 @@ impl Checker {
         self.merge_reference_origins(states);
     }
 
+    /// Provenance of a value `break`. A reference-bearing value whose origin
+    /// cannot be resolved stays unknown, exactly like an `if` branch tail, so
+    /// the join rejects it instead of treating it as reference-free.
+    fn break_value_origin(
+        &mut self,
+        value: &Expr,
+        value_type: ValueType,
+    ) -> Result<ReferenceProvenance, Diagnostic> {
+        let has_references = self.type_has_references(value_type)?;
+        Ok(match self.reference_origin(value)? {
+            Some(origin) => origin,
+            None if has_references => ReferenceProvenance::unknown(),
+            None => ReferenceProvenance::default(),
+        })
+    }
+
+    /// A value `break` leaves every scope inside the loop body at once, so a
+    /// reference to any binding declared there escapes with the value. This is
+    /// the loop counterpart of the block-local check on an `if` branch tail,
+    /// widened to every nested body scope because the break may sit deep
+    /// inside an inner block.
+    fn reject_loop_local_escape(
+        &mut self,
+        origin: &ReferenceProvenance,
+        value_type: ValueType,
+        enclosing_scopes: usize,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let has_references = self.type_has_references(value_type)?;
+        let tracks_origins = has_references
+            || (!origin.sources.is_empty() && self.type_contains_function(value_type)?);
+        if self.collecting_effects || !tracks_origins {
+            return Ok(());
+        }
+        let escapes = origin.sources.iter().any(|source| {
+            matches!(
+                source,
+                ReferenceSource::Borrowed {
+                    place: BorrowPlace {
+                        root: BorrowRoot::Local { scope_index, .. },
+                        ..
+                    },
+                    ..
+                } if *scope_index >= enclosing_scopes
+            )
+        });
+        if escapes {
+            return Err(at(
+                span,
+                "a reference to a block-local binding cannot escape its scope",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_statement(
         &mut self,
         statement: &Stmt,
@@ -695,6 +750,7 @@ impl Checker {
                     result_type: None,
                     break_origins: Vec::new(),
                     continue_origins: Vec::new(),
+                    break_value_origins: Vec::new(),
                     enclosing_scopes: self.scopes.len(),
                     moves: ownership::LoopMoveContext {
                         entry: self.move_snapshot(),
@@ -759,6 +815,7 @@ impl Checker {
                     result_type: None,
                     break_origins: Vec::new(),
                     continue_origins: Vec::new(),
+                    break_value_origins: Vec::new(),
                     enclosing_scopes: loop_scope,
                     moves: ownership::LoopMoveContext {
                         entry: self.move_snapshot(),
@@ -840,6 +897,7 @@ impl Checker {
                     result_type: None,
                     break_origins: Vec::new(),
                     continue_origins: Vec::new(),
+                    break_value_origins: Vec::new(),
                     enclosing_scopes: loop_scope,
                     moves: ownership::LoopMoveContext {
                         entry: self.move_snapshot(),
@@ -909,6 +967,7 @@ impl Checker {
                     if value_type == ValueType::Unit {
                         return Err(at(*span, "a loop break value cannot have type `unit`"));
                     }
+                    let value_origin = self.break_value_origin(value, value_type)?;
                     let expected = self
                         .loop_contexts
                         .last()
@@ -923,6 +982,22 @@ impl Checker {
                     } else {
                         self.loop_contexts.last_mut().unwrap().result_type = Some(value_type);
                     }
+                    let enclosing_scopes = self
+                        .loop_contexts
+                        .last()
+                        .expect("loop context exists")
+                        .enclosing_scopes;
+                    self.reject_loop_local_escape(
+                        &value_origin,
+                        value_type,
+                        enclosing_scopes,
+                        span_of_expr(value),
+                    )?;
+                    self.loop_contexts
+                        .last_mut()
+                        .unwrap()
+                        .break_value_origins
+                        .push(value_origin);
                 }
                 self.record_loop_origin_edge(true);
                 self.record_loop_move_edge(true);

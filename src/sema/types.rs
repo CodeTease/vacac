@@ -319,7 +319,8 @@ impl Checker {
             | Expr::Match { span, .. }
             | Expr::Try { span, .. }
             | Expr::Lambda { span, .. }
-            | Expr::CallValue { span, .. } => Ok(self
+            | Expr::CallValue { span, .. }
+            | Expr::Loop { span, .. } => Ok(self
                 .expression_reference_origins
                 .get(&(span.file, span.line, span.column))
                 .cloned()),
