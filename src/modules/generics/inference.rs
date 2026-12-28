@@ -1,5 +1,44 @@
 use super::*;
 
+/// Lifetimes are semantically erased during generic unification: sema checks
+/// them against the original signature, and specialization only needs the
+/// referenced types. Comparisons therefore canonicalize lifetime names.
+fn erase_lifetimes(ty: &Type) -> Type {
+    match ty {
+        Type::Reference(element, _) => Type::Reference(Box::new(erase_lifetimes(element)), None),
+        Type::MutableReference(element, _) => {
+            Type::MutableReference(Box::new(erase_lifetimes(element)), None)
+        }
+        Type::Applied(name, arguments) => Type::Applied(
+            name.clone(),
+            arguments
+                .iter()
+                .map(|argument| match argument {
+                    Type::Lifetime(_) => Type::Lifetime(String::new()),
+                    other => erase_lifetimes(other),
+                })
+                .collect(),
+        ),
+        Type::Tuple(items) => Type::Tuple(items.iter().map(erase_lifetimes).collect()),
+        Type::Function(params, return_type) => Type::Function(
+            params.iter().map(erase_lifetimes).collect(),
+            Box::new(erase_lifetimes(return_type)),
+        ),
+        Type::Array(element, length) => Type::Array(Box::new(erase_lifetimes(element)), *length),
+        Type::Vector(element) => Type::Vector(Box::new(erase_lifetimes(element))),
+        Type::Weak(element) => Type::Weak(Box::new(erase_lifetimes(element))),
+        Type::RawPointer(element, mutable) => {
+            Type::RawPointer(Box::new(erase_lifetimes(element)), *mutable)
+        }
+        Type::Lifetime(_) => Type::Lifetime(String::new()),
+        other => other.clone(),
+    }
+}
+
+pub(super) fn lifetime_erased_equal(left: &Type, right: &Type) -> bool {
+    erase_lifetimes(left) == erase_lifetimes(right)
+}
+
 impl Specializer {
     pub(super) fn unify(
         &self,
@@ -11,7 +50,7 @@ impl Specializer {
         match (pattern, actual) {
             (Type::Parameter(name), actual) => {
                 if let Some(previous) = substitutions.get(name) {
-                    if previous != actual {
+                    if !lifetime_erased_equal(previous, actual) {
                         return Err(Diagnostic::at(
                             span.into(),
                             format!(

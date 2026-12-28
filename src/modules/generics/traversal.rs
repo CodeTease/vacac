@@ -1,4 +1,4 @@
-use super::inference::type_key;
+use super::inference::{lifetime_erased_equal, type_key};
 use super::*;
 
 impl Specializer {
@@ -462,7 +462,7 @@ impl Specializer {
                             template.generic_params.iter().zip(type_arguments.iter())
                         {
                             if let Some(inferred_type) = inferred.get(&parameter.name)
-                                && inferred_type != argument
+                                && !lifetime_erased_equal(inferred_type, argument)
                             {
                                 return Err(Diagnostic::at(
                                     (*span).into(),
