@@ -83,11 +83,18 @@ run_demo() {
                 return 1
             fi
             ;;
+        base64)
+            if ! BASE64="$tmp_dir/base64" python3 "$DEMOS_DIR/base64/tests/run.py" >"$log" 2>&1; then
+                printf 'test\n' > "$status_file"
+                return 1
+            fi
+            ;;
     esac
     printf 'ok\n' > "$status_file"
 }
 
 demos=(
+    "base64:native/base64_native.c"
     "json:native/json_native.c"
     "vacacut:native/cut_native.c"
     "vacawc:native/wc_native.c"
