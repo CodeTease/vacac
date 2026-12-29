@@ -292,6 +292,14 @@ fn validate_type_shape(
                 .collect::<Vec<_>>();
             let Some(expected) = shapes.generic_arity.get(name).copied() else {
                 if type_arguments.is_empty() {
+                    if !shapes.known_types.contains(name.as_str())
+                        && !matches!(
+                            name.as_str(),
+                            "i64" | "f32" | "f64" | "bool" | "str" | "unit"
+                        )
+                    {
+                        return Err(at(span, format!("unknown type `{name}`")));
+                    }
                     return Ok(());
                 }
                 return Err(at(span, format!("`{name}` is not a generic type")));
