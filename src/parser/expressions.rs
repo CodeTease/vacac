@@ -471,6 +471,12 @@ impl Parser {
                         span,
                     })
                 } else if path.len() >= 2 {
+                    if !type_arguments.is_empty() {
+                        return Err(Diagnostic::at(
+                            span.into(),
+                            "explicit type arguments are not supported on a value path",
+                        ));
+                    }
                     Ok(Expr::Variable(name, span))
                 } else if !self.suppress_struct_literal
                     && (self.struct_names.contains(&name) || self.import_names.contains(&name))
@@ -519,6 +525,12 @@ impl Parser {
                         span,
                     })
                 } else {
+                    if !type_arguments.is_empty() {
+                        return Err(Diagnostic::at(
+                            span.into(),
+                            "explicit type arguments are not supported on a value path",
+                        ));
+                    }
                     Ok(Expr::Variable(name, span))
                 }
             }
