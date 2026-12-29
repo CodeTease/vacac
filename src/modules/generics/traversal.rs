@@ -620,11 +620,28 @@ impl Specializer {
             }
             Expr::Variant {
                 enum_name,
+                type_arguments,
                 variant_name,
                 payload,
                 span,
-                ..
             } => {
+                if !type_arguments.is_empty() {
+                    let declaration = self.enum_declarations.get(enum_name);
+                    let plain = declaration
+                        .map(|declaration| {
+                            declaration.generic_params.is_empty()
+                                && declaration.lifetime_params.is_empty()
+                        })
+                        .unwrap_or(false);
+                    if plain {
+                        return Err(Diagnostic::at(
+                            (*span).into(),
+                            format!(
+                                "enum `{enum_name}` is not generic; explicit type arguments are not supported"
+                            ),
+                        ));
+                    }
+                }
                 let payload_types = self
                     .enum_declarations
                     .get(enum_name)
