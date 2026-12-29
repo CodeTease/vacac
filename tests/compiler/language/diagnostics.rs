@@ -90,7 +90,7 @@ fn parser_recovers_after_a_bad_match_arm_without_consuming_the_match_close() {
 #[test]
 fn match_arm_recovery_stops_at_a_str_module_pattern_start() {
     let (dir, compile) = compile_source(
-        "fn main() -> i64 { match 1 { broken( => { 0 }, str::S { a } => { a }, _ => { 1 } } }\n",
+        "fn main() -> i64 { match 1 { broken( => { 0 } str::S { a } => { a }, _ => { 1 } } }\n",
         "parser-str-arm-recovery",
     );
     let stderr = String::from_utf8_lossy(&compile.stderr);
