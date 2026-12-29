@@ -1235,3 +1235,19 @@ fn nested_module_named_str_resolves_in_type_pattern_and_value_paths() {
     assert_eq!(run.status.code(), Some(3));
     let _ = fs::remove_dir_all(directory);
 }
+
+#[test]
+fn reserved_runtime_names_reject_import_aliases() {
+    for (imported, alias) in [
+        ("std::vec::vec_reserve", "vaca_vec_reserve"),
+        ("std::vec::vec_pop", "vaca_vec_truncate"),
+    ] {
+        crate::common::assert_compile_error(
+            &format!("use {imported} as {alias};\nfn main() -> i64 {{ 0 }}\n"),
+            &format!("modules-reserved-alias-{alias}"),
+            &format!(
+                "cannot import `{imported}` as `{alias}`: the name is a reserved compiler/runtime name"
+            ),
+        );
+    }
+}
