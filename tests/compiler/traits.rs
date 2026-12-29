@@ -403,6 +403,25 @@ fn unused_trait_and_impl_declarations_still_validate_their_types() {
 }
 
 #[test]
+fn impl_targets_with_lifetime_only_arguments_still_validate_type_names() {
+    assert_compile_error(
+        "trait Tag { fn zero() -> i64; } impl Tag for Missing<'_> { fn zero() -> i64 { 0 } } fn main() -> i64 { 0 }",
+        "traits-unknown-lifetime-only-target",
+        "unknown type `Missing`",
+    );
+    assert_compile_error(
+        "trait Tag { fn zero() -> i64; } impl Tag for MissingEnum<'_> { fn zero() -> i64 { 0 } } fn main() -> i64 { 0 }",
+        "traits-unknown-lifetime-only-enum-target",
+        "unknown type `MissingEnum`",
+    );
+    assert_compile_error(
+        "trait Tag { fn zero() -> i64; } impl Tag for Vec<Missing<'_>> { fn zero() -> i64 { 0 } } fn main() -> i64 { 0 }",
+        "traits-unknown-lifetime-only-nested-target",
+        "unknown type `Missing`",
+    );
+}
+
+#[test]
 fn impl_target_types_are_validated_without_self_in_methods() {
     assert_compile_error(
         "trait Marker { fn marker() -> i64; } impl Marker for Vec<unit> { fn marker() -> i64 { 0 } } fn main() -> i64 { 0 }",
