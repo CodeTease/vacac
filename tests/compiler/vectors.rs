@@ -408,3 +408,44 @@ fn legacy_vector_runtime_symbol_names_are_reserved() {
         "C symbol `vaca_vec_truncate` conflicts with a reserved compiler/runtime symbol",
     );
 }
+
+#[test]
+fn vector_index_reads_operand_vector_when_index_rebinds_local() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let a: Vec<i64> = vec_new();
+            vec_push(a, 10);
+            let b: Vec<i64> = vec_new();
+            vec_push(b, 20);
+            print_i64(a[if true { a = b; 0 } else { 0 }]);
+            0
+        }
+        "#,
+        "vector-index-operand-before-index-rebind",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "10\n");
+}
+
+#[test]
+fn vector_assignment_stores_through_target_resolved_before_rhs() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let a: Vec<i64> = vec_new();
+            vec_push(a, 10);
+            let old = a;
+            let b: Vec<i64> = vec_new();
+            vec_push(b, 20);
+            a[0] = if true { a = b; 99 } else { 99 };
+            print_i64(old[0]);
+            print_i64(a[0]);
+            0
+        }
+        "#,
+        "vector-assignment-target-before-rhs-rebind",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "99\n20\n");
+}
