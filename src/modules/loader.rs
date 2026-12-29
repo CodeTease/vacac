@@ -127,6 +127,12 @@ impl Loader {
         let embedded_source = self.embedded.get(path).copied();
         let path = if embedded_source.is_some() {
             path.to_path_buf()
+        } else if synthetic_module_path(path) {
+            return Err(Diagnostic::new(format!(
+                "cannot load module source: embedded standard library module `{}` is missing",
+                path.display()
+            ))
+            .with_file(path.display().to_string()));
         } else {
             std::fs::canonicalize(path).map_err(|error| {
                 Diagnostic::new(format!("cannot load module source: {error}"))
@@ -228,6 +234,16 @@ impl Loader {
     }
 }
 
+/// The embedded standard library lives under the synthetic `<stdlib>` prefix
+/// and must never be resolved against the real filesystem: a working-directory
+/// file at a synthetic path would shadow the embedded source.
+fn synthetic_module_path(path: &Path) -> bool {
+    path.components()
+        .next()
+        .and_then(|component| component.as_os_str().to_str())
+        == Some("<stdlib>")
+}
+
 fn module_file_path(parent: &Path, current_module: &str, child_module: &str) -> PathBuf {
     let containing_directory = parent.parent().unwrap_or_else(|| Path::new("."));
     let current_name = current_module.rsplit("::").next().unwrap_or_default();
@@ -239,6 +255,9 @@ fn module_file_path(parent: &Path, current_module: &str, child_module: &str) -> 
         containing_directory.to_path_buf()
     };
     let flat = directory.join(format!("{child_module}.vca"));
+    if synthetic_module_path(parent) {
+        return flat;
+    }
     if flat.is_file() {
         flat
     } else {
