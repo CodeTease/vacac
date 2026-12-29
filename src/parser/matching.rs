@@ -50,6 +50,9 @@ impl Parser {
             TokenKind::LParen => self.parse_parenthesized_pattern(),
             TokenKind::LBracket => self.parse_array_pattern(),
             TokenKind::Ident(_) => self.parse_named_pattern(),
+            TokenKind::Str if matches!(&self.peek_n(1).kind, TokenKind::DoubleColon) => {
+                self.parse_named_pattern()
+            }
             _ => Err(unexpected(self.peek(), "pattern")),
         }
     }
@@ -96,16 +99,15 @@ impl Parser {
     }
 
     fn parse_named_pattern(&mut self) -> Result<MatchPattern, Diagnostic> {
-        let mut path = vec![self.take_ident("pattern name")?];
+        let mut path = vec![self.take_path_segment("pattern name")?];
         while self.take(&TokenKind::DoubleColon) {
-            path.push(self.take_ident("name after `::` in pattern")?);
+            path.push(self.take_path_segment("name after `::` in pattern")?);
         }
         if self.take(&TokenKind::LParen) {
             if path.len() == 1 {
                 let name = path.pop().expect("path is non-empty");
                 if self.at(&TokenKind::RParen) {
-                    self.advance();
-                    return Ok(MatchPattern::Binding(name));
+                    return Err(unexpected(self.peek(), "at least one enum payload pattern"));
                 }
                 let mut bindings = Vec::new();
                 loop {

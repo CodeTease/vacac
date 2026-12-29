@@ -1198,3 +1198,40 @@ fn a_local_named_like_an_import_alias_still_shadows_it() {
     assert_eq!(run.status.code(), Some(0));
     let _ = fs::remove_dir_all(directory);
 }
+
+#[test]
+fn type_and_pattern_paths_can_refer_to_a_module_named_str() {
+    let (directory, compile) = module_project(
+        "module-named-str-paths",
+        "mod str;\nfn main() -> i64 { let x: str::S = str::S { a: 5 }; match x { str::S { a } => { a - 5 } } }\n",
+        &[("str.vca", "pub struct S { a: i64 }\n")],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn nested_module_named_str_resolves_in_type_pattern_and_value_paths() {
+    let (directory, compile) = module_project(
+        "nested-module-named-str",
+        "mod m;\nfn main() -> i64 { let x: m::str::T = m::str::T { b: 3 }; match x { m::str::T { b } => { b } } }\n",
+        &[
+            ("m/mod.vca", "mod str;\n"),
+            ("m/str/mod.vca", "pub struct T { b: i64 }\n"),
+        ],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(3));
+    let _ = fs::remove_dir_all(directory);
+}

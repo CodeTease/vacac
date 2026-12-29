@@ -88,6 +88,22 @@ fn parser_recovers_after_a_bad_match_arm_without_consuming_the_match_close() {
 }
 
 #[test]
+fn match_arm_recovery_stops_at_a_str_module_pattern_start() {
+    let (dir, compile) = compile_source(
+        "fn main() -> i64 { match 1 { broken( => { 0 } str::S { a } => { a }, _ => { 1 } } }\n",
+        "parser-str-arm-recovery",
+    );
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success());
+    assert!(
+        stderr.contains("expected valid match arm, found `str`"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("found identifier `S`"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn parser_recovers_inside_nested_blocks_and_preserves_later_statements() {
     let (dir, compile) = compile_source(
         "fn helper() -> i64 { if true { let broken = ; } else { 0 } 1 }\nfn main() -> i64 { 0 }\n",

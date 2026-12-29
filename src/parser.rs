@@ -584,6 +584,7 @@ fn can_start_pattern(kind: &TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::Ident(_)
+            | TokenKind::Str
             | TokenKind::True
             | TokenKind::False
             | TokenKind::Integer(_)
