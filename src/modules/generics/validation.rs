@@ -60,6 +60,34 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                     .iter()
                     .filter(|argument| !matches!(argument, Type::Lifetime(_)))
                     .collect::<Vec<_>>();
+                let lifetime_arguments = arguments
+                    .iter()
+                    .filter(|argument| matches!(argument, Type::Lifetime(_)))
+                    .count();
+                let declared_lifetimes = lifetime_structs
+                    .get(name.as_str())
+                    .copied()
+                    .or_else(|| lifetime_enums.get(name.as_str()).copied())
+                    .unwrap_or(0);
+                if lifetime_arguments != declared_lifetimes {
+                    let kind = if generic_structs.contains_key(name.as_str())
+                        || lifetime_structs.contains_key(name.as_str())
+                    {
+                        "struct"
+                    } else if generic_enums.contains_key(name.as_str())
+                        || lifetime_enums.contains_key(name.as_str())
+                    {
+                        "enum"
+                    } else {
+                        "type"
+                    };
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!(
+                            "{kind} `{name}` expects {declared_lifetimes} lifetime argument(s), got {lifetime_arguments}"
+                        ),
+                    ));
+                }
                 let Some(expected) = expected_arity else {
                     if !type_arguments.is_empty() {
                         return Err(Diagnostic::at(
@@ -82,24 +110,6 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                             "generic {} `{name}` expects {expected} type argument(s), got {}",
                             if is_struct { "struct" } else { "enum" },
                             type_arguments.len()
-                        ),
-                    ));
-                }
-                let lifetime_arguments = arguments
-                    .iter()
-                    .filter(|argument| matches!(argument, Type::Lifetime(_)))
-                    .count();
-                let declared_lifetimes = lifetime_structs
-                    .get(name.as_str())
-                    .copied()
-                    .or_else(|| lifetime_enums.get(name.as_str()).copied())
-                    .unwrap_or(0);
-                if lifetime_arguments != declared_lifetimes {
-                    return Err(Diagnostic::at(
-                        span.into(),
-                        format!(
-                            "{} `{name}` expects {declared_lifetimes} lifetime argument(s), got {lifetime_arguments}",
-                            if is_struct { "struct" } else { "enum" }
                         ),
                     ));
                 }
