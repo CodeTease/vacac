@@ -533,6 +533,9 @@ static void base_place(Object *object) {
     size_t slot = base_hash((uintptr_t)object->data) & mask;
     for (size_t probe = 0; probe < base_capacity; ++probe) {
         if (!base_index[slot] || base_index[slot] == BASE_TOMBSTONE) {
+            if (base_index[slot] == BASE_TOMBSTONE) {
+                --base_tombstones;
+            }
             base_index[slot] = object;
             ++base_count;
             return;
