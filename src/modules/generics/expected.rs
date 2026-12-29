@@ -49,6 +49,17 @@ impl Specializer {
             } => {
                 let concrete_name = if self.generic_structs.contains_key(name) {
                     if !type_arguments.is_empty() {
+                        if let Some(template) = self.generic_structs.get(name)
+                            && !template.lifetime_params.is_empty()
+                        {
+                            return Err(Diagnostic::at(
+                                (*struct_span).into(),
+                                format!(
+                                    "struct `{name}` expects {} lifetime argument(s), got 0",
+                                    template.lifetime_params.len()
+                                ),
+                            ));
+                        }
                         let arguments = type_arguments
                             .iter()
                             .cloned()
@@ -310,6 +321,15 @@ impl Specializer {
                             "variant `{enum_name}::{variant_name}` expects {} payload value(s), got {}",
                             variant.payload.len(),
                             values.len()
+                        ),
+                    ));
+                }
+                if !type_arguments.is_empty() && !template.lifetime_params.is_empty() {
+                    return Err(Diagnostic::at(
+                        (*variant_span).into(),
+                        format!(
+                            "enum `{enum_name}` expects {} lifetime argument(s), got 0",
+                            template.lifetime_params.len()
                         ),
                     ));
                 }

@@ -285,6 +285,18 @@ impl Specializer {
                     *argument = self.normalize_type(argument.clone(), substitutions, *span)?;
                 }
                 if self.generic_structs.contains_key(name) {
+                    if !type_arguments.is_empty()
+                        && let Some(template) = self.generic_structs.get(name)
+                        && !template.lifetime_params.is_empty()
+                    {
+                        return Err(Diagnostic::at(
+                            (*span).into(),
+                            format!(
+                                "struct `{name}` expects {} lifetime argument(s), got 0",
+                                template.lifetime_params.len()
+                            ),
+                        ));
+                    }
                     let concrete_type =
                         self.instantiate_struct(name, type_arguments.clone(), *span)?;
                     let Type::Named(concrete_name) = concrete_type else {
@@ -611,6 +623,15 @@ impl Specializer {
                         })
                         .collect::<Result<Vec<_>, _>>()?
                 };
+                if !type_arguments.is_empty() && !template.lifetime_params.is_empty() {
+                    return Err(Diagnostic::at(
+                        (*span).into(),
+                        format!(
+                            "enum `{enum_name}` expects {} lifetime argument(s), got 0",
+                            template.lifetime_params.len()
+                        ),
+                    ));
+                }
                 let concrete = self.instantiate_enum(enum_name, arguments, *span)?;
                 let Type::Named(concrete_name) = concrete else {
                     unreachable!()

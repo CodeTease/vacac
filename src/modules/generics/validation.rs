@@ -12,6 +12,18 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
         .filter(|declaration| !declaration.generic_params.is_empty())
         .map(|declaration| (declaration.name.as_str(), declaration.generic_params.len()))
         .collect::<HashMap<_, _>>();
+    let lifetime_structs = program
+        .structs
+        .iter()
+        .filter(|declaration| !declaration.lifetime_params.is_empty())
+        .map(|declaration| (declaration.name.as_str(), declaration.lifetime_params.len()))
+        .collect::<HashMap<_, _>>();
+    let lifetime_enums = program
+        .enums
+        .iter()
+        .filter(|declaration| !declaration.lifetime_params.is_empty())
+        .map(|declaration| (declaration.name.as_str(), declaration.lifetime_params.len()))
+        .collect::<HashMap<_, _>>();
     let known_types = program
         .structs
         .iter()
@@ -29,6 +41,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
         parameters: &crate::collections::HashSet<&str>,
         generic_structs: &HashMap<&str, usize>,
         generic_enums: &HashMap<&str, usize>,
+        lifetime_structs: &HashMap<&str, usize>,
+        lifetime_enums: &HashMap<&str, usize>,
         known_types: &crate::collections::HashSet<&str>,
         span: Span,
     ) -> Result<(), Diagnostic> {
@@ -46,6 +60,34 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                     .iter()
                     .filter(|argument| !matches!(argument, Type::Lifetime(_)))
                     .collect::<Vec<_>>();
+                let lifetime_arguments = arguments
+                    .iter()
+                    .filter(|argument| matches!(argument, Type::Lifetime(_)))
+                    .count();
+                let declared_lifetimes = lifetime_structs
+                    .get(name.as_str())
+                    .copied()
+                    .or_else(|| lifetime_enums.get(name.as_str()).copied())
+                    .unwrap_or(0);
+                if lifetime_arguments != declared_lifetimes {
+                    let kind = if generic_structs.contains_key(name.as_str())
+                        || lifetime_structs.contains_key(name.as_str())
+                    {
+                        "struct"
+                    } else if generic_enums.contains_key(name.as_str())
+                        || lifetime_enums.contains_key(name.as_str())
+                    {
+                        "enum"
+                    } else {
+                        "type"
+                    };
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!(
+                            "{kind} `{name}` expects {declared_lifetimes} lifetime argument(s), got {lifetime_arguments}"
+                        ),
+                    ));
+                }
                 let Some(expected) = expected_arity else {
                     if !type_arguments.is_empty() {
                         return Err(Diagnostic::at(
@@ -77,6 +119,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                         parameters,
                         generic_structs,
                         generic_enums,
+                        lifetime_structs,
+                        lifetime_enums,
                         known_types,
                         span,
                     )?;
@@ -108,6 +152,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 parameters,
                 generic_structs,
                 generic_enums,
+                lifetime_structs,
+                lifetime_enums,
                 known_types,
                 span,
             ),
@@ -116,6 +162,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 parameters,
                 generic_structs,
                 generic_enums,
+                lifetime_structs,
+                lifetime_enums,
                 known_types,
                 span,
             ),
@@ -126,6 +174,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 parameters,
                 generic_structs,
                 generic_enums,
+                lifetime_structs,
+                lifetime_enums,
                 known_types,
                 span,
             ),
@@ -142,6 +192,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                         parameters,
                         generic_structs,
                         generic_enums,
+                        lifetime_structs,
+                        lifetime_enums,
                         known_types,
                         span,
                     )?;
@@ -161,6 +213,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                         parameters,
                         generic_structs,
                         generic_enums,
+                        lifetime_structs,
+                        lifetime_enums,
                         known_types,
                         span,
                     )?;
@@ -170,6 +224,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                     parameters,
                     generic_structs,
                     generic_enums,
+                    lifetime_structs,
+                    lifetime_enums,
                     known_types,
                     span,
                 )
@@ -219,6 +275,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 &parameters,
                 &generic_structs,
                 &generic_enums,
+                &lifetime_structs,
+                &lifetime_enums,
                 &known_types,
                 field.span,
             )?;
@@ -248,6 +306,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                     &parameters,
                     &generic_structs,
                     &generic_enums,
+                    &lifetime_structs,
+                    &lifetime_enums,
                     &known_types,
                     variant.span,
                 )?;
@@ -283,6 +343,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 &parameters,
                 &generic_structs,
                 &generic_enums,
+                &lifetime_structs,
+                &lifetime_enums,
                 &known_types,
                 param.span,
             )?;
@@ -292,6 +354,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
             &parameters,
             &generic_structs,
             &generic_enums,
+            &lifetime_structs,
+            &lifetime_enums,
             &known_types,
             function.span,
         )?;

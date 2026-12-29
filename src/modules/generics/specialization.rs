@@ -318,6 +318,36 @@ impl Specializer {
                     .filter(|argument| matches!(argument, Type::Lifetime(_)))
                     .cloned()
                     .collect::<Vec<_>>();
+                let declared_lifetimes = self
+                    .generic_structs
+                    .get(&name)
+                    .map(|template| template.lifetime_params.len())
+                    .or_else(|| {
+                        self.concrete_structs
+                            .get(&name)
+                            .map(|template| template.lifetime_params.len())
+                    })
+                    .or_else(|| {
+                        self.generic_enums
+                            .get(&name)
+                            .map(|template| template.lifetime_params.len())
+                    })
+                    .or_else(|| {
+                        self.enum_declarations
+                            .get(&name)
+                            .map(|template| template.lifetime_params.len())
+                    });
+                if let Some(declared_lifetimes) = declared_lifetimes
+                    && lifetime_arguments.len() != declared_lifetimes
+                {
+                    return Err(Diagnostic::at(
+                        span.into(),
+                        format!(
+                            "type `{name}` expects {declared_lifetimes} lifetime argument(s), got {}",
+                            lifetime_arguments.len()
+                        ),
+                    ));
+                }
                 let concrete = if self.generic_structs.contains_key(&name) {
                     self.instantiate_struct(&name, type_arguments, span)?
                 } else if self.generic_enums.contains_key(&name) {

@@ -493,3 +493,82 @@ fn explicit_type_arguments_on_non_generic_enum_variants_are_rejected() {
         "is not generic; explicit type arguments are not supported",
     );
 }
+
+#[test]
+fn lifetime_argument_arity_is_validated_for_aggregate_types() {
+    assert_compile_error(
+        "struct S { x: i64 }\nfn main() -> i64 { let s: S<'static, 'static> = S { x: 5 }; s.x - 5 }",
+        "generics-lifetime-arity-extra-on-non-generic-struct",
+        "expects 0 lifetime argument(s), got 2",
+    );
+    assert_compile_error(
+        "struct Span<'a> { x: &'a i64 }\nfn main() -> i64 { const B: i64 = 5; let s: Span<'static, 'static> = Span { x: &B }; *s.x - 5 }",
+        "generics-lifetime-arity-extra-on-lifetime-struct",
+        "expects 1 lifetime argument(s), got 2",
+    );
+    assert_compile_error(
+        "struct Pair<'a, 'b> { x: i64 }\nfn main() -> i64 { let p: Pair<'static> = Pair { x: 1 }; p.x - 1 }",
+        "generics-lifetime-arity-missing-on-all-lifetime-struct",
+        "expects 2 lifetime argument(s), got 1",
+    );
+    assert_compile_error(
+        "struct Pair<'a, T> { value: T }\nfn main() -> i64 { let p: Pair<i64> = Pair { value: 1 }; p.value - 1 }",
+        "generics-lifetime-arity-missing-on-mixed-struct",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "enum Maybe<'a> { Some(&'a i64), None }\nfn main() -> i64 { let m: Maybe<'static, 'static> = Maybe::None; 0 }",
+        "generics-lifetime-arity-extra-on-enum",
+        "expects 1 lifetime argument(s), got 2",
+    );
+    assert_compile_error(
+        "enum Maybe<'a, 'b> { Some(&'a i64), None }\nfn main() -> i64 { let m: Maybe<'static> = Maybe::None; 0 }",
+        "generics-lifetime-arity-missing-on-enum",
+        "expects 2 lifetime argument(s), got 1",
+    );
+    assert_compile_error(
+        "struct Pair<'a, T> { value: T }\nfn f<T>(x: Pair<i64>) -> i64 { x.value }\nfn main() -> i64 { 0 }",
+        "generics-lifetime-arity-missing-in-generic-function",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "struct Pair<'a, T> { value: T }\nfn main() -> i64 { let q = Pair::<i64> { value: 1 }; q.value - 1 }",
+        "generics-lifetime-arity-missing-on-constructor-turbofish",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "struct Span<'a> { x: &'a i64 }\nfn main() -> i64 { const B: i64 = 5; let arr: [Span<'static, 'static>; 2] = [Span { x: &B }, Span { x: &B }]; 0 }",
+        "generics-lifetime-arity-extra-on-array-element",
+        "expects 1 lifetime argument(s), got 2",
+    );
+    assert_compile_error(
+        "struct Pair<'a, T> { value: T }\nfn main() -> i64 { let p: Pair<'static, i64> = Pair::<i64> { value: 1 }; p.value - 1 }",
+        "generics-lifetime-arity-missing-turbofish-with-expected-struct",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "enum Wrap<'a, T> { A(T), B }\nfn main() -> i64 { let w = Wrap::<i64>::B; 0 }",
+        "generics-lifetime-arity-missing-enum-variant-turbofish",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "enum Wrap<'a, T> { A(T), B }\nfn main() -> i64 { const b: i64 = 1; let w: Wrap<'static, i64> = Wrap::<i64>::A(1); 0 }",
+        "generics-lifetime-arity-missing-enum-variant-turbofish-with-expected",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "struct Span<'a> { x: &'a i64 }\nstruct Holder<T> { s: Span<'static, 'static>, v: T }\nfn main() -> i64 { 0 }",
+        "generics-lifetime-arity-extra-lifetime-only-in-generic-struct-field",
+        "expects 1 lifetime argument(s), got 2",
+    );
+    assert_compile_error(
+        "struct Span<'a> { x: &'a i64 }\nfn f<T>(s: Span<'static, 'static>) -> i64 { 0 }\nfn main() -> i64 { f::<i64>(0); 0 }",
+        "generics-lifetime-arity-extra-lifetime-only-generic-function-param",
+        "expects 1 lifetime argument(s), got 2",
+    );
+    assert_compile_error(
+        "enum Maybe<'a> { Some(&'a i64), None }\nfn f<T>(s: Maybe<'static, 'static>) -> i64 { 0 }\nfn main() -> i64 { f::<i64>(Maybe::None); 0 }",
+        "generics-lifetime-arity-extra-lifetime-only-enum-generic-function-param",
+        "expects 1 lifetime argument(s), got 2",
+    );
+}
