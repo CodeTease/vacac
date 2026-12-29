@@ -324,6 +324,17 @@ impl Specializer {
                         ),
                     ));
                 }
+                if !type_arguments.is_empty()
+                    && !template.lifetime_params.is_empty()
+                {
+                    return Err(Diagnostic::at(
+                        (*variant_span).into(),
+                        format!(
+                            "enum `{enum_name}` expects {} lifetime argument(s), got 0",
+                            template.lifetime_params.len()
+                        ),
+                    ));
+                }
                 let mut resolved_arguments = if !type_arguments.is_empty() {
                     type_arguments
                         .iter()
