@@ -324,9 +324,7 @@ impl Specializer {
                         ),
                     ));
                 }
-                if !type_arguments.is_empty()
-                    && !template.lifetime_params.is_empty()
-                {
+                if !type_arguments.is_empty() && !template.lifetime_params.is_empty() {
                     return Err(Diagnostic::at(
                         (*variant_span).into(),
                         format!(
