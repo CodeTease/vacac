@@ -472,21 +472,15 @@ fn reserved_runtime_names_reject_generic_functions() {
 }
 
 #[test]
-fn explicit_type_arguments_on_non_call_paths_are_rejected() {
-    for (source, name) in [
-        (
-            "fn main() -> i64 { let x: Option<str> = None::<i64>; 0 }",
-            "non-call-variant",
-        ),
-        (
-            "fn identity<T>(x: T) -> T { x }\nfn main() -> i64 { let f = identity::<i64>; 0 }",
-            "non-call-function-value",
-        ),
-    ] {
-        assert_compile_error(
-            source,
-            &format!("generics-non-call-type-arguments-{name}"),
-            "explicit type arguments are not supported on a value path",
-        );
-    }
+fn explicit_type_arguments_on_non_call_paths_are_checked_or_rejected() {
+    assert_compile_error(
+        "fn main() -> i64 { let x: Option<str> = None::<i64>; 0 }",
+        "generics-non-call-type-arguments-variant",
+        "initializer for `x` has type std::prelude::Option::<i64>, expected std::prelude::Option::<str>",
+    );
+    assert_compile_error(
+        "fn identity<T>(x: T) -> T { x }\nfn main() -> i64 { let f = identity::<i64>; 0 }",
+        "generics-non-call-type-arguments-function-value",
+        "explicit type arguments are not supported on a value path",
+    );
 }
