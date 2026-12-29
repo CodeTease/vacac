@@ -2171,8 +2171,25 @@ static int minor_work_is_bounded(void) {
 static int minor_work_limit_due(void) {
     size_t generation = minor_generation_work();
     size_t total = generation + weak_slot_count;
-    return generation >= MINOR_WORK_LIMIT / 2
-        && total >= MINOR_WORK_LIMIT && total <= MINOR_WORK_LIMIT;
+    return generation >= MINOR_WORK_LIMIT / 2 && total >= MINOR_WORK_LIMIT
+        && minor_work_is_bounded();
+}
+
+/* An operation that adds several work units at once can jump over the exact
+ * limit and skip the trigger above. Collect the bounded minor before the
+ * jump when it would cross the limit while the minor still fits the bound
+ * before and after the jump, so the work does not overshoot past
+ * MINOR_WORK_LIMIT. */
+static void minor_work_jump_collect(size_t jump, Object *protected,
+                                    Object *protected_second) {
+    size_t generation = minor_generation_work();
+    size_t total = generation + weak_slot_count;
+    if (phase == GC_IDLE && generational && young_objects
+        && generation >= MINOR_WORK_LIMIT / 2 && total < MINOR_WORK_LIMIT
+        && total + jump > MINOR_WORK_LIMIT && minor_work_is_bounded()
+        && weak_slot_count + jump <= MINOR_WORK_LIMIT) {
+        collect_minor(GC_REASON_BUDGET, protected, protected_second);
+    }
 }
 
 /* Explicit collection is safe from generated code and native code that runs
@@ -2394,6 +2411,7 @@ void *vaca_gc_weak_new(const void *pointer) {
         sweep_rescue(target);
     }
     /* Keep the target alive if creating the slot triggers a collection. */
+    minor_work_jump_collect(2, target, NULL);
     Object *object = allocate(sizeof(WeakSlot), NULL, target, NULL, 0);
     WeakSlot *slot = (WeakSlot *)object->data;
     size_t offset = (size_t)((const unsigned char *)pointer
@@ -2555,6 +2573,7 @@ static void vector_grow(Vector *vector, uint64_t required, const char *operation
             /* The copied elements may include young values. The old buffer
              * is protected for this collection; the replacement buffer is
              * new, so record its managed slots for the next minor. */
+            minor_work_jump_collect(vector->length, handle, buffer);
             for (uint64_t i = 0; i < vector->length; ++i) {
                 remember_slot(buffer->data + i * stride, buffer->scan);
             }
@@ -2571,6 +2590,7 @@ static void vector_grow(Vector *vector, uint64_t required, const char *operation
             if (generational && vector->scan_element
                 && (handle->pins_and_flags & OBJECT_OLD)) {
                 uint64_t frozen = vector_inline_frozen(handle);
+                minor_work_jump_collect(frozen, handle, buffer);
                 for (uint64_t i = 0; i < frozen; ++i) {
                     remember_slot(inline_vector->inline_data + i * stride,
                                   vector->scan_element);

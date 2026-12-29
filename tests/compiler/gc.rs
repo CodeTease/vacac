@@ -1541,6 +1541,58 @@ fn precise_gc_large_byte_budgets_keep_small_object_churn_minor() {
 }
 
 #[test]
+fn precise_gc_weak_slot_creation_keeps_bounded_minors_firing() {
+    let source = r#"
+        fn main() -> i64 {
+            let sum = 0;
+            for index in 0..20000 {
+                const v: Vec<i64> = vec_new();
+                vec_push(v, index);
+                const w = weak_new(v);
+                if weak_is_alive(w) { sum = sum + 1; }
+            }
+            0
+        }
+    "#;
+    for level in ["-O0", "-O3"] {
+        let name = format!("precise-gc-weak-slot-jump-{level}");
+        let (dir, compile) =
+            run_compiler_with_args(source, &name, &["--gc=precise", level, "-o", "program"]);
+        assert!(compile.status.success(), "{level}: {compile:?}");
+        let program = dir.join("program");
+        let run = run_with_gc_settings(
+            &program,
+            &[
+                ("VACA_GC_THRESHOLD", "8388608"),
+                ("VACA_GC_NURSERY", "8388608"),
+                ("VACA_GC_TRACE", "1"),
+                ("VACA_GC_STATS", "1"),
+            ],
+        );
+        assert!(run.status.success(), "{level}: {run:?}");
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        let lines = trace_lines(&stderr);
+        assert!(!lines.is_empty(), "{level}: {stderr}");
+        for line in &lines {
+            assert_trace_fields(line);
+            assert!(
+                line.contains(" kind=minor "),
+                "{level}: bounded work fell back to a major collection: {line}"
+            );
+        }
+        let summary = assert_gc_summary(&stderr);
+        let minors: u64 = trace_field(summary, "minor_collections=").parse().unwrap();
+        let majors: u64 = trace_field(summary, "major_collections=").parse().unwrap();
+        assert!(
+            minors > 5,
+            "{level}: bounded-work trigger stopped firing: {summary}"
+        );
+        assert_eq!(majors, 0, "{level}: unexpected majors: {summary}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn precise_gc_soft_limit_triggers_early_collections() {
     let (dir, compile) = run_compiler_with_args(
         include_str!("gc/settings.vca"),
