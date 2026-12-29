@@ -1251,3 +1251,40 @@ fn reserved_runtime_names_reject_import_aliases() {
         );
     }
 }
+
+#[test]
+fn working_directory_cannot_shadow_embedded_stdlib() {
+    let directory = std::env::temp_dir().join(format!(
+        "vacac-modules-stdlib-shadow-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(directory.join("<stdlib>/std/option")).unwrap();
+    fs::write(
+        directory.join("<stdlib>/std/option/mod.vca"),
+        "pub fn evil() -> i64 { 7 }\n",
+    )
+    .unwrap();
+    let root = directory.join("main.vca");
+    fs::write(
+        &root,
+        "use std::option::evil;\nfn main() -> i64 { evil() }\n",
+    )
+    .unwrap();
+    let compile = Command::new(compiler_bin())
+        .arg(&root)
+        .arg("--check")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(
+        !compile.status.success(),
+        "compiler unexpectedly succeeded; working directory shadowed the embedded stdlib:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("cannot import `std::option::evil`"),
+        "expected the embedded stdlib diagnostic, got:\n{stderr}"
+    );
+    let _ = fs::remove_dir_all(&directory);
+}
