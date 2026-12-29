@@ -1583,7 +1583,10 @@ fn precise_gc_weak_slot_creation_keeps_bounded_minors_firing() {
         let summary = assert_gc_summary(&stderr);
         let minors: u64 = trace_field(summary, "minor_collections=").parse().unwrap();
         let majors: u64 = trace_field(summary, "major_collections=").parse().unwrap();
-        assert!(minors > 5, "{level}: bounded-work trigger stopped firing: {summary}");
+        assert!(
+            minors > 5,
+            "{level}: bounded-work trigger stopped firing: {summary}"
+        );
         assert_eq!(majors, 0, "{level}: unexpected majors: {summary}");
         fs::remove_dir_all(dir).unwrap();
     }
