@@ -1288,3 +1288,37 @@ fn working_directory_cannot_shadow_embedded_stdlib() {
     );
     let _ = fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn declared_module_named_option_shadows_the_prelude_enum_prefix() {
+    let (directory, compile) = module_project(
+        "declared-module-option-value-path",
+        "mod Option;\nfn main() -> i64 { Option::VALUE }\n",
+        &[("Option.vca", "pub const VALUE: i64 = 42;\n")],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn declared_module_named_like_an_enum_keeps_value_paths_on_the_value_branch() {
+    let (directory, compile) = module_project(
+        "declared-module-enum-name-value-path",
+        "mod Color;\nenum Color { Red }\nfn main() -> i64 { Color::VALUE }\n",
+        &[("Color.vca", "pub const VALUE: i64 = 7;\n")],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(7));
+    let _ = fs::remove_dir_all(&directory);
+}
