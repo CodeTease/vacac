@@ -100,7 +100,7 @@ impl<'ctx> Codegen<'ctx> {
             Expr::Unit(span) => {
                 return Err(fail(*span, "global initializer type cannot be `unit`"));
             }
-            Expr::Variable(name, span) => {
+            Expr::Variable(name, span, _) => {
                 if self.lookup_local(name).is_some() {
                     return Err(fail(
                         *span,
@@ -305,7 +305,7 @@ impl<'ctx> Codegen<'ctx> {
                 value,
                 span,
             } => {
-                let Expr::Variable(name, _) = value.as_ref() else {
+                let Expr::Variable(name, _, _) = value.as_ref() else {
                     return Err(fail(
                         *span,
                         "global references must target a named global variable",
@@ -788,7 +788,7 @@ fn span_of_expr(expr: &Expr) -> Span {
         | Expr::Unit(span)
         | Expr::Tuple(_, span)
         | Expr::Array(_, span)
-        | Expr::Variable(_, span)
+        | Expr::Variable(_, span, _)
         | Expr::Index { span, .. }
         | Expr::Field { span, .. }
         | Expr::Struct { span, .. }

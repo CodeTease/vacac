@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn codegen_borrow_root(expr: &Expr) -> Option<&str> {
     match expr {
-        Expr::Variable(name, _) => Some(name),
+        Expr::Variable(name, _, _) => Some(name),
         Expr::Field { value, .. } => codegen_borrow_root(value),
         Expr::Index { array, .. } => codegen_borrow_root(array),
         _ => None,
@@ -51,7 +51,7 @@ pub(super) fn codegen_mutable_borrow_origin(
 ) -> Option<MutableReferenceOrigin> {
     fn collect(expr: &Expr, projections: &mut Vec<MutableReferenceProjection>) -> bool {
         match expr {
-            Expr::Variable(_, _) => true,
+            Expr::Variable(_, _, _) => true,
             Expr::Field { value, name, .. } => {
                 if !collect(value, projections) {
                     return false;
@@ -74,7 +74,7 @@ pub(super) fn codegen_mutable_borrow_origin(
 
     fn fixed(expr: &Expr) -> bool {
         match expr {
-            Expr::Variable(_, _) => true,
+            Expr::Variable(_, _, _) => true,
             Expr::Field { value, .. } => fixed(value),
             Expr::Index { array, index, .. } => {
                 codegen_constant_i64(index).is_some() && fixed(array)
@@ -182,7 +182,7 @@ impl<'ctx> Codegen<'ctx> {
                     "`vec_new()` requires a `Vec<T>` type annotation".to_string(),
                 ))
             }
-            Expr::Variable(name, span) => {
+            Expr::Variable(name, span, _) => {
                 if let Some(local) = self.lookup_local(name) {
                     if local.ty == ValueType::Unit {
                         return Ok(TypedValue {

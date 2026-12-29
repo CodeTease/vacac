@@ -304,7 +304,7 @@ fn codegen_span_of_expr(expr: &Expr) -> Span {
         | Expr::Unit(span)
         | Expr::Tuple(_, span)
         | Expr::Array(_, span)
-        | Expr::Variable(_, span)
+        | Expr::Variable(_, span, _)
         | Expr::Index { span, .. }
         | Expr::Field { span, .. }
         | Expr::Struct { span, .. }

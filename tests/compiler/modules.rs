@@ -1288,3 +1288,75 @@ fn working_directory_cannot_shadow_embedded_stdlib() {
     );
     let _ = fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn declared_module_named_option_shadows_the_prelude_enum_prefix() {
+    let (directory, compile) = module_project(
+        "declared-module-option-value-path",
+        "mod Option;\nfn main() -> i64 { Option::VALUE }\n",
+        &[("Option.vca", "pub const VALUE: i64 = 42;\n")],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn declared_module_named_like_an_enum_keeps_value_paths_on_the_value_branch() {
+    let (directory, compile) = module_project(
+        "declared-module-enum-name-value-path",
+        "mod Color;\nenum Color { Red }\nfn main() -> i64 { Color::VALUE }\n",
+        &[("Color.vca", "pub const VALUE: i64 = 7;\n")],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(7));
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn cross_module_enum_variant_paths_carry_explicit_type_arguments() {
+    let (directory, compile) = module_project(
+        "cross-module-enum-variant-type-arguments",
+        "mod m;\nuse m::Choice;\nfn main() -> i64 { let c = Choice::<i64>::Empty; let d = m::Choice::<i64>::Empty; 0 }\n",
+        &[("m.vca", "pub enum Choice<T> { Empty, One(T) }\n")],
+    );
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(directory.join("program")).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn imported_non_generic_enum_variant_rejects_explicit_type_arguments() {
+    let (directory, compile) = module_project(
+        "imported-non-generic-variant-type-arguments",
+        "mod m;\nuse m::Plain::A;\nfn main() -> i64 { let x = A::<i64>; 0 }\n",
+        &[("m.vca", "pub enum Plain { A }\n")],
+    );
+    assert!(
+        !compile.status.success(),
+        "compiler unexpectedly accepted explicit type arguments on a non-generic variant: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&compile.stderr)
+            .contains("is not generic; explicit type arguments are not supported"),
+        "unexpected diagnostic: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let _ = fs::remove_dir_all(&directory);
+}

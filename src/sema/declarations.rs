@@ -635,7 +635,7 @@ impl Checker {
                     "trait call reached semantic analysis without being resolved",
                 ));
             }
-            Expr::Variable(name, span) => {
+            Expr::Variable(name, span, _) => {
                 if self.lookup_local(name).is_some() {
                     return Err(at(
                         *span,

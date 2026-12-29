@@ -204,7 +204,7 @@ impl Checker {
         ty: ValueType,
     ) -> Result<ValueType, Diagnostic> {
         match expr {
-            Expr::Variable(_, _) => Ok(ty),
+            Expr::Variable(_, _, _) => Ok(ty),
             Expr::Unary {
                 op: UnaryOp::Dereference,
                 value,
@@ -221,7 +221,7 @@ impl Checker {
             Expr::Field { value, name, span } => {
                 let ty = self.check_place(value, ty)?;
                 let ValueType::Struct(struct_id) = ty else {
-                    if let Expr::Variable(name, _) = value.as_ref() {
+                    if let Expr::Variable(name, _, _) = value.as_ref() {
                         return Err(at(*span, format!("`{name}` is not a struct")));
                     }
                     return Err(at(*span, "field access requires a struct value"));
@@ -395,7 +395,7 @@ impl Checker {
         ty: ValueType,
     ) -> Result<bool, Diagnostic> {
         match expr {
-            Expr::Variable(_, _) => Ok(false),
+            Expr::Variable(_, _, _) => Ok(false),
             Expr::Field { value, .. } => self.place_crosses_vector(value, ty),
             Expr::Index { array, .. } => {
                 let base_type = self.check_place(array, ty)?;

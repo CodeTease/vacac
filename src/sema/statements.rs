@@ -443,7 +443,7 @@ impl Checker {
                     origin.vector_site = None;
                     origin
                 });
-                let target = Expr::Variable(name.clone(), *span);
+                let target = Expr::Variable(name.clone(), *span, Vec::new());
                 self.detach_assigned_place(&target);
                 self.restore_assigned_place(&target, *span)?;
                 let value_has_references = self.type_has_references(binding_type)?
@@ -948,7 +948,7 @@ impl Checker {
                         value: borrowed,
                         ..
                     } = value
-                        && let Expr::Variable(source, source_span) = borrowed.as_ref()
+                        && let Expr::Variable(source, source_span, _) = borrowed.as_ref()
                     {
                         let borrow_place = self.borrow_place(borrowed, *source_span)?;
                         let candidates = self.mutably_borrowed_candidates(&borrow_place);
@@ -1200,7 +1200,7 @@ impl Checker {
         let mut pending = vec![expr];
         while let Some(expr) = pending.pop() {
             match expr {
-                Expr::Variable(name, _) => self.nll_record_local_use(name),
+                Expr::Variable(name, _, _) => self.nll_record_local_use(name),
                 Expr::Tuple(elements, _) | Expr::Array(elements, _) => pending.extend(elements),
                 Expr::Index { array, index, .. } => {
                     pending.push(array);

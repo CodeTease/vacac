@@ -836,7 +836,7 @@ fn span_of_expr_parser(expr: &Expr) -> Span {
         | Expr::Unit(span)
         | Expr::Tuple(_, span)
         | Expr::Array(_, span)
-        | Expr::Variable(_, span)
+        | Expr::Variable(_, span, _)
         | Expr::Index { span, .. }
         | Expr::Loop { span, .. }
         | Expr::Field { span, .. }

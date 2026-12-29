@@ -470,3 +470,26 @@ fn reserved_runtime_names_reject_generic_functions() {
         );
     }
 }
+
+#[test]
+fn explicit_type_arguments_on_non_call_paths_are_checked_or_rejected() {
+    assert_compile_error(
+        "fn main() -> i64 { let x: Option<str> = None::<i64>; 0 }",
+        "generics-non-call-type-arguments-variant",
+        "initializer for `x` has type std::prelude::Option::<i64>, expected std::prelude::Option::<str>",
+    );
+    assert_compile_error(
+        "fn identity<T>(x: T) -> T { x }\nfn main() -> i64 { let f = identity::<i64>; 0 }",
+        "generics-non-call-type-arguments-function-value",
+        "explicit type arguments are not supported on a value path",
+    );
+}
+
+#[test]
+fn explicit_type_arguments_on_non_generic_enum_variants_are_rejected() {
+    assert_compile_error(
+        "enum Plain { A }\nfn main() -> i64 { let x = Plain::<i64>::A; 0 }",
+        "generics-non-generic-enum-type-arguments-local-enum",
+        "is not generic; explicit type arguments are not supported",
+    );
+}

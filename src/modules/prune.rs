@@ -670,7 +670,7 @@ fn walk_block(block: &Block, visit: &mut impl FnMut(NameRef<'_>)) {
 
 fn walk_expr(expression: &Expr, visit: &mut impl FnMut(NameRef<'_>)) {
     match expression {
-        Expr::Variable(name, _) => {
+        Expr::Variable(name, _, _) => {
             visit(NameRef::Function(name));
             visit(NameRef::Global(name));
         }
