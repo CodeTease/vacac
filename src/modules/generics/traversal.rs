@@ -623,6 +623,15 @@ impl Specializer {
                         })
                         .collect::<Result<Vec<_>, _>>()?
                 };
+                if !type_arguments.is_empty() && !template.lifetime_params.is_empty() {
+                    return Err(Diagnostic::at(
+                        (*span).into(),
+                        format!(
+                            "enum `{enum_name}` expects {} lifetime argument(s), got 0",
+                            template.lifetime_params.len()
+                        ),
+                    ));
+                }
                 let concrete = self.instantiate_enum(enum_name, arguments, *span)?;
                 let Type::Named(concrete_name) = concrete else {
                     unreachable!()
