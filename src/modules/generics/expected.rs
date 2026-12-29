@@ -49,6 +49,17 @@ impl Specializer {
             } => {
                 let concrete_name = if self.generic_structs.contains_key(name) {
                     if !type_arguments.is_empty() {
+                        if let Some(template) = self.generic_structs.get(name)
+                            && !template.lifetime_params.is_empty()
+                        {
+                            return Err(Diagnostic::at(
+                                (*struct_span).into(),
+                                format!(
+                                    "struct `{name}` expects {} lifetime argument(s), got 0",
+                                    template.lifetime_params.len()
+                                ),
+                            ));
+                        }
                         let arguments = type_arguments
                             .iter()
                             .cloned()
