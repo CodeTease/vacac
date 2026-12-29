@@ -353,3 +353,32 @@ fn value_loop_breaks_must_be_typed_and_bare_breaks_stay_statement_loop_only() {
         "value-producing loop must contain a `break` with a value",
     );
 }
+
+#[test]
+fn empty_parentheses_patterns_are_rejected() {
+    assert_compile_error(
+        "fn main() -> i64 { let x() = 5; x }\n",
+        "empty-parens-let-binding",
+        "at least one enum payload pattern",
+    );
+    assert_compile_error(
+        "fn main() -> i64 { match 1 { x() => { x } } }\n",
+        "empty-parens-match-binding",
+        "at least one enum payload pattern",
+    );
+    assert_compile_error(
+        "fn main() -> i64 { let None() = 5; 0 }\n",
+        "empty-parens-none-binding",
+        "at least one enum payload pattern",
+    );
+    assert_compile_error(
+        "fn main() -> i64 { let v = Some(1); match v { Some(x) => { x }, None() => { 0 } } }\n",
+        "empty-parens-none-arm",
+        "at least one enum payload pattern",
+    );
+    assert_compile_error(
+        "struct S { f: i64 }\nfn main() -> i64 { let s = S { f: 1 }; match s { S { f: x() } => { x } } }\n",
+        "empty-parens-struct-field",
+        "at least one enum payload pattern",
+    );
+}
