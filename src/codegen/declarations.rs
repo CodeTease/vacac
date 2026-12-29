@@ -23,8 +23,10 @@ impl<'ctx> Codegen<'ctx> {
                     "memset",
                     "qsort",
                     "fprintf",
+                    "__fprintf_chk",
                     "stderr",
                     "__assert_fail",
+                    "__stack_chk_fail",
                 ],
                 "the precise GC runtime",
             )?;
@@ -76,6 +78,13 @@ impl<'ctx> Codegen<'ctx> {
                     .to_str()
                     .is_ok_and(|name| name.starts_with("vaca_std_"))
         });
+        if needs_native_stdlib {
+            // `runtime/stdlib.c` is compiled with stack protection, so the
+            // object references `__stack_chk_fail` even when the program
+            // itself never smashes a canary.
+            codegen
+                .reject_runtime_libc_collisions(&["__stack_chk_fail"], "the standard library")?;
+        }
         Ok((codegen.module, needs_native_stdlib))
     }
 

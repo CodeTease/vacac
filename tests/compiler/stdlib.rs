@@ -359,6 +359,58 @@ fn standard_library_rejects_errno_location_name_collisions() {
 }
 
 #[test]
+fn precise_gc_runtime_toolchain_symbol_collisions_are_rejected() {
+    for source in [
+        "fn __fprintf_chk(a: i64, b: i64, c: i64, d: i64) -> i64 { 0 }\nfn main() -> i64 { 0 }\n",
+        "fn __stack_chk_fail() -> unit { () }\nfn main() -> i64 { 0 }\n",
+    ] {
+        let (dir, compile) = run_compiler_with_args(
+            source,
+            "gc-toolchain-symbol-collision",
+            &["--gc=precise", "--check"],
+        );
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        assert!(!compile.status.success(), "compiler unexpectedly succeeded");
+        assert!(
+            stderr.contains("conflicts with a C library function used by the precise GC runtime"),
+            "expected collision diagnostic, got:\n{stderr}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    let (dir, compile) = run_compiler_with_args(
+        "extern \"C\" fn __fprintf_chk(a: i64, b: i64, c: i64, d: i64) -> i64;\nfn main() -> i64 { 0 }\n",
+        "gc-toolchain-extern-collision",
+        &["--gc=precise", "--check"],
+    );
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success(), "compiler unexpectedly succeeded");
+    assert!(
+        stderr.contains("extern function `__fprintf_chk` conflicts with a C library function used by the precise GC runtime"),
+        "expected collision diagnostic, got:\n{stderr}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn standard_library_stack_chk_fail_collision_is_rejected_with_native_stdlib() {
+    let source = "use std::fs::read_dir;\nfn __stack_chk_fail() -> unit { () }\nfn main() -> i64 { match read_dir(\"/tmp\") { Ok(_) => { 0 }, Err(_) => { 1 } } }\n";
+    let (dir, compile) = run_compiler_with_args(
+        source,
+        "stdlib-stack-chk-fail-collision",
+        &["--gc=off", "--check"],
+    );
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(!compile.status.success(), "compiler unexpectedly succeeded");
+    assert!(
+        stderr.contains(
+            "function `__stack_chk_fail` conflicts with a C library function used by the standard library"
+        ),
+        "expected collision diagnostic, got:\n{stderr}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn standard_library_math_rejects_pow_library_name_collisions() {
     assert_compile_error(
         "use std::math::sqrt;\nfn pow(base: f64, exponent: f64) -> f64 { base + exponent }\nfn main() -> i64 { if sqrt(4.0) == 2.0 { 0 } else { 1 } }\n",

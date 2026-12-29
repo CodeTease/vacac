@@ -287,6 +287,8 @@ fn is_reserved_alias(name: &str) -> bool {
             | "realloc"
             | "vaca_vec_new"
             | "vaca_vec_push"
+            | "vaca_vec_reserve"
+            | "vaca_vec_truncate"
             | "Weak"
             | "Self"
     ) || crate::ast::is_std_intrinsic(name)

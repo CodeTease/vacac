@@ -75,6 +75,8 @@ pub(super) fn monomorphize(
         "realloc",
         "vaca_vec_new",
         "vaca_vec_push",
+        "vaca_vec_reserve",
+        "vaca_vec_truncate",
     ];
     for function in program
         .functions
