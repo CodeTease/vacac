@@ -541,4 +541,34 @@ fn lifetime_argument_arity_is_validated_for_aggregate_types() {
         "generics-lifetime-arity-extra-on-array-element",
         "expects 1 lifetime argument(s), got 2",
     );
+    assert_compile_error(
+        "struct Pair<'a, T> { value: T }\nfn main() -> i64 { let p: Pair<'static, i64> = Pair::<i64> { value: 1 }; p.value - 1 }",
+        "generics-lifetime-arity-missing-turbofish-with-expected-struct",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "enum Wrap<'a, T> { A(T), B }\nfn main() -> i64 { let w = Wrap::<i64>::B; 0 }",
+        "generics-lifetime-arity-missing-enum-variant-turbofish",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "enum Wrap<'a, T> { A(T), B }\nfn main() -> i64 { const b: i64 = 1; let w: Wrap<'static, i64> = Wrap::<i64>::A(1); 0 }",
+        "generics-lifetime-arity-missing-enum-variant-turbofish-with-expected",
+        "expects 1 lifetime argument(s), got 0",
+    );
+    assert_compile_error(
+        "struct Span<'a> { x: &'a i64 }\nstruct Holder<T> { s: Span<'static, 'static>, v: T }\nfn main() -> i64 { 0 }",
+        "generics-lifetime-arity-extra-lifetime-only-in-generic-struct-field",
+        "expects 1 lifetime argument(s), got 2",
+    );
+    assert_compile_error(
+        "struct Span<'a> { x: &'a i64 }\nfn f<T>(s: Span<'static, 'static>) -> i64 { 0 }\nfn main() -> i64 { f::<i64>(0); 0 }",
+        "generics-lifetime-arity-extra-lifetime-only-generic-function-param",
+        "expects 1 lifetime argument(s), got 2",
+    );
+    assert_compile_error(
+        "enum Maybe<'a> { Some(&'a i64), None }\nfn f<T>(s: Maybe<'static, 'static>) -> i64 { 0 }\nfn main() -> i64 { f::<i64>(Maybe::None); 0 }",
+        "generics-lifetime-arity-extra-lifetime-only-enum-generic-function-param",
+        "expects 1 lifetime argument(s), got 2",
+    );
 }
