@@ -89,7 +89,7 @@ impl<'ctx> Codegen<'ctx> {
         Diagnostic,
     > {
         match expr {
-            Expr::Variable(name, _) if name == root_name => {
+            Expr::Variable(name, _, _) if name == root_name => {
                 Ok((root_pointer, root_type, Vec::new(), None))
             }
             Expr::Unary {
@@ -626,7 +626,7 @@ impl<'ctx> Codegen<'ctx> {
                         "assignment target must start with a variable".to_string(),
                     )
                 })?;
-                if matches!(target, Expr::Variable(_, _))
+                if matches!(target, Expr::Variable(_, _, _))
                     && self.lookup_local(name).is_some_and(|local| {
                         matches!(
                             local.ty,
@@ -746,7 +746,7 @@ impl<'ctx> Codegen<'ctx> {
         root_type: ValueType,
     ) -> Result<bool, Diagnostic> {
         match expr {
-            Expr::Variable(name, _) if name == root_name => Ok(false),
+            Expr::Variable(name, _, _) if name == root_name => Ok(false),
             Expr::Field { value, .. } => self.place_mutates_vector(value, root_name, root_type),
             Expr::Index { array, .. } => {
                 let array_type = self.place_expression_type(array, root_name, root_type)?;
@@ -767,7 +767,7 @@ impl<'ctx> Codegen<'ctx> {
         root_type: ValueType,
     ) -> Result<ValueType, Diagnostic> {
         match expr {
-            Expr::Variable(name, _) if name == root_name => Ok(root_type),
+            Expr::Variable(name, _, _) if name == root_name => Ok(root_type),
             Expr::Field { value, name, span } => {
                 let ValueType::Struct(struct_id) =
                     self.place_expression_type(value, root_name, root_type)?
@@ -803,7 +803,7 @@ impl<'ctx> Codegen<'ctx> {
 
 fn codegen_assignment_root(expr: &Expr) -> Option<&str> {
     match expr {
-        Expr::Variable(name, _) => Some(name),
+        Expr::Variable(name, _, _) => Some(name),
         Expr::Field { value, .. } => codegen_assignment_root(value),
         Expr::Index { array, .. } => codegen_assignment_root(array),
         Expr::Unary {

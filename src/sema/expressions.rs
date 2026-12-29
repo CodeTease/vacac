@@ -178,7 +178,7 @@ impl Checker {
                 self.reject_overlapping_checked_components(&component_exprs)?;
                 Ok(self.tuple_type(types))
             }
-            Expr::Variable(name, span) => {
+            Expr::Variable(name, span, _) => {
                 self.reject_mutably_borrowed(name, *span)?;
                 if let Some((_, ty)) = self.lookup_local_with_scope(name) {
                     self.record_capture_use(name, *span)?;
@@ -982,7 +982,7 @@ impl Checker {
                     .flatten()
                     .and_then(|name| self.signatures.get(&name).cloned())
                 else {
-                    let callee_expr = Expr::Variable(name.clone(), *span);
+                    let callee_expr = Expr::Variable(name.clone(), *span, Vec::new());
                     let callee = self.check_expr(&callee_expr, false)?;
                     let ValueType::Function(function_id) = callee else {
                         return Err(at(*span, format!("unknown function `{name}`")));
@@ -1019,7 +1019,7 @@ impl Checker {
                             value,
                             ..
                         } = arg
-                            && let Expr::Variable(source, source_span) = value.as_ref()
+                            && let Expr::Variable(source, source_span, _) = value.as_ref()
                         {
                             let borrow_place = self.borrow_place(value, *source_span)?;
                             let candidates = self.mutably_borrowed_candidates(&borrow_place);

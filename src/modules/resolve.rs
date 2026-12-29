@@ -1311,16 +1311,26 @@ impl<'a> Resolver<'a> {
                     }
                 }
             }
-            Expr::Variable(name, span) => {
+            Expr::Variable(name, span, type_arguments) => {
                 if self.is_local(name) {
+                    if !type_arguments.is_empty() {
+                        return Err(Diagnostic::at(
+                            (*span).into(),
+                            "explicit type arguments are not supported on a value path",
+                        ));
+                    }
                     return Ok(());
+                }
+                let mut arguments = type_arguments.clone();
+                for argument in &mut arguments {
+                    resolve_type(argument, self.module, *span, self.scope)?;
                 }
                 if is_std_module(self.module)
                     && let Some((enum_name, variant_name)) = prelude_variant(name)
                 {
                     *expr = Expr::Variant {
                         enum_name: enum_name.into(),
-                        type_arguments: Vec::new(),
+                        type_arguments: arguments.clone(),
                         variant_name: variant_name.into(),
                         payload: None,
                         span: *span,
@@ -1333,7 +1343,7 @@ impl<'a> Resolver<'a> {
                     let (enum_name, variant_name) = (enum_name.to_owned(), variant_name.to_owned());
                     *expr = Expr::Variant {
                         enum_name,
-                        type_arguments: Vec::new(),
+                        type_arguments: arguments.clone(),
                         variant_name,
                         payload: None,
                         span: *span,
@@ -1345,7 +1355,7 @@ impl<'a> Resolver<'a> {
                 {
                     *expr = Expr::Variant {
                         enum_name: enum_name.into(),
-                        type_arguments: Vec::new(),
+                        type_arguments: arguments.clone(),
                         variant_name: variant_name.into(),
                         payload: None,
                         span: *span,
@@ -1367,6 +1377,12 @@ impl<'a> Resolver<'a> {
                     {
                         *name = root_value_identity(&symbol.qualified, &symbol.module, symbol.kind);
                     }
+                    if !arguments.is_empty() {
+                        return Err(Diagnostic::at(
+                            (*span).into(),
+                            "explicit type arguments are not supported on a value path",
+                        ));
+                    }
                     return Ok(());
                 }
                 // Resolve a complete value path before probing its prefix as an enum.
@@ -1377,6 +1393,12 @@ impl<'a> Resolver<'a> {
                     .is_some_and(|symbol| matches!(symbol.kind, "function" | "global"))
                 {
                     *name = resolve_reference(name, self.module, *span, self.scope)?;
+                    if !arguments.is_empty() {
+                        return Err(Diagnostic::at(
+                            (*span).into(),
+                            "explicit type arguments are not supported on a value path",
+                        ));
+                    }
                     return Ok(());
                 }
                 if let Some((enum_name, variant_name)) = name.rsplit_once("::") {
@@ -1390,7 +1412,7 @@ impl<'a> Resolver<'a> {
                     {
                         *expr = Expr::Variant {
                             enum_name: resolved_enum,
-                            type_arguments: Vec::new(),
+                            type_arguments: arguments.clone(),
                             variant_name: variant_name.to_owned(),
                             payload: None,
                             span: *span,
@@ -1398,7 +1420,13 @@ impl<'a> Resolver<'a> {
                         return Ok(());
                     }
                 }
-                if let Expr::Variable(name, span) = expr {
+                if !arguments.is_empty() {
+                    return Err(Diagnostic::at(
+                        (*span).into(),
+                        "explicit type arguments are not supported on a value path",
+                    ));
+                }
+                if let Expr::Variable(name, span, _) = expr {
                     *name = resolve_reference(name, self.module, *span, self.scope)?;
                 }
             }

@@ -102,7 +102,7 @@ impl Checker {
         expr: &Expr,
     ) -> Result<Option<ReferenceProvenance>, Diagnostic> {
         match expr {
-            Expr::Variable(name, span) => {
+            Expr::Variable(name, span, _) => {
                 if let Some((scope, _)) = self.lookup_local_with_scope(name) {
                     return Ok(self.reference_origins.get(&(scope, name.clone())).cloned());
                 }
@@ -3111,7 +3111,7 @@ impl Checker {
             projections: &mut Vec<BorrowProjection>,
         ) -> Option<String> {
             match expr {
-                Expr::Variable(name, _) => Some(name.clone()),
+                Expr::Variable(name, _, _) => Some(name.clone()),
                 Expr::Field { value, name, .. } => {
                     let root = collect_projections(value, projections)?;
                     projections.push(BorrowProjection::Field(name.clone()));
@@ -3154,7 +3154,7 @@ impl Checker {
 
     pub(super) fn direct_local_place_root(expr: &Expr) -> Option<&str> {
         match expr {
-            Expr::Variable(name, _) => Some(name),
+            Expr::Variable(name, _, _) => Some(name),
             Expr::Field { value, .. } => Self::direct_local_place_root(value),
             Expr::Index { array, .. } => Self::direct_local_place_root(array),
             _ => None,
@@ -3485,7 +3485,7 @@ pub(super) fn span_of_expr(expr: &Expr) -> Span {
         Expr::Integer(_, span)
         | Expr::Float32(_, span)
         | Expr::Float(_, span)
-        | Expr::Variable(_, span)
+        | Expr::Variable(_, span, _)
         | Expr::Call { span, .. }
         | Expr::TraitCall { span, .. }
         | Expr::CallValue { span, .. }
@@ -3511,7 +3511,7 @@ pub(super) fn span_of_expr(expr: &Expr) -> Span {
 
 pub(super) fn assignment_root(expr: &Expr) -> Option<&str> {
     match expr {
-        Expr::Variable(name, _) => Some(name),
+        Expr::Variable(name, _, _) => Some(name),
         Expr::Field { value, .. } => assignment_root(value),
         Expr::Index { array, .. } => assignment_root(array),
         Expr::Unary {

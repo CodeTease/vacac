@@ -347,7 +347,7 @@ pub enum Expr {
     Unit(Span),
     Tuple(Vec<Expr>, Span),
     Array(Vec<Expr>, Span),
-    Variable(String, Span),
+    Variable(String, Span, Vec<Type>),
     Index {
         array: Box<Expr>,
         index: Box<Expr>,

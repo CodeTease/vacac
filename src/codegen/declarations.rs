@@ -179,7 +179,7 @@ impl<'ctx> Codegen<'ctx> {
         if let Some((reference, mut projections)) =
             super::expressions::codegen_reborrow_parts(expression)
         {
-            let Expr::Variable(name, _) = reference else {
+            let Expr::Variable(name, _, _) = reference else {
                 return Some(MutableReferenceOrigin::Unknown);
             };
             let local = self.lookup_local(name)?;
@@ -221,7 +221,7 @@ impl<'ctx> Codegen<'ctx> {
                         }),
                 )
             }
-            Expr::Variable(name, _) => {
+            Expr::Variable(name, _, _) => {
                 let local = self.lookup_local(name)?;
                 if !matches!(local.ty, ValueType::MutableReference(_)) {
                     return None;

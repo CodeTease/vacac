@@ -309,7 +309,7 @@ impl Checker {
     fn locate_place(&self, expr: &Expr) -> OwnedPlace {
         fn collect(expr: &Expr) -> OwnedPlace {
             match expr {
-                Expr::Variable(name, _) => OwnedPlace::Local {
+                Expr::Variable(name, _, _) => OwnedPlace::Local {
                     scope: 0,
                     name: name.clone(),
                     path: Vec::new(),

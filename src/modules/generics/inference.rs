@@ -238,7 +238,7 @@ impl Specializer {
             Expr::String(..) => Some(Type::Str),
             Expr::Null { ty, .. } => Some(ty.clone()),
             Expr::Unit(..) => Some(Type::Unit),
-            Expr::Variable(name, _) => {
+            Expr::Variable(name, _, _) => {
                 if let Some(ty) = variables.get(name) {
                     return Some(ty.clone());
                 }
