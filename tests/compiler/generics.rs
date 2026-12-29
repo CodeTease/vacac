@@ -459,3 +459,14 @@ fn contextual_expected_type_supplies_arguments_for_lifetime_parameterized_enum()
     );
     assert_eq!(result.status.code(), Some(0));
 }
+
+#[test]
+fn reserved_runtime_names_reject_generic_functions() {
+    for name in ["vaca_vec_reserve", "vaca_vec_truncate"] {
+        assert_compile_error(
+            &format!("fn {name}<T>(x: T) -> T {{ x }}\nfn main() -> i64 {{ 0 }}\n"),
+            &format!("generics-reserved-{name}"),
+            &format!("`{name}` is a reserved compiler/runtime name"),
+        );
+    }
+}
