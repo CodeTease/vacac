@@ -94,10 +94,11 @@ impl Parser {
     pub(super) fn parse_prefix(&mut self) -> Result<Expr, Diagnostic> {
         if self.at(&TokenKind::Less) {
             let start = self.advance().clone();
+            self.type_list_depth += 1;
             let self_type = self.parse_type()?;
             self.consume(&TokenKind::As, "`as` in qualified trait call")?;
             let trait_ref = self.parse_trait_ref()?;
-            self.consume_type_greater()?;
+            self.close_type_list("the qualified trait call")?;
             self.consume(&TokenKind::DoubleColon, "`::` after qualified trait")?;
             let function_name = self.take_ident("trait function name")?;
             let type_arguments = if self.at(&TokenKind::DoubleColon)
@@ -226,9 +227,11 @@ impl Parser {
             TokenKind::Null => {
                 self.consume(&TokenKind::DoubleColon, "`::` after `null`")?;
                 self.consume(&TokenKind::Less, "`<` after `null::`")?;
+                self.type_list_depth += 1;
                 let ty = self.parse_type()?;
                 self.consume_type_greater()?;
-                if self.type_close_debt > 0 {
+                self.type_list_depth = self.type_list_depth.saturating_sub(1);
+                if self.type_close_debt > 0 && self.type_list_depth == 0 {
                     self.type_close_debt = 0;
                     let close = self.previous();
                     let span = Span {
@@ -536,6 +539,7 @@ impl Parser {
                 "at least one generic type argument",
             ));
         }
+        self.type_list_depth += 1;
         loop {
             arguments.push(self.parse_type()?);
             if self.type_close_debt > 0 {
@@ -545,7 +549,7 @@ impl Parser {
                 break;
             }
         }
-        self.consume_type_greater()?;
+        self.close_type_list("the generic type arguments")?;
         Ok(arguments)
     }
 
@@ -585,8 +589,13 @@ impl Parser {
                     }
                 }
                 TokenKind::ShiftRight => {
-                    let Some(next_depth) = depth.checked_sub(2) else {
-                        return false;
+                    let next_depth = if depth >= 2 {
+                        depth - 2
+                    } else {
+                        let Some(remaining) = depth.checked_sub(1) else {
+                            return false;
+                        };
+                        remaining
                     };
                     depth = next_depth;
                     if depth == 0 {

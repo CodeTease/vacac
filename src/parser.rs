@@ -32,6 +32,7 @@ pub struct Parser {
     module: String,
     suppress_struct_literal: bool,
     type_close_debt: usize,
+    type_list_depth: usize,
     type_parameters: HashSet<String>,
     lifetime_parameters: HashSet<String>,
     self_type_allowed: bool,
@@ -82,6 +83,7 @@ impl Parser {
             module,
             suppress_struct_literal: false,
             type_close_debt: 0,
+            type_list_depth: 0,
             type_parameters: HashSet::default(),
             lifetime_parameters: HashSet::default(),
             self_type_allowed: false,
@@ -271,6 +273,7 @@ impl Parser {
                 self.lifetime_parameters.clear();
                 self.self_type_allowed = false;
                 self.type_close_debt = 0;
+                self.type_list_depth = 0;
                 return;
             }
 
@@ -290,6 +293,7 @@ impl Parser {
         self.lifetime_parameters.clear();
         self.self_type_allowed = false;
         self.type_close_debt = 0;
+        self.type_list_depth = 0;
     }
 
     pub(super) fn report(&mut self, diagnostic: Diagnostic) {
@@ -297,6 +301,8 @@ impl Parser {
     }
 
     pub(super) fn synchronize_statement(&mut self) {
+        self.type_close_debt = 0;
+        self.type_list_depth = 0;
         let mut braces = 0usize;
         let mut parentheses = 0usize;
         let mut brackets = 0usize;
@@ -330,6 +336,8 @@ impl Parser {
     }
 
     pub(super) fn synchronize_match_arm(&mut self) {
+        self.type_close_debt = 0;
+        self.type_list_depth = 0;
         let start = self.current;
         let mut braces = 0usize;
         let mut parentheses = 0usize;
@@ -437,7 +445,7 @@ impl Parser {
     /// list. At the outermost generic parameter list there is no enclosing list,
     /// so debt left over means the source contained a stray `>`.
     pub(super) fn reject_extra_type_close(&mut self, context: &str) -> Result<(), Diagnostic> {
-        if self.type_close_debt > 0 {
+        if self.type_close_debt > 0 && self.type_list_depth == 0 {
             self.type_close_debt = 0;
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
@@ -445,6 +453,15 @@ impl Parser {
             ));
         }
         Ok(())
+    }
+
+    /// Close one generic argument list. Debt left over once every enclosing
+    /// list has closed means the source contained a stray `>`.
+    pub(super) fn close_type_list(&mut self, context: &str) -> Result<(), Diagnostic> {
+        let closed = self.consume_type_greater();
+        self.type_list_depth = self.type_list_depth.saturating_sub(1);
+        closed?;
+        self.reject_extra_type_close(context)
     }
 
     /// Bound recursive syntax so untrusted input cannot exhaust the compiler's

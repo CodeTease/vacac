@@ -391,3 +391,41 @@ fn multibyte_escape_characters_get_a_two_column_span() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn stray_extra_greater_after_generic_types_is_rejected_at_its_own_location() {
+    for (source, name, diagnostic) in [
+        (
+            "fn main() -> i64 { let x: Vec<i64>> = vec_new(); 0 }\n",
+            "stray-greater-vector",
+            "unexpected `>` after the vector type",
+        ),
+        (
+            "trait T { fn f(x: i64) -> i64; }\nimpl T for i64 { fn f(x: i64) -> i64 { x } }\nfn main() -> i64 { <i64 as T>>::f(1) }\n",
+            "stray-greater-qualified-trait",
+            "unexpected `>` after the qualified trait call",
+        ),
+        (
+            "fn identity<T>(x: T) -> T { x }\nfn main() -> i64 {\n    let a = identity::<i64>>(1);\n    let v: Vec<i64> = vec_new();\n    a\n}\n",
+            "stray-greater-expression-type-arguments",
+            "unexpected `>` after the generic type arguments",
+        ),
+        (
+            "trait Foo<T> {}\nimpl Foo<i64>> for i64 {}\nfn main() -> i64 { 0 }\n",
+            "stray-greater-trait-type-arguments",
+            "unexpected `>` after the trait type arguments",
+        ),
+        (
+            "fn main() -> i64 { let w: Weak<i64>> = weak_new(); 0 }\n",
+            "stray-greater-weak",
+            "unexpected `>` after the weak pointer type",
+        ),
+        (
+            "struct Box<T> { value: T }\nfn main() -> i64 { let b = Box<i64>> { value: 1 }; 0 }\n",
+            "stray-greater-struct-type-arguments",
+            "unexpected `>` after the generic type arguments",
+        ),
+    ] {
+        assert_compile_error(source, name, diagnostic);
+    }
+}

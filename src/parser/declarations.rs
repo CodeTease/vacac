@@ -722,14 +722,16 @@ impl Parser {
             }
             if first == "Weak" {
                 self.consume(&TokenKind::Less, "`<` after `Weak`")?;
+                self.type_list_depth += 1;
                 let inner = self.parse_type()?;
-                self.consume_type_greater()?;
+                self.close_type_list("the weak pointer type")?;
                 return Ok(Type::Weak(Box::new(inner)));
             }
             if first == "Vec" {
                 self.consume(&TokenKind::Less, "`<` after `Vec`")?;
+                self.type_list_depth += 1;
                 let element = self.parse_type()?;
-                self.consume_type_greater()?;
+                self.close_type_list("the vector type")?;
                 return Ok(Type::Vector(Box::new(element)));
             }
             let mut segments = vec![first];
@@ -738,6 +740,7 @@ impl Parser {
             }
             let name = segments.join("::");
             if self.take(&TokenKind::Less) {
+                self.type_list_depth += 1;
                 let mut arguments = Vec::new();
                 if self.at(&TokenKind::Greater) || self.at(&TokenKind::ShiftRight) {
                     return Err(unexpected(
@@ -775,7 +778,7 @@ impl Parser {
                         break;
                     }
                 }
-                self.consume_type_greater()?;
+                self.close_type_list("the generic type arguments")?;
                 Ok(Type::Applied(name, arguments))
             } else {
                 Ok(Type::Named(name))
@@ -863,6 +866,7 @@ impl Parser {
         if !self.take(&TokenKind::Less) {
             return Ok(Vec::new());
         }
+        self.type_list_depth += 1;
         let mut parameters = Vec::new();
         loop {
             let token = self.peek().clone();
@@ -899,8 +903,7 @@ impl Parser {
                 return Err(unexpected(self.peek(), "generic parameter after `,`"));
             }
         }
-        self.consume_type_greater()?;
-        self.reject_extra_type_close("the generic parameter list")?;
+        self.close_type_list("the generic parameter list")?;
         Ok(parameters)
     }
 
@@ -926,6 +929,7 @@ impl Parser {
         }
         let mut type_arguments = Vec::new();
         if self.take(&TokenKind::Less) {
+            self.type_list_depth += 1;
             if self.at(&TokenKind::Greater) || self.at(&TokenKind::ShiftRight) {
                 return Err(unexpected(
                     self.peek(),
@@ -944,7 +948,7 @@ impl Parser {
                     break;
                 }
             }
-            self.consume_type_greater()?;
+            self.close_type_list("the trait type arguments")?;
         }
         Ok(TraitRef {
             name: segments.join("::"),
@@ -966,6 +970,7 @@ impl Parser {
         if !self.take(&TokenKind::Less) {
             return Ok((Vec::new(), Vec::new()));
         }
+        self.type_list_depth += 1;
         let mut type_parameters: Vec<GenericParam> = Vec::new();
         let mut lifetime_parameters = Vec::new();
         loop {
@@ -1052,8 +1057,7 @@ impl Parser {
                 ));
             }
         }
-        self.consume_type_greater()?;
-        self.reject_extra_type_close("the generic parameter list")?;
+        self.close_type_list("the generic parameter list")?;
         let names = type_parameters
             .iter()
             .map(|parameter| parameter.name.clone())
