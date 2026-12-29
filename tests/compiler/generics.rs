@@ -484,3 +484,12 @@ fn explicit_type_arguments_on_non_call_paths_are_checked_or_rejected() {
         "explicit type arguments are not supported on a value path",
     );
 }
+
+#[test]
+fn explicit_type_arguments_on_non_generic_enum_variants_are_rejected() {
+    assert_compile_error(
+        "enum Plain { A }\nfn main() -> i64 { let x = Plain::<i64>::A; 0 }",
+        "generics-non-generic-enum-type-arguments-local-enum",
+        "is not generic; explicit type arguments are not supported",
+    );
+}

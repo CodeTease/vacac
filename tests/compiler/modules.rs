@@ -1339,3 +1339,24 @@ fn cross_module_enum_variant_paths_carry_explicit_type_arguments() {
     assert_eq!(run.status.code(), Some(0));
     let _ = fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn imported_non_generic_enum_variant_rejects_explicit_type_arguments() {
+    let (directory, compile) = module_project(
+        "imported-non-generic-variant-type-arguments",
+        "mod m;\nuse m::Plain::A;\nfn main() -> i64 { let x = A::<i64>; 0 }\n",
+        &[("m.vca", "pub enum Plain { A }\n")],
+    );
+    assert!(
+        !compile.status.success(),
+        "compiler unexpectedly accepted explicit type arguments on a non-generic variant: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&compile.stderr)
+            .contains("is not generic; explicit type arguments are not supported"),
+        "unexpected diagnostic: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let _ = fs::remove_dir_all(&directory);
+}
