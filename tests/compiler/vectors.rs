@@ -408,3 +408,22 @@ fn legacy_vector_runtime_symbol_names_are_reserved() {
         "C symbol `vaca_vec_truncate` conflicts with a reserved compiler/runtime symbol",
     );
 }
+
+#[test]
+fn vector_index_reads_operand_vector_when_index_rebinds_local() {
+    let result = compile_and_run(
+        r#"
+        fn main() -> i64 {
+            let a: Vec<i64> = vec_new();
+            vec_push(a, 10);
+            let b: Vec<i64> = vec_new();
+            vec_push(b, 20);
+            print_i64(a[if true { a = b; 0 } else { 0 }]);
+            0
+        }
+        "#,
+        "vector-index-operand-before-index-rebind",
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "10\n");
+}

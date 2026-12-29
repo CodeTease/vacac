@@ -204,8 +204,10 @@ impl<'ctx> Codegen<'ctx> {
                 let (array_pointer, array_type, mut steps, mutability) =
                     self.plan_place_path(array, root_name, root_pointer, root_type)?;
                 if let ValueType::Vector(vector_id) = array_type {
-                    let index_value = self.emit_expression(index)?;
-                    let index_value = self.expect_i64(index_value, "vector index", *span)?;
+                    // Load the vector handle before the index expression runs:
+                    // evaluating the index can rebind the local that owns this
+                    // slot, and the access must use the vector value present
+                    // when the array operand was evaluated.
                     let array_pointer =
                         self.refresh_place_base(array_pointer, root_pointer, root_type, &steps)?;
                     let handle = self
@@ -223,6 +225,8 @@ impl<'ctx> Codegen<'ctx> {
                         value: Some(handle.into()),
                         ty: array_type,
                     })?;
+                    let index_value = self.emit_expression(index)?;
+                    let index_value = self.expect_i64(index_value, "vector index", *span)?;
                     let header_type = self.context.struct_type(
                         &[
                             self.context.ptr_type(AddressSpace::default()).into(),
