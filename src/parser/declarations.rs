@@ -681,7 +681,10 @@ impl Parser {
             Ok(Type::F64)
         } else if self.take(&TokenKind::Bool) {
             Ok(Type::Bool)
-        } else if self.take(&TokenKind::Str) {
+        } else if matches!(&self.peek().kind, TokenKind::Str)
+            && !matches!(&self.peek_n(1).kind, TokenKind::DoubleColon)
+        {
+            self.advance();
             Ok(Type::Str)
         } else if self.take(&TokenKind::Unit) {
             Ok(Type::Unit)
@@ -700,8 +703,11 @@ impl Parser {
             };
             self.consume(&TokenKind::RBracket, "`]`")?;
             Ok(Type::Array(Box::new(element), length))
-        } else if matches!(&self.peek().kind, TokenKind::Ident(_)) {
-            let first = self.take_ident("type name")?;
+        } else if matches!(&self.peek().kind, TokenKind::Ident(_))
+            || (matches!(&self.peek().kind, TokenKind::Str)
+                && matches!(&self.peek_n(1).kind, TokenKind::DoubleColon))
+        {
+            let first = self.take_path_segment("type name")?;
             if first == "Self" {
                 if !self.self_type_allowed {
                     return Err(Diagnostic::at(
@@ -728,7 +734,7 @@ impl Parser {
             }
             let mut segments = vec![first];
             while self.take(&TokenKind::DoubleColon) {
-                segments.push(self.take_ident("type name after `::`")?);
+                segments.push(self.take_path_segment("type name after `::`")?);
             }
             let name = segments.join("::");
             if self.take(&TokenKind::Less) {
