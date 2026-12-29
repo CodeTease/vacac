@@ -384,3 +384,27 @@ fn invalid_vector_types_and_intrinsics_are_rejected() {
         "cannot assign to immutable binding `values`",
     );
 }
+
+#[test]
+fn legacy_vector_runtime_symbol_names_are_reserved() {
+    assert_compile_error(
+        "use std::vec::vec_reserve;\nfn vaca_vec_reserve(x: i64) -> i64 { x + 1 }\nfn main() -> i64 { let v: Vec<i64> = vec_new(); vec_reserve(v, 100); 0 }\n",
+        "vector-reserve-name-reserved",
+        "`vaca_vec_reserve` is a reserved compiler/runtime name",
+    );
+    assert_compile_error(
+        "fn vaca_vec_truncate(values: Vec<i64>, length: i64) -> unit { () }\nuse std::vec::vec_pop;\nfn main() -> i64 { let v: Vec<i64> = vec_new(); vec_push(v, 1); vec_pop(v); 0 }\n",
+        "vector-truncate-name-reserved",
+        "`vaca_vec_truncate` is a reserved compiler/runtime name",
+    );
+    assert_compile_error(
+        "extern \"C\" fn vaca_vec_reserve(x: i64) -> i64;\nfn main() -> i64 { 0 }\n",
+        "vector-reserve-extern-reserved",
+        "C symbol `vaca_vec_reserve` conflicts with a reserved compiler/runtime symbol",
+    );
+    assert_compile_error(
+        "extern \"C\" fn vaca_vec_truncate(x: i64) -> i64;\nfn main() -> i64 { 0 }\n",
+        "vector-truncate-extern-reserved",
+        "C symbol `vaca_vec_truncate` conflicts with a reserved compiler/runtime symbol",
+    );
+}

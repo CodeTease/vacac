@@ -30,6 +30,8 @@ impl Checker {
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
+                    | "vaca_vec_reserve"
+                    | "vaca_vec_truncate"
             ) || crate::ast::is_std_intrinsic(&global.name)
                 || global.name.starts_with("vaca_gc_")
                 || global.name.starts_with("vaca_std_")
@@ -166,6 +168,8 @@ impl Checker {
                     | "realloc"
                     | "vaca_vec_new"
                     | "vaca_vec_push"
+                    | "vaca_vec_reserve"
+                    | "vaca_vec_truncate"
             ) || crate::ast::is_std_intrinsic(&function.name)
                 || function.name.starts_with("vaca_gc_")
                 || function.name.starts_with("vaca_std_")
@@ -302,6 +306,8 @@ impl Checker {
             "realloc",
             "vaca_vec_new",
             "vaca_vec_push",
+            "vaca_vec_reserve",
+            "vaca_vec_truncate",
             "main",
         ];
         for function in &program.extern_functions {
