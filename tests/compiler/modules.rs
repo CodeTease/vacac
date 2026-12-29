@@ -1221,7 +1221,10 @@ fn nested_module_named_str_resolves_in_type_pattern_and_value_paths() {
     let (directory, compile) = module_project(
         "nested-module-named-str",
         "mod m;\nfn main() -> i64 { let x: m::str::T = m::str::T { b: 3 }; match x { m::str::T { b } => { b } } }\n",
-        &[("m/mod.vca", "mod str;\n"), ("m/str/mod.vca", "pub struct T { b: i64 }\n")],
+        &[
+            ("m/mod.vca", "mod str;\n"),
+            ("m/str/mod.vca", "pub struct T { b: i64 }\n"),
+        ],
     );
     assert!(
         compile.status.success(),

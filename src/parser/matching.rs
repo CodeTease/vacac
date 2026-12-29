@@ -107,10 +107,7 @@ impl Parser {
             if path.len() == 1 {
                 let name = path.pop().expect("path is non-empty");
                 if self.at(&TokenKind::RParen) {
-                    return Err(unexpected(
-                        self.peek(),
-                        "at least one enum payload pattern",
-                    ));
+                    return Err(unexpected(self.peek(), "at least one enum payload pattern"));
                 }
                 let mut bindings = Vec::new();
                 loop {
