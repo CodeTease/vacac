@@ -6,6 +6,113 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.2] - 2026-12-29
+
+This release fixes parser close tracking and raw-borrow parsing, `str` module
+paths in types and patterns, lifetime-argument arity checks for aggregates,
+explicit type arguments on value paths, stdlib shadowing through the synthetic
+prefix, unknown lifetime-applied impl targets, reserved runtime symbols,
+vector place capture in codegen, runtime object path escaping, and GC minor
+scheduling and tombstone accounting.
+
+### Fixed
+
+- A stray extra `>` after an applied generic type, trait reference, expression
+  type argument, or qualified trait call is rejected at its own location
+  instead of being silently accepted, where it could consume the closing `>`
+  of a later generic type. Open generic argument lists are tracked with a
+  depth counter and closed through one helper, leftover close debt is rejected
+  only when no enclosing list can still claim it, recovery synchronizers reset
+  debt and depth so leftover state cannot leak across statements, the generic
+  struct literal lookahead treats a `>>` with a single open list as one close
+  so the stray is reported before `{`, and a balanced null pointer type inside
+  enclosing arguments stops erroring.
+- The bounded-work minor collection fires when total work reaches or jumps
+  past `MINOR_WORK_LIMIT` instead of requiring it exactly, so operations that
+  add more than one work unit at once (weak slot creation, vector growth
+  remembering many slots) no longer skip over the limit and fall back to major
+  collections under high-budget small-object churn. The collection runs before
+  bulk jumps so the work never overshoots the bound while the minor stays
+  bounded, the unlinked young replacement buffer is passed as the protected
+  second root in vector-growth pre-jump minors, the trigger is gated on the
+  bounded path so a large persistent weak-slot registry cannot turn it into
+  repeated `request_major` cycles, and a jump that still overshoots after the
+  minor does not run a redundant collection.
+- Vector place handling captures the vector handle before the index expression
+  evaluates and keeps the planned handle across the assignment's right-hand
+  side: an index or right-hand side that rebinds the owning local no longer
+  reads or stores into the newly bound vector instead of the vector the
+  operand or target resolved to, while the index is still re-checked against
+  the captured handle's live header so clears and reallocations are caught.
+- Lifetime-argument arity is validated for applied aggregate types in type
+  resolution, generic declarations, specialization, constructor turbofish,
+  struct literals under an expected type, enum variant turbofish with and
+  without an expected type, and lifetime-only aggregates inside generic
+  declarations: extra or missing lifetime arguments are rejected instead of
+  silently accepted or dropped.
+- Explicit `::<...>` type arguments on value paths are carried to resolution
+  instead of discarded. Cross-module, imported, prelude, and qualified enum
+  variants resolve them so sema checks arity and types instead of silently
+  discarding them, a mismatched bare prelude variant fails against the
+  expected type, leftover arguments on paths that stay value paths (locals,
+  bare function values, qualified function/global references) are unsupported
+  at the path, variant names without parentheses and function values carrying
+  arguments must fail to compile instead of silently ignoring them, and
+  non-generic enum variants reject them with `is not generic; explicit type
+  arguments are not supported`.
+- A qualified path whose penultimate segment names a declared module is
+  parsed as a value path even when the segment matches an enum name
+  (including the always-present prelude `Option`/`Result`), mirroring the
+  import-shadow check, so bare value paths such as `Option::VALUE` reach the
+  value-path branch while explicit type arguments and qualified paths keep
+  naming the enum variant.
+- The synthetic `<stdlib>` prefix is never resolved against the filesystem:
+  `module_file_path` returns the flat synthetic path for a synthetic parent
+  without probing `is_file`, and `visit` rejects a synthetic path that is not
+  an exact embedded key before canonicalizing it, so a working-directory file
+  shadowing an embedded module (for example `<stdlib>/std/option/mod.vca`)
+  can no longer be loaded from disk instead of the embedded source, even when
+  no embedded module backs the path.
+- Impl targets that apply lifetime-only arguments to an undeclared type —
+  `Missing<'_>`, `MissingEnum<'_>`, `Vec<Missing<'_>>`, `std::vec::Missing<'_>`
+  — are rejected with `unknown type` instead of passing trait validation
+  while the same names are rejected bare.
+- `base_place` reusing a tombstone slot decrements `base_tombstones`, so
+  remove/place cycles no longer over-report dead slots and `base_insert` stops
+  rehashing prematurely once the stale count passes capacity / 4 even though
+  slots are actively reused.
+- User functions and globals named `vaca_vec_reserve` or `vaca_vec_truncate`
+  are rejected: the legacy `--gc=off` backend emits vector runtime helpers
+  under both names, and a user definition replaced the helper at link time,
+  breaking LLVM verification of the reserve call or making `vec_pop` and
+  truncation no-ops. Both names are reserved link symbols so extern C
+  declarations collide the same way, are rejected as import aliases alongside
+  `vaca_vec_new`/`vaca_vec_push`, and are enforced for generic functions.
+- User-defined `__fprintf_chk` and `__stack_chk_fail` are rejected as
+  collisions with the toolchain-generated fortified libc symbols the embedded
+  runtime objects reference: `__fprintf_chk` silenced the `VACA_GC_STATS`
+  summary and `__stack_chk_fail` replaced the runtime stack-smashing abort
+  path. `__stack_chk_fail` is rejected against the standard library exactly
+  when `needs_native_stdlib` links its stack-protected object, keeping the
+  reservation conditional like the other libc collisions.
+- Empty parentheses after a single-segment pattern name — `let x() = 5;`,
+  match arms such as `None()`, struct fields like `S { f: x() }` — are a
+  syntax error instead of an ordinary binding, matching multi-segment variant
+  patterns that already rejected empty payloads.
+- A module named `str` resolves in type annotations and match patterns the
+  same way it already did in expressions: `str` followed by `::` is a path
+  segment in types and patterns, every path segment reads through
+  `take_path_segment`, and match-arm recovery stops at a `str` pattern start
+  so follow-up diagnostics name `str` at the arm start instead of an
+  identifier inside the path.
+- `&raw` followed by an ordinary operand borrows a variable named `raw`: the
+  parser looks ahead for the `const` or `mut` that follows `&raw` in
+  raw-borrow syntax, and without it `raw` is an ordinary operand, so `&raw`,
+  `&mut raw`, and field projections of a variable named `raw` parse.
+- Runtime object paths (`vaca_stdlib.o`, `vaca_gc.o`) are passed through
+  `linker_argument` like every other linker input, so a relative `TMPDIR`
+  beginning with `-` no longer makes the linker treat them as options.
+
 ## [0.15.1] - 2026-12-28
 
 This release fixes standard-library pruning for trait and generic-bound
@@ -1069,6 +1176,7 @@ checks source in Rust and emits native Linux ELF executables through LLVM 23.
   Linux x86_64 binaries and `SHA256SUMS`.
 - Apache License 2.0.
 
+[0.15.2]: https://github.com/CodeTease/vacac/releases/tag/v0.15.2
 [0.15.1]: https://github.com/CodeTease/vacac/releases/tag/v0.15.1
 [0.15.0]: https://github.com/CodeTease/vacac/releases/tag/v0.15.0
 [0.14.0]: https://github.com/CodeTease/vacac/releases/tag/v0.14.0
