@@ -1989,13 +1989,37 @@ impl Checker {
                     .iter()
                     .all(|argument| matches!(argument, Type::Lifetime(_))) =>
             {
-                if let Some(index) = self.enum_ids.get(name) {
-                    ValueType::Enum(*index)
-                } else if let Some(index) = self.struct_ids.get(name) {
-                    ValueType::Struct(*index)
+                let resolved = if let Some(&index) = self.enum_ids.get(name) {
+                    Some((
+                        ValueType::Enum(index),
+                        self.enums[index].lifetime_params.len(),
+                    ))
+                } else if let Some(&index) = self.struct_ids.get(name) {
+                    Some((
+                        ValueType::Struct(index),
+                        self.structs[index].lifetime_params.len(),
+                    ))
                 } else {
+                    None
+                };
+                let Some((value, declared)) = resolved else {
                     return Err(at(span, format!("unknown type `{name}`")));
+                };
+                if arguments.len() != declared {
+                    let kind = if matches!(value, ValueType::Enum(_)) {
+                        "enum"
+                    } else {
+                        "struct"
+                    };
+                    return Err(at(
+                        span,
+                        format!(
+                            "{kind} `{name}` expects {declared} lifetime argument(s), got {}",
+                            arguments.len()
+                        ),
+                    ));
                 }
+                value
             }
             Type::Applied(name, _) => {
                 return Err(at(
