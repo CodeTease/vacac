@@ -491,7 +491,7 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    fn new_scanner(&mut self, kind: &str) -> FunctionValue<'ctx> {
+    pub(super) fn new_scanner(&mut self, kind: &str) -> FunctionValue<'ctx> {
         let label = format!("vaca.gc.{kind}.{}", self.next_gc_scanner_id);
         self.next_gc_scanner_id += 1;
         let ptr = self.context.ptr_type(AddressSpace::default());
@@ -554,6 +554,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
             | ValueType::Function(_) => {
                 let scan = self.new_scanner("scan");
                 builder.position_at_end(self.context.append_basic_block(scan, "entry"));

@@ -25,7 +25,8 @@ fn builtin_kind(name: &str) -> Option<LazyBuiltin> {
         "read_i64" => LazyBuiltin::ReadI64,
         "vaca_str_concat" => LazyBuiltin::StringConcat,
         "len" | "vec_new" | "vec_push" | "weak_new" | "weak_get" | "weak_is_alive"
-        | "__std_vec_truncate" | "__std_vec_reserve" => LazyBuiltin::Inline,
+        | "__std_vec_truncate" | "__std_vec_reserve" | "__std_task_spawn"
+        | "__std_task_block_on" | "__std_task_yield" | "__std_task_sleep" => LazyBuiltin::Inline,
         "__std_str_len"
         | "__std_str_cmp"
         | "__std_str_byte"

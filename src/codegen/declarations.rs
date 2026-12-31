@@ -61,6 +61,7 @@ impl<'ctx> Codegen<'ctx> {
                 }
             })?;
         }
+        codegen.emit_async_stubs(program)?;
         codegen.emit_c_main_wrapper(program)?;
         codegen.emit_pending_gc_frames()?;
         codegen.internalize_compiler_functions(program);
@@ -73,10 +74,9 @@ impl<'ctx> Codegen<'ctx> {
         // helpers with the same prefix have bodies instead.
         let needs_native_stdlib = codegen.module.get_functions().any(|function| {
             function.count_basic_blocks() == 0
-                && function
-                    .get_name()
-                    .to_str()
-                    .is_ok_and(|name| name.starts_with("vaca_std_"))
+                && function.get_name().to_str().is_ok_and(|name| {
+                    name.starts_with("vaca_std_") || name.starts_with("vaca_task_")
+                })
         });
         if needs_native_stdlib {
             // `runtime/stdlib.c` is compiled with stack protection, so the
@@ -117,6 +117,9 @@ impl<'ctx> Codegen<'ctx> {
             mutable_reference_type_ids: HashMap::default(),
             weak_types: Vec::new(),
             weak_type_ids: HashMap::default(),
+            future_types: Vec::new(),
+            future_type_ids: HashMap::default(),
+            async_functions: HashMap::default(),
             raw_pointer_types: Vec::new(),
             raw_pointer_type_ids: HashMap::default(),
             scopes: Vec::new(),
@@ -292,6 +295,7 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
             | ValueType::RawPointer(_) => {
                 Some(self.context.ptr_type(AddressSpace::default()).into())
             }
@@ -401,6 +405,10 @@ impl<'ctx> Codegen<'ctx> {
                     ));
                 }
                 self.mutable_reference_type(element)
+            }
+            Type::Future(element) => {
+                let result = self.resolve_type(element, span)?;
+                self.future_type(result)
             }
             Type::Weak(element) => {
                 let element = self.resolve_type(element, span)?;
@@ -554,6 +562,18 @@ impl<'ctx> Codegen<'ctx> {
         ValueType::Reference(index)
     }
 
+    pub(super) fn future_type(&mut self, result: ValueType) -> ValueType {
+        let index = if let Some(index) = self.future_type_ids.get(&result) {
+            *index
+        } else {
+            let index = self.future_types.len();
+            self.future_types.push(result);
+            self.future_type_ids.insert(result, index);
+            index
+        };
+        ValueType::Future(index)
+    }
+
     pub(super) fn mutable_reference_type(&mut self, element: ValueType) -> ValueType {
         let index = if let Some(index) = self.mutable_reference_type_ids.get(&element) {
             *index
@@ -656,6 +676,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -953,6 +974,7 @@ impl<'ctx> Codegen<'ctx> {
                     | Type::Reference(_, _)
                     | Type::MutableReference(_, _)
                     | Type::Weak(_)
+                    | Type::Future(_)
                     | Type::RawPointer(_, _) => {}
                     Type::Tuple(_) => {}
                     Type::F32 | Type::F64 => {}
@@ -1245,8 +1267,13 @@ impl<'ctx> Codegen<'ctx> {
                 .iter()
                 .map(|p| self.resolve_type(&p.ty, p.span))
                 .collect::<Result<_, _>>()?;
-            let ret: ValueType = self.resolve_type(&function.return_type, function.span)?;
-            if let Some(return_kind) = codegen_reference_kind(ret) {
+            let body_ret: ValueType = self.resolve_type(&function.return_type, function.span)?;
+            let ret = if function.is_async {
+                self.future_type(body_ret)
+            } else {
+                body_ret
+            };
+            if let Some(return_kind) = codegen_reference_kind(body_ret) {
                 let lifetime =
                     codegen_reference_lifetime(&function.return_type).ok_or_else(|| {
                         Diagnostic::at(
@@ -1309,6 +1336,14 @@ impl<'ctx> Codegen<'ctx> {
             self.mark_not_builtin(llvm_fn)?;
             c_symbols.insert(llvm_name.to_owned(), function.span);
             self.functions.insert(function.name.clone(), llvm_fn);
+            if function.is_async {
+                let body = self.module.add_function(
+                    &format!("vaca.async.body.{llvm_name}"),
+                    self.llvm_fn_type(&params, body_ret)?,
+                    Some(Linkage::Internal),
+                );
+                self.async_functions.insert(function.name.clone(), body);
+            }
             self.signatures.insert(function.name.clone(), (params, ret));
             if function.name == "main" {
                 if !function.params.is_empty() || ret != ValueType::I64 {

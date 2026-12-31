@@ -365,6 +365,22 @@ impl<'ctx> Codegen<'ctx> {
                 )
                 .map_err(|e| e.to_string())?;
         }
+        let task_init = self.task_runtime("vaca_task_init")?;
+        let pthread_self = self.module.add_function(
+            "pthread_self",
+            self.i64_type().fn_type(&[], false),
+            None,
+        );
+        let owner = self
+            .builder
+            .build_call(pthread_self, &[], "executor.owner")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .unwrap();
+        self.builder
+            .build_call(task_init, &[owner.into()], "")
+            .map_err(|e| e.to_string())?;
         let result = self
             .builder
             .build_call(vaca_main, &[], "vaca_result")
@@ -373,6 +389,10 @@ impl<'ctx> Codegen<'ctx> {
             .basic()
             .ok_or("internal error: Vaca main returned void")?
             .into_int_value();
+        let task_shutdown = self.task_runtime("vaca_task_shutdown")?;
+        self.builder
+            .build_call(task_shutdown, &[], "")
+            .map_err(|e| e.to_string())?;
         if self.precise_gc {
             self.builder
                 .build_call(self.gc_runtime("vaca_gc_finish"), &[], "")

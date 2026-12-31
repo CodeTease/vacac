@@ -746,6 +746,17 @@ impl<'ctx> Codegen<'ctx> {
                 let callee = self.emit_expression(callee)?;
                 self.emit_indirect_call(callee, args, *span)
             }
+            Expr::Await { value, .. } => {
+                let future = self.emit_expression(value)?;
+                let ValueType::Future(index) = future.ty else {
+                    return Err(Diagnostic::at(
+                        codegen_span_of_expr(value).into(),
+                        "await requires a Future<T> value",
+                    ));
+                };
+                let result = self.future_types[index];
+                self.emit_await(&future, result)
+            }
             Expr::Lambda {
                 params,
                 return_type,
@@ -756,6 +767,7 @@ impl<'ctx> Codegen<'ctx> {
                 self.next_lambda_id += 1;
                 let name = format!("vaca.lambda.{lambda_id}");
                 let synthetic = Function {
+                    is_async: false,
                     name: name.clone(),
                     generic_params: Vec::new(),
                     lifetime_params: Vec::new(),

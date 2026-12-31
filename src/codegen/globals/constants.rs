@@ -64,6 +64,9 @@ impl<'ctx> Codegen<'ctx> {
                     "trait calls are not compile-time constant expressions",
                 ));
             }
+            Expr::Await { span, .. } => {
+                return Err(fail(*span, "await is not a compile-time constant expression"));
+            }
             Expr::Integer(value, span) => {
                 let value = if let Some(value) = value.checked_into_i64() {
                     value
@@ -802,7 +805,8 @@ fn span_of_expr(expr: &Expr) -> Span {
         | Expr::Match { span, .. }
         | Expr::Try { span, .. }
         | Expr::Loop { span, .. }
-        | Expr::Variant { span, .. } => *span,
+        | Expr::Variant { span, .. }
+        | Expr::Await { span, .. } => *span,
     }
 }
 

@@ -56,6 +56,8 @@ Options:
 /// do not need the C sources at link time.
 const GC_RUNTIME_OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vaca_gc.o"));
 const STDLIB_RUNTIME_OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vaca_stdlib.o"));
+const CONCURRENCY_RUNTIME_OBJECT: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/vaca_concurrency.o"));
 
 enum OutputMode {
     Executable {
@@ -644,6 +646,10 @@ fn link_object(
             })?;
             command.arg(linker_argument(&object));
         }
+        let concurrency_object = runtime.path().join("vaca_concurrency.o");
+        std::fs::write(&concurrency_object, CONCURRENCY_RUNTIME_OBJECT)
+            .map_err(|e| Diagnostic::new(format!("could not write task runtime object: {e}")))?;
+        command.arg(linker_argument(&concurrency_object));
         if precise_gc {
             let object = runtime.path().join("vaca_gc.o");
             std::fs::write(&object, GC_RUNTIME_OBJECT)
@@ -661,6 +667,7 @@ fn link_object(
     }
     command
         .arg("-lm")
+        .arg("-pthread")
         .status()
         .map_err(|e| Diagnostic::new(format!("failed to run cc: {e}")))
 }
