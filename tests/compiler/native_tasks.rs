@@ -23,6 +23,13 @@ fn native_helper(test_name: &str) -> PathBuf {
 
 #[test]
 fn native_jobs_execute_in_parallel_and_memoize_results() {
+    let cpus = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1);
+    if cpus < 2 {
+        eprintln!("skipping native parallelism test: only one CPU is available");
+        return;
+    }
     let helper = native_helper("parallel");
     let object = helper.to_str().unwrap();
     let (dir, output) = run_compiler_with_args(
@@ -60,6 +67,45 @@ fn native_jobs_execute_in_parallel_and_memoize_results() {
 }
 
 #[test]
+fn native_jobs_memoize_two_waiters_without_parallelism() {
+    let helper = native_helper("waiters");
+    let object = helper.to_str().unwrap();
+    let (dir, output) = run_compiler_with_args(
+        r#"
+        use std::task;
+        async_native extern "C" fn mixed_result(left: i64, right: f64, flag: bool) -> f64;
+
+        async fn waiter(job: NativeTask<f64>) -> f64 {
+            await job
+        }
+
+        async fn run() -> i64 {
+            const job = mixed_result(40, 1.25, true);
+            const first = task::spawn(waiter(job));
+            const second = task::spawn(waiter(job));
+            const a = await first;
+            const b = await second;
+            if a != 41.75 || b != 41.75 { return 1; }
+            0
+        }
+
+        fn main() -> i64 { task::block_on(run()) }
+    "#,
+        "native_two_waiters",
+        &["--run", "--link-object", object],
+    );
+    assert!(
+        output.status.success(),
+        "status: {:?}, stdout: {}, stderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_file(helper);
+}
+
+#[test]
 fn native_jobs_transport_scalar_values_and_report_callback_failure() {
     let helper = native_helper("mixed");
     let object = helper.to_str().unwrap();
@@ -70,9 +116,10 @@ fn native_jobs_transport_scalar_values_and_report_callback_failure() {
         async_native extern "C" fn fail_job() -> i64;
 
         async fn run() -> i64 {
-            const value = await mixed_result(40, 1.25, true);
+            const job = mixed_result(40, 1.25, true);
+            const value = await job;
             print_f64(value);
-            if value != 41.75 { return 1; }
+            if value != 41.75 || await job != value { return 1; }
             await fail_job()
         }
 

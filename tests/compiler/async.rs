@@ -18,6 +18,7 @@ fn async_functions_are_cold_suspend_and_memoize_results() {
         use std::task;
 
         async fn answer(value: i64) -> i64 {
+            println("answer");
             const values: Vec<i64> = vec_new();
             vec_push(values, value);
             const text = "suspended:" + "managed";
@@ -43,7 +44,7 @@ fn async_functions_are_cold_suspend_and_memoize_results() {
         }
     "#,
         "async_cold_memoized",
-        "64\n",
+        "answer\nanswer\n64\n",
     );
 }
 
@@ -172,6 +173,60 @@ fn block_on_drains_spawned_work_even_when_handles_are_dropped() {
     "#,
         "async_structured_drain",
         "3\n7\n",
+    );
+}
+
+#[test]
+fn async_rejects_borrowed_futures_through_spawn_aggregates_and_returns() {
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        async fn run() -> i64 {
+            const x = 5;
+            const r = &x;
+            const f = fn() -> i64 { *r };
+            task::spawn(hold(f));
+            0
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_spawn_borrowed_future",
+        "cannot schedule a future that borrows a local binding",
+    );
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn bad() -> i64 {
+            let x = 5;
+            const r = &x;
+            const f = fn() -> i64 { *r };
+            const fut = hold(f);
+            const stored = (fut,);
+            x = 6;
+            const again = stored;
+            0
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_borrowed_future_tuple_mutation",
+        "cannot modify `x` while it is borrowed",
+    );
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn bad() -> Future<fn() -> i64> {
+            const x = 5;
+            const r = &x;
+            const f = fn() -> i64 { *r };
+            hold(f)
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_return_borrowed_future",
+        "cannot return a value containing a reference to a local binding",
     );
 }
 
