@@ -144,20 +144,26 @@ the same reference scanner; static addresses are ignored by the collector.
 
 ### Threading and root frames
 
-Vaca programs and the precise collector are single-threaded. Active root
-frames, the young and old object lists, pin and registered-root state, and
-collection statistics are process-global statics rather than thread-local
-state. The runtime has no mutex, collector lock, or stop-the-world handshake,
-and Vaca has no thread or async/await APIs today.
+Vaca programs and the precise collector have one mutator thread. Async
+coroutines cooperate on that thread and each suspended native stack has its own
+generated root-frame chain. The bundled executor switches these chains at every
+context switch and registers suspended chains with the collector, so allocations
+in one task preserve managed locals in every other task. `block_on` drains
+spawned work before final collector shutdown.
 
-A C callback may reenter Vaca only synchronously on the Vaca mutator thread.
-Starting a native thread that accesses managed storage, allocates, grows a
-vector, pins or unpins, registers or unregisters a root, calls
+The young and old object lists, active root frames, pin and registered-root
+state, and collection statistics remain process-global without a multi-mutator
+collector lock or stop-the-world handshake. Native worker threads used for
+parallel jobs execute only native callbacks over copied data; they cannot enter
+Vaca or touch managed objects.
+
+A C callback may reenter Vaca only synchronously on the Vaca executor thread.
+Starting any other native thread that accesses managed storage, allocates, grows
+a vector, pins or unpins, registers or unregisters a root, calls
 `vaca_gc_collect`, or enters Vaca is unsupported and can corrupt the heap or
 root state. Finish native callbacks and release pins and roots before the
-process exits. Full support requires thread-local root frames plus per-thread
-locking or a stop-the-world protocol across multiple mutators, and should land
-with the broader concurrency model. **Requires async/await and concurrency.**
+process exits. General Vaca threads still require thread-local root frames plus
+per-thread locking or a stop-the-world protocol across multiple mutators.
 
 With `--gc=off`, allocations are retained until process exit. The
 `std::gc::is_precise` query distinguishes the two modes, and `std::gc::collect`
@@ -262,10 +268,10 @@ manual relinking; include the runtime sources the retained object needs, for
 example:
 
 ```sh
-cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c -lm -o app
-cc -std=c11 -O2 app.o runtime/gc.c -lm -o app          # no native stdlib helpers
-cc -std=c11 -O2 app.o runtime/stdlib.c -lm -o app     # --gc=off
-cc -std=c11 -O2 app.o -lm -o app                      # --gc=off, no helpers
+cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c runtime/concurrency.c -lm -pthread -o app
+cc -std=c11 -O2 app.o runtime/gc.c runtime/concurrency.c -lm -pthread -o app          # no native stdlib helpers
+cc -std=c11 -O2 app.o runtime/stdlib.c runtime/concurrency.c -lm -pthread -o app     # --gc=off
+cc -std=c11 -O2 app.o runtime/concurrency.c -lm -pthread -o app                      # --gc=off, no helpers
 ```
 
 Emitted LLVM IR declares the same runtime ABI and needs the same support when

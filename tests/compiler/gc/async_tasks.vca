@@ -1,0 +1,30 @@
+use std::task;
+use std::gc;
+
+async fn managed_task(seed: i64) -> str {
+    const strings: Vec<str> = vec_new();
+    vec_push(strings, "suspended:" + "string");
+    const numbers: Vec<i64> = vec_new();
+    vec_push(numbers, seed);
+    await task::yield_now();
+    gc::collect();
+    await task::sleep_millis(1);
+    if len(strings) != 1 || len(numbers) != 1 || numbers[0] != 42 {
+        return "bad";
+    }
+    strings[0]
+}
+
+async fn parent() -> i64 {
+    const first = task::spawn(managed_task(42));
+    const second = task::spawn(managed_task(42));
+    if await first != "suspended:string" { return 1; }
+    if await first != "suspended:string" { return 2; }
+    if await second != "suspended:string" { return 3; }
+    gc::collect();
+    0
+}
+
+fn main() -> i64 {
+    task::block_on(parent())
+}
