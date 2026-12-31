@@ -5,16 +5,20 @@
  *
  *   - vaca_task_* implements stackful coroutines with ucontext. There is one
  *     executor and every coroutine runs on the single Vaca owner thread. A
- *     private 256 KiB native stack preserves generated Vaca frames at yields.
- *   - vaca_native_job_* runs blocking C callbacks on a bounded pthread pool.
+ *     private 256 KiB native stack with a PROT_NONE guard region preserves
+ *     generated Vaca frames at yields. Single stack frames larger than the
+ *     guard region can still jump over it and are a known stack-size limit.
+ *   - vaca_native_job_* runs blocking C callbacks on a bounded pthread pool
+ *     whose workers are created lazily by the first submission.
  *     Workers transport only copied native bytes and malloc-owned results.
  *
  * All task and native-job handle operations are owner-thread-only, including
  * submission, polling, result access, release, and shutdown. Workers must not
  * call back into Vaca or use any managed pointer, GC API, task API, or native
  * job API. vaca_task_now_millis() is the sole any-thread public function.
- * The executor is cooperative: generated state machines poll and suspend;
- * vaca_native_job_wait() is only a blocking fallback for native owner code.
+ * The executor is cooperative: generated native awaits park until a job
+ * completes; vaca_native_job_wait() is only a blocking fallback for native
+ * owner code.
  *
  * The header is C11/C++ compatible and exposes no ucontext or GC layout. The
  * implementation uses weak GC hooks, so it links both with and without gc.o.
@@ -52,26 +56,31 @@ enum {
 };
 
 /*
- * Initialize the executor and native worker pool for the current Vaca thread.
- * owner must be pthread_self(), as tested by pthread_equal(), not another
- * thread's identity. Returns zero on success and nonzero on failure. Setup
- * failures emit a deterministic single-line diagnostic on stderr and never
- * exit the process. A same-owner repeated call is a successful no-op; after
- * shutdown, initialization may be performed again on any one owner thread.
+ * Initialize the executor state for the current Vaca thread. owner must be
+ * pthread_self(), as tested by pthread_equal(), not another thread's identity.
+ * Returns zero on success and nonzero on failure. Setup failures emit a
+ * deterministic single-line diagnostic on stderr and never exit the process. A
+ * same-owner repeated call is a successful no-op; after shutdown, initialization
+ * may be performed again on any one owner thread.
  *
- * The native pool has one to four workers, bounded by the online CPU count.
- * Coroutine stacks are allocated lazily by vaca_task_spawn(). Initialize and
- * shut down this runtime around main, before collector finalization.
+ * The native pool has one to four workers, bounded by the online CPU count, and
+ * creates them lazily on the first vaca_native_job_submit(). Coroutine stacks
+ * are allocated lazily by vaca_task_spawn(). Initialize and shut down this
+ * runtime around main, before collector finalization.
  */
 int vaca_task_init(pthread_t owner);
 
+/* Initialize the executor for the calling thread without exposing pthread_t to
+ * generated code. Equivalent to vaca_task_init(pthread_self()). */
+int vaca_task_init_current(void);
+
 /*
- * Allocate a 256 KiB stack and ucontext for a Cold future, register its GC
- * roots, and enqueue it. future and future->entry must be non-NULL, state must
- * be VACA_TASK_COLD, and native_task must be NULL. May be called by the main
- * executor or a running coroutine. Returns zero on success and nonzero for
- * invalid state, wrong-thread/uninitialized calls, or allocation or
- * context-setup failure. Failure invokes no user code, emits a deterministic
+ * Allocate a 256 KiB stack with an mmap guard region and ucontext for a Cold
+ * future, register its GC roots, and enqueue it. future and future->entry must
+ * be non-NULL, state must be VACA_TASK_COLD, and native_task must be NULL. May
+ * be called by the main executor or a running coroutine. Returns zero on success
+ * and nonzero for invalid state, wrong-thread/uninitialized calls, or allocation
+ * or context-setup failure. Failure invokes no user code, emits a deterministic
  * diagnostic, and leaves the future Cold with a NULL native_task. Setup is the
  * only task operation that reports its own failure; normal yields/polls do not
  * allocate or print. This keeps failures explicit without process termination.
@@ -102,22 +111,32 @@ void vaca_task_await(VacaFuture *future);
 /*
  * Run the scheduler on the main owner context until future is Ready. A Cold
  * future is spawned automatically. The scheduler runs ready coroutines, wakes
- * expired monotonic timers, and lets coroutines poll native-job completion.
- * It blocks only when no coroutine is ready and an existing timer must elapse.
+ * expired monotonic timers, and parks waiting native-job awaits. It waits on a
+ * condition variable only when no coroutine is ready and an existing timer or
+ * pending native job must make progress.
  *
  * Scheduling is structured: before returning, block_on also drains all other
  * spawned descendants and reaps their stacks. Nested block_on, calls from a
  * coroutine/worker, wrong-thread calls, invalid futures, spawn failure, and a
- * wait cycle with neither runnable work nor timers return nonzero rather than
- * deadlocking. A normal fully drained return is zero. A Ready future with no
- * other outstanding tasks completes immediately.
+ * wait cycle with neither runnable work, timers, nor pending native jobs return
+ * nonzero rather than deadlocking. A normal fully drained return is zero. A
+ * Ready future with no other outstanding tasks completes immediately.
  */
 int vaca_task_block_on(VacaFuture *future);
 
 /* Requeue the running coroutine and swap to the scheduler. No-op outside a
- * running coroutine. Generated async state machines use this for cooperative
- * polling; it does not block the owner pthread. */
+ * running coroutine. Generated code uses this for cooperative yielding; it
+ * does not block the owner pthread. */
 void vaca_task_yield_now(void);
+
+/*
+ * Cooperatively park the running coroutine on a pending native-job handle until
+ * its callback completes. The scheduler waits on a condition variable when no
+ * coroutine is runnable, so workers do not spin the executor. NULL, invalid,
+ * already-completed, or non-coroutine calls return immediately. The handle must
+ * remain valid until this call returns.
+ */
+void vaca_task_await_native(void *handle);
 
 /* Suspend the running coroutine until a CLOCK_MONOTONIC deadline without
  * blocking other Vaca tasks. Nonpositive delays are equivalent to yield_now.
@@ -133,12 +152,14 @@ void vaca_task_sleep_millis(int64_t milliseconds);
  * invalid as well, although completed VacaFuture storage itself is not freed.
  *
  * Owner-main-context-only and a no-op after a failed/already completed
- * shutdown. A native callback that never returns prevents shutdown. If a
- * coroutine wait cycle cannot be drained, shutdown reports a diagnostic and
- * leaves the runtime initialized for diagnosis/retry rather than freeing live
+ * shutdown. Returns nonzero if draining coroutines failed and leaves the
+ * runtime initialized for diagnosis/retry; zero after a successful shutdown
+ * (including no-op calls). A native callback that never returns prevents
+ * shutdown. If a coroutine wait cycle cannot be drained, shutdown reports a
+ * diagnostic and leaves the runtime initialized rather than freeing live
  * stacks. No worker or coroutine remains after a successful shutdown.
  */
-void vaca_task_shutdown(void);
+int vaca_task_shutdown(void);
 
 /* Native callback failure/sentinel values. A callback may itself return any
  * nonzero status, including these values; native_job_ready distinguishes a
@@ -175,9 +196,12 @@ typedef void *(*vaca_native_job_fn)(const void *input, size_t input_size,
  * Copy input and enqueue a native callback, returning a stable heap handle.
  * fn must be non-NULL; input must be readable for size bytes, or may be NULL
  * when size is zero. The caller can immediately reuse its original input.
- * Returns NULL for invalid arguments, wrong thread, uninitialized/shutting
- * down runtime, or allocation failure. Submission failure never invokes fn,
- * prints, or exits. Releasing a handle does not cancel its job.
+ * Worker threads are created lazily on the first submission; partial creation
+ * still runs with the workers that started, and submission fails only when no
+ * worker could start. Returns NULL for invalid arguments, wrong thread,
+ * uninitialized/shutting down runtime, no available worker, or allocation
+ * failure. Submission failure never invokes fn, prints, or exits. Releasing a
+ * handle does not cancel its job.
  */
 void *vaca_native_job_submit(vaca_native_job_fn fn, const void *input,
                              size_t size);
