@@ -766,6 +766,41 @@ void vaca_gc_leave(Frame *frame) {
     frames = frame->previous;
 }
 
+/* Cooperative tasks never execute concurrently, but each suspended native stack
+ * has its own root-frame chain. Save that chain before switching stacks and
+ * restore the destination chain afterwards. The scheduler registers a stable
+ * slot for every suspended chain, so collection scans all task stacks. */
+void *vaca_gc_coroutine_suspend(void) {
+    assert(!root_scopes);
+    Frame *suspended = frames;
+    frames = NULL;
+    return suspended;
+}
+
+void vaca_gc_coroutine_resume(void *suspended) {
+    assert(!frames);
+    assert(!root_scopes);
+    frames = suspended;
+}
+
+static void scan_coroutine_frames(const void *address) {
+    const Frame *const *slot = address;
+    for (const Frame *frame = *slot; frame; frame = frame->previous) {
+        roots_scanned += frame->count;
+        for (uint64_t i = 0; i < frame->count; ++i) {
+            frame->roots[i].scan(frame->roots[i].address);
+        }
+    }
+}
+
+vaca_gc_root *vaca_gc_coroutine_register(void **frames_slot) {
+    return vaca_gc_root_register(frames_slot, scan_coroutine_frames);
+}
+
+void vaca_gc_coroutine_unregister(vaca_gc_root *root) {
+    vaca_gc_root_unregister(root);
+}
+
 /* Register a C-owned aggregate. The scanner runs at every collection with the
  * same address and must mark each managed field with vaca_gc_mark_address.
  * Registration itself does not pin the contents; the callback keeps them
