@@ -75,7 +75,7 @@ impl Parser {
             return Ok(None);
         }
         let alias = self.take_ident("import alias after `as`")?;
-        if matches!(alias.as_str(), "Self" | "Weak" | "Future") {
+        if matches!(alias.as_str(), "Self" | "Weak" | "Future" | "NativeTask") {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
                 format!("`{alias}` is reserved and cannot name an import"),
@@ -137,7 +137,7 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
-        if matches!(name.as_str(), "Weak" | "Future") {
+        if matches!(name.as_str(), "Weak" | "Future" | "NativeTask") {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
                 format!("`{name}` is reserved and cannot name a type"),
@@ -220,7 +220,7 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
-        if matches!(name.as_str(), "Weak" | "Future") {
+        if matches!(name.as_str(), "Weak" | "Future" | "NativeTask") {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
                 format!("`{name}` is reserved and cannot name a type"),
@@ -374,8 +374,9 @@ impl Parser {
         &mut self,
         is_public: bool,
     ) -> Result<ExternFunction, Diagnostic> {
+        let is_async_native = self.take(&TokenKind::AsyncNative);
         let start = self.consume(&TokenKind::Extern, "`extern`")?;
-        if self.at(&TokenKind::Async) {
+        if !is_async_native && self.at(&TokenKind::Async) {
             let span = Span::from(self.advance());
             return Err(Diagnostic::at(
                 span.into(),
@@ -417,6 +418,7 @@ impl Parser {
         Ok(ExternFunction {
             name,
             link_name,
+            is_async_native,
             params,
             return_type,
             span: Span::from(&start),
@@ -434,7 +436,7 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
-        if matches!(name.as_str(), "Weak" | "Future") {
+        if matches!(name.as_str(), "Weak" | "Future" | "NativeTask") {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
                 format!("`{name}` is reserved and cannot name a type"),
@@ -754,12 +756,16 @@ impl Parser {
                 self.close_type_list("the weak pointer type")?;
                 return Ok(Type::Weak(Box::new(inner)));
             }
-            if first == "Future" {
-                self.consume(&TokenKind::Less, "`<` after `Future`")?;
+            if matches!(first.as_str(), "Future" | "NativeTask") {
+                self.consume(&TokenKind::Less, "`<` after task type")?;
                 self.type_list_depth += 1;
                 let payload = self.parse_type()?;
-                self.close_type_list("the future type")?;
-                return Ok(Type::Future(Box::new(payload)));
+                self.close_type_list("the task result type")?;
+                return Ok(if first == "Future" {
+                    Type::Future(Box::new(payload))
+                } else {
+                    Type::NativeTask(Box::new(payload))
+                });
             }
             if first == "Vec" {
                 self.consume(&TokenKind::Less, "`<` after `Vec`")?;
@@ -862,6 +868,7 @@ impl Parser {
                 | Type::Vector(element)
                 | Type::Weak(element)
                 | Type::Future(element)
+                | Type::NativeTask(element)
                 | Type::RawPointer(element, _) => visit(element, declared, span),
                 Type::Tuple(elements) | Type::Applied(_, elements) => {
                     for element in elements {
@@ -906,7 +913,7 @@ impl Parser {
         loop {
             let token = self.peek().clone();
             let name = self.take_ident("generic parameter")?;
-            if matches!(name.as_str(), "Self" | "Weak" | "Future") {
+            if matches!(name.as_str(), "Self" | "Weak" | "Future" | "NativeTask") {
                 return Err(Diagnostic::at(
                     Span::from(&token).into(),
                     format!("`{name}` is reserved and cannot be a generic parameter"),
@@ -1037,7 +1044,10 @@ impl Parser {
                 }
                 TokenKind::Ident(parameter) => {
                     let token = self.advance().clone();
-                    if matches!(parameter.as_str(), "Self" | "Weak" | "Future") {
+                    if matches!(
+                        parameter.as_str(),
+                        "Self" | "Weak" | "Future" | "NativeTask"
+                    ) {
                         return Err(Diagnostic::at(
                             Span::from(&token).into(),
                             format!("`{parameter}` is reserved and cannot be a generic parameter"),
@@ -1121,6 +1131,7 @@ fn reclassify_parameter_names(ty: &mut Type, names: &HashSet<String>) {
         | Type::Vector(element)
         | Type::Weak(element)
         | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::RawPointer(element, _) => reclassify_parameter_names(element, names),

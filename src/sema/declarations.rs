@@ -367,34 +367,56 @@ impl Checker {
                     ),
                 ));
             }
-            if function.params.iter().any(|param| {
-                !matches!(
-                    param.ty,
-                    Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _)
-                )
-            }) {
-                let param = function
-                    .params
-                    .iter()
-                    .find(|param| {
-                        !matches!(
-                            param.ty,
-                            Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _)
-                        )
-                    })
-                    .unwrap();
-                return Err(at(
-                    param.span,
-                    "C extern parameters support only `i64`, `f32`, `f64`, `str`, and raw pointer types",
-                ));
-            }
-            if !matches!(
-                function.return_type,
-                Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _) | Type::Unit
-            ) {
+            if function.is_async_native && function.params.len() > 8 {
                 return Err(at(
                     function.span,
-                    "C extern return types support only `i64`, `f32`, `f64`, `str`, raw pointer types, and `unit`",
+                    "async_native functions support at most 8 parameters",
+                ));
+            }
+            let valid_param = |ty: &Type| {
+                if function.is_async_native {
+                    matches!(ty, Type::I64 | Type::F32 | Type::F64 | Type::Bool)
+                } else {
+                    matches!(
+                        ty,
+                        Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _)
+                    )
+                }
+            };
+            if let Some(param) = function.params.iter().find(|param| !valid_param(&param.ty)) {
+                return Err(at(
+                    param.span,
+                    if function.is_async_native {
+                        "async_native parameters support only `i64`, `f32`, `f64`, and `bool`"
+                    } else {
+                        "C extern parameters support only `i64`, `f32`, `f64`, `str`, and raw pointer types"
+                    },
+                ));
+            }
+            let valid_return = if function.is_async_native {
+                matches!(
+                    function.return_type,
+                    Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Unit
+                )
+            } else {
+                matches!(
+                    function.return_type,
+                    Type::I64
+                        | Type::F32
+                        | Type::F64
+                        | Type::Str
+                        | Type::RawPointer(_, _)
+                        | Type::Unit
+                )
+            };
+            if !valid_return {
+                return Err(at(
+                    function.span,
+                    if function.is_async_native {
+                        "async_native return types support only `i64`, `f32`, `f64`, `bool`, and `unit`"
+                    } else {
+                        "C extern return types support only `i64`, `f32`, `f64`, `str`, raw pointer types, and `unit`"
+                    },
                 ));
             }
             if self.signatures.contains_key(&function.name) {
@@ -408,7 +430,12 @@ impl Checker {
                 .iter()
                 .map(|param| self.resolve_type(&param.ty, param.span))
                 .collect::<Result<_, _>>()?;
-            let return_type = self.resolve_type(&function.return_type, function.span)?;
+            let result_type = self.resolve_type(&function.return_type, function.span)?;
+            let return_type = if function.is_async_native {
+                self.native_task_type(result_type)
+            } else {
+                result_type
+            };
             if matches!(
                 return_type,
                 ValueType::Reference(_) | ValueType::MutableReference(_)
@@ -967,7 +994,8 @@ impl Checker {
             Type::Array(element, _)
             | Type::Vector(element)
             | Type::Weak(element)
-            | Type::Future(element) => {
+            | Type::Future(element)
+            | Type::NativeTask(element) => {
                 result.extend(self.collect_type_reference_lifetimes(
                     element,
                     substitutions,

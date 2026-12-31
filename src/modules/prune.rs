@@ -19,6 +19,7 @@ fn type_mentions_std(ty: &Type, names: &HashSet<&str>) -> bool {
         | Type::MutableReference(element, _)
         | Type::Weak(element)
         | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::RawPointer(element, _) => type_mentions_std(element, names),
         Type::Tuple(elements) => elements
             .iter()

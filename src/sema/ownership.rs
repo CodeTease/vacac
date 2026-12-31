@@ -462,7 +462,8 @@ impl Checker {
             ValueType::Array(_)
             | ValueType::Enum(_)
             | ValueType::Vector(_)
-            | ValueType::Future(_) => {
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_) => {
                 // Payload and dynamic-index projections are not individually
                 // nameable, so the containing component is the safe unit.
                 paths.push(prefix.clone());

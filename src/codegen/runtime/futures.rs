@@ -9,11 +9,11 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<StructType<'ctx>, Diagnostic> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let mut fields = vec![
-            ptr.into(),                         // coroutine body
-            ptr.into(),                         // argument environment
-            ptr.into(),                         // native scheduler task
-            self.i64_type().into(),             // ready state
-            ptr.into(),                         // pending awaited child
+            ptr.into(),             // coroutine body
+            ptr.into(),             // argument environment
+            ptr.into(),             // native scheduler task
+            self.i64_type().into(), // ready state
+            ptr.into(),             // pending awaited child
         ];
         if let Some(result) = self.llvm_type(result) {
             fields.push(result);
@@ -88,9 +88,11 @@ impl<'ctx> Codegen<'ctx> {
         Ok(pointer)
     }
 
-    /// A future's own typed scanner marks its environment, pending child, and
-    /// completed result. The scheduler separately roots the Future handle while
-    /// its native coroutine exists, including when no source handle remains.
+    /// A future's own typed scanner marks its environment, reserved child slot,
+    /// and completed result. The scheduler separately roots the Future handle
+    /// while its native coroutine exists, including when no source handle
+    /// remains. An awaited child is retained by the parent's saved stack root;
+    /// the child slot is reserved for a future direct parent/child link.
     pub(in crate::codegen) fn future_scanner(
         &mut self,
         result: ValueType,
@@ -159,9 +161,13 @@ impl<'ctx> Codegen<'ctx> {
             builder
                 .build_call(result_scanner, &[result_slot.into()], "")
                 .map_err(|e| e.to_string())?;
-            builder.build_unconditional_branch(end).map_err(|e| e.to_string())?;
+            builder
+                .build_unconditional_branch(end)
+                .map_err(|e| e.to_string())?;
         } else {
-            builder.build_unconditional_branch(end).map_err(|e| e.to_string())?;
+            builder
+                .build_unconditional_branch(end)
+                .map_err(|e| e.to_string())?;
             builder.position_at_end(ready);
             builder.build_unreachable().map_err(|e| e.to_string())?;
         }
@@ -174,7 +180,11 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         program: &Program,
     ) -> Result<(), Diagnostic> {
-        for function in program.functions.iter().filter(|function| function.is_async) {
+        for function in program
+            .functions
+            .iter()
+            .filter(|function| function.is_async)
+        {
             self.emit_async_stub(function)?;
         }
         Ok(())
@@ -216,7 +226,12 @@ impl<'ctx> Codegen<'ctx> {
         for (index, _) in captures.iter().enumerate() {
             let slot = self
                 .builder
-                .build_struct_gep(environment_layout, environment, index as u32, "async.argument")
+                .build_struct_gep(
+                    environment_layout,
+                    environment,
+                    index as u32,
+                    "async.argument",
+                )
                 .map_err(|e| e.to_string())?;
             self.builder
                 .build_store(slot, stub.get_nth_param(index as u32).unwrap())
@@ -258,7 +273,9 @@ impl<'ctx> Codegen<'ctx> {
             .build_store(body_slot, entry.as_global_value().as_pointer_value())
             .map_err(|e| e.to_string())?;
         self.current_function = Some(stub);
-        self.builder.build_return(Some(&future)).map_err(|e| e.to_string())?;
+        self.builder
+            .build_return(Some(&future))
+            .map_err(|e| e.to_string())?;
         self.finish_gc_frame(stub)?;
         Ok(())
     }
@@ -274,7 +291,9 @@ impl<'ctx> Codegen<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let entry = self.module.add_function(
             &format!("vaca.async.entry.{}", function.name),
-            self.context.void_type().fn_type(&[ptr.into(), ptr.into()], false),
+            self.context
+                .void_type()
+                .fn_type(&[ptr.into(), ptr.into()], false),
             Some(Linkage::Internal),
         );
         let builder = self.context.create_builder();
@@ -289,7 +308,12 @@ impl<'ctx> Codegen<'ctx> {
         for (index, ty) in params.iter().enumerate() {
             let slot = self
                 .builder
-                .build_struct_gep(environment_layout, environment, index as u32, "async.argument")
+                .build_struct_gep(
+                    environment_layout,
+                    environment,
+                    index as u32,
+                    "async.argument",
+                )
                 .map_err(|e| e.to_string())?;
             let value = self
                 .builder
@@ -333,7 +357,9 @@ impl<'ctx> Codegen<'ctx> {
                 "task.failed",
             )
             .map_err(|e| e.to_string())?;
-        let function = self.current_function.ok_or("task operation outside function")?;
+        let function = self
+            .current_function
+            .ok_or("task operation outside function")?;
         let trap = self.context.append_basic_block(function, "task.trap");
         let success = self.context.append_basic_block(function, "task.success");
         self.builder
@@ -347,7 +373,9 @@ impl<'ctx> Codegen<'ctx> {
                 "",
             )
             .map_err(|e| e.to_string())?;
-        self.builder.build_unreachable().map_err(|e| e.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|e| e.to_string())?;
         self.builder.position_at_end(success);
         Ok(())
     }

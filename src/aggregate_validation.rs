@@ -49,6 +49,7 @@ pub(crate) fn validate_aggregate_cycles(
             | Type::RawPointer(_, _)
             | Type::Function(_, _)
             | Type::Future(_)
+            | Type::NativeTask(_)
             | Type::I64
             | Type::F32
             | Type::F64

@@ -65,7 +65,10 @@ impl<'ctx> Codegen<'ctx> {
                 ));
             }
             Expr::Await { span, .. } => {
-                return Err(fail(*span, "await is not a compile-time constant expression"));
+                return Err(fail(
+                    *span,
+                    "await is not a compile-time constant expression",
+                ));
             }
             Expr::Integer(value, span) => {
                 let value = if let Some(value) = value.checked_into_i64() {

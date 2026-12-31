@@ -43,6 +43,8 @@ pub enum Type {
     Weak(Box<Type>),
     /// A compiler-managed future produced by an `async fn` and consumed by `await`.
     Future(Box<Type>),
+    /// A copied-byte native worker job; never migrates a Vaca coroutine.
+    NativeTask(Box<Type>),
     RawPointer(Box<Type>, bool),
     Named(String),
     Applied(String, Vec<Type>),
@@ -81,6 +83,7 @@ pub enum ArrayElementType {
     MutableReference(usize),
     Weak(usize),
     Future(usize),
+    NativeTask(usize),
     RawPointer(usize),
 }
 
@@ -263,6 +266,8 @@ pub struct ExternFunction {
     pub name: String,
     /// C linker symbol, retained as written in the source declaration.
     pub link_name: String,
+    /// Submit the external C callback through the native worker pool.
+    pub is_async_native: bool,
     pub params: Vec<Param>,
     pub return_type: Type,
     pub span: Span,

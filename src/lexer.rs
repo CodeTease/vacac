@@ -9,6 +9,7 @@ pub enum TokenKind {
     StringLit(String),
     Fn,
     Async,
+    AsyncNative,
     Await,
     Extern,
     Mod,
@@ -105,6 +106,7 @@ fn token_name(kind: &TokenKind) -> &'static str {
     match kind {
         TokenKind::Fn => "fn",
         TokenKind::Async => "async",
+        TokenKind::AsyncNative => "async_native",
         TokenKind::Await => "await",
         TokenKind::Extern => "extern",
         TokenKind::Mod => "mod",
@@ -294,6 +296,7 @@ pub fn lex_named(input: &str, source_id: Option<usize>) -> Result<Vec<Token>, Di
             match text {
                 "fn" => TokenKind::Fn,
                 "async" => TokenKind::Async,
+                "async_native" => TokenKind::AsyncNative,
                 "await" => TokenKind::Await,
                 "extern" => TokenKind::Extern,
                 "mod" => TokenKind::Mod,

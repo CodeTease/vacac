@@ -107,6 +107,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
     }
@@ -173,6 +174,7 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::MutableReference(index) => Some(ArrayElementType::MutableReference(index)),
             ValueType::Weak(index) => Some(ArrayElementType::Weak(index)),
             ValueType::Future(index) => Some(ArrayElementType::Future(index)),
+            ValueType::NativeTask(index) => Some(ArrayElementType::NativeTask(index)),
             ValueType::Unit => None,
             ValueType::RawPointer(index) => Some(ArrayElementType::RawPointer(index)),
         }

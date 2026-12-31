@@ -28,6 +28,7 @@ fn erase_lifetimes(ty: &Type) -> Type {
         Type::Vector(element) => Type::Vector(Box::new(erase_lifetimes(element))),
         Type::Weak(element) => Type::Weak(Box::new(erase_lifetimes(element))),
         Type::Future(element) => Type::Future(Box::new(erase_lifetimes(element))),
+        Type::NativeTask(element) => Type::NativeTask(Box::new(erase_lifetimes(element))),
         Type::RawPointer(element, mutable) => {
             Type::RawPointer(Box::new(erase_lifetimes(element)), *mutable)
         }
@@ -70,7 +71,8 @@ impl Specializer {
                 self.unify(pattern, actual, substitutions, span)
             }
             (Type::Weak(pattern), Type::Weak(actual))
-            | (Type::Future(pattern), Type::Future(actual)) => {
+            | (Type::Future(pattern), Type::Future(actual))
+            | (Type::NativeTask(pattern), Type::NativeTask(actual)) => {
                 self.unify(pattern, actual, substitutions, span)
             }
             (Type::Reference(pattern, _), Type::Reference(actual, _)) => {
@@ -337,7 +339,7 @@ impl Specializer {
             },
             Expr::Await { value, .. } => {
                 match self.infer_expr_type_inner(value, variables, visiting_globals)? {
-                    Type::Future(payload) => Some(*payload),
+                    Type::Future(payload) | Type::NativeTask(payload) => Some(*payload),
                     _ => None,
                 }
             }
@@ -661,6 +663,7 @@ pub(super) fn type_key(ty: &Type) -> String {
         Type::Lifetime(name) => format!("'{name}"),
         Type::Weak(element) => format!("Weak<{}>", type_key(element)),
         Type::Future(element) => format!("Future<{}>", type_key(element)),
+        Type::NativeTask(element) => format!("NativeTask<{}>", type_key(element)),
         Type::SelfType => "Self".into(),
         Type::Applied(name, arguments) => format!(
             "{name}<{}>",

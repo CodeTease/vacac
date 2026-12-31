@@ -267,6 +267,7 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::MutableReference(index) => ArrayElementType::MutableReference(index),
             ValueType::Weak(index) => ArrayElementType::Weak(index),
             ValueType::Future(index) => ArrayElementType::Future(index),
+            ValueType::NativeTask(index) => ArrayElementType::NativeTask(index),
             ValueType::Unit => return Err("array elements cannot have type `unit`".into()),
         };
         let array_type = self.array_type(element, elements.len() as u32);

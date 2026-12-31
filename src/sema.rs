@@ -24,6 +24,7 @@ enum ValueType {
     MutableReference(usize),
     Weak(usize),
     Future(usize),
+    NativeTask(usize),
     RawPointer(usize),
 }
 
@@ -919,6 +920,8 @@ struct Checker {
     weak_type_ids: HashMap<ValueType, usize>,
     future_types: Vec<ValueType>,
     future_type_ids: HashMap<ValueType, usize>,
+    native_task_types: Vec<ValueType>,
+    native_task_type_ids: HashMap<ValueType, usize>,
     raw_pointer_types: Vec<(ValueType, bool)>,
     raw_pointer_type_ids: HashMap<(ValueType, bool), usize>,
     allow_shared_borrow: bool,
@@ -1014,6 +1017,8 @@ impl Checker {
             weak_type_ids: HashMap::default(),
             future_types: Vec::new(),
             future_type_ids: HashMap::default(),
+            native_task_types: Vec::new(),
+            native_task_type_ids: HashMap::default(),
             raw_pointer_types: Vec::new(),
             raw_pointer_type_ids: HashMap::default(),
             allow_shared_borrow: false,

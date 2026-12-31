@@ -274,6 +274,11 @@ pub(super) fn monomorphize(
             &Substitution::default(),
             function.span,
         )?;
+        let return_type = if function.is_async_native {
+            Type::NativeTask(Box::new(function.return_type.clone()))
+        } else {
+            function.return_type.clone()
+        };
         specializer.signatures.insert(
             function.name.clone(),
             (
@@ -282,7 +287,7 @@ pub(super) fn monomorphize(
                     .iter()
                     .map(|param| param.ty.clone())
                     .collect(),
-                function.return_type.clone(),
+                return_type,
             ),
         );
     }

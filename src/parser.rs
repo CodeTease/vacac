@@ -231,7 +231,7 @@ impl Parser {
         } else if self.at(&TokenKind::Const) || self.at(&TokenKind::Let) {
             let mutable = self.at(&TokenKind::Let);
             globals.push(self.parse_global(is_public, mutable)?);
-        } else if self.at(&TokenKind::Extern) {
+        } else if self.at(&TokenKind::Extern) || self.at(&TokenKind::AsyncNative) {
             extern_functions.push(self.parse_extern_function(is_public)?);
         } else if self.at(&TokenKind::Fn) || self.at(&TokenKind::Async) {
             let is_async = self.at(&TokenKind::Async);

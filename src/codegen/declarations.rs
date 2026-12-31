@@ -62,6 +62,7 @@ impl<'ctx> Codegen<'ctx> {
             })?;
         }
         codegen.emit_async_stubs(program)?;
+        codegen.emit_async_native_stubs(program)?;
         codegen.emit_c_main_wrapper(program)?;
         codegen.emit_pending_gc_frames()?;
         codegen.internalize_compiler_functions(program);
@@ -75,7 +76,9 @@ impl<'ctx> Codegen<'ctx> {
         let needs_native_stdlib = codegen.module.get_functions().any(|function| {
             function.count_basic_blocks() == 0
                 && function.get_name().to_str().is_ok_and(|name| {
-                    name.starts_with("vaca_std_") || name.starts_with("vaca_task_")
+                    name.starts_with("vaca_std_")
+                        || name.starts_with("vaca_task_")
+                        || name.starts_with("vaca_native_job_")
                 })
         });
         if needs_native_stdlib {
@@ -119,7 +122,10 @@ impl<'ctx> Codegen<'ctx> {
             weak_type_ids: HashMap::default(),
             future_types: Vec::new(),
             future_type_ids: HashMap::default(),
+            native_task_types: Vec::new(),
+            native_task_type_ids: HashMap::default(),
             async_functions: HashMap::default(),
+            async_native_functions: HashMap::default(),
             raw_pointer_types: Vec::new(),
             raw_pointer_type_ids: HashMap::default(),
             scopes: Vec::new(),
@@ -296,6 +302,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => {
                 Some(self.context.ptr_type(AddressSpace::default()).into())
             }
@@ -409,6 +416,10 @@ impl<'ctx> Codegen<'ctx> {
             Type::Future(element) => {
                 let result = self.resolve_type(element, span)?;
                 self.future_type(result)
+            }
+            Type::NativeTask(element) => {
+                let result = self.resolve_type(element, span)?;
+                self.native_task_type(result)
             }
             Type::Weak(element) => {
                 let element = self.resolve_type(element, span)?;
@@ -574,6 +585,18 @@ impl<'ctx> Codegen<'ctx> {
         ValueType::Future(index)
     }
 
+    pub(super) fn native_task_type(&mut self, result: ValueType) -> ValueType {
+        let index = if let Some(index) = self.native_task_type_ids.get(&result) {
+            *index
+        } else {
+            let index = self.native_task_types.len();
+            self.native_task_types.push(result);
+            self.native_task_type_ids.insert(result, index);
+            index
+        };
+        ValueType::NativeTask(index)
+    }
+
     pub(super) fn mutable_reference_type(&mut self, element: ValueType) -> ValueType {
         let index = if let Some(index) = self.mutable_reference_type_ids.get(&element) {
             *index
@@ -677,6 +700,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -975,6 +999,7 @@ impl<'ctx> Codegen<'ctx> {
                     | Type::MutableReference(_, _)
                     | Type::Weak(_)
                     | Type::Future(_)
+                    | Type::NativeTask(_)
                     | Type::RawPointer(_, _) => {}
                     Type::Tuple(_) => {}
                     Type::F32 | Type::F64 => {}
@@ -1361,7 +1386,25 @@ impl<'ctx> Codegen<'ctx> {
         }
         for function in &program.extern_functions {
             self.module_context = function.module.clone();
-            if function.params.iter().any(|param| {
+            if function.is_async_native {
+                if function.params.len() > 8
+                    || function.params.iter().any(|param| {
+                        !matches!(param.ty, Type::I64 | Type::F32 | Type::F64 | Type::Bool)
+                    })
+                    || !matches!(
+                        function.return_type,
+                        Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Unit
+                    )
+                {
+                    return Err(Diagnostic::at(
+                        function.span.into(),
+                        format!(
+                            "unsupported async_native ABI type in extern function `{}`",
+                            function.name
+                        ),
+                    ));
+                }
+            } else if function.params.iter().any(|param| {
                 !matches!(
                     param.ty,
                     Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _)
@@ -1405,25 +1448,47 @@ impl<'ctx> Codegen<'ctx> {
                 .iter()
                 .map(|param| self.resolve_type(&param.ty, param.span))
                 .collect::<Result<Vec<_>, _>>()?;
-            let ret = self.resolve_type(&function.return_type, function.span)?;
-            if params.iter().any(|ty| {
-                !matches!(
-                    ty,
+            let result = self.resolve_type(&function.return_type, function.span)?;
+            let ret = if function.is_async_native {
+                self.native_task_type(result)
+            } else {
+                result
+            };
+            let unsupported_types = if function.is_async_native {
+                params.iter().any(|ty| {
+                    !matches!(
+                        ty,
+                        ValueType::I64 | ValueType::F32 | ValueType::F64 | ValueType::Bool
+                    )
+                }) || !matches!(
+                    result,
+                    ValueType::I64
+                        | ValueType::F32
+                        | ValueType::F64
+                        | ValueType::Bool
+                        | ValueType::Unit
+                )
+            } else {
+                params.iter().any(|ty| {
+                    !matches!(
+                        ty,
+                        ValueType::I64
+                            | ValueType::F32
+                            | ValueType::F64
+                            | ValueType::Str
+                            | ValueType::RawPointer(_)
+                    )
+                }) || !matches!(
+                    result,
                     ValueType::I64
                         | ValueType::F32
                         | ValueType::F64
                         | ValueType::Str
                         | ValueType::RawPointer(_)
+                        | ValueType::Unit
                 )
-            }) || !matches!(
-                ret,
-                ValueType::I64
-                    | ValueType::F32
-                    | ValueType::F64
-                    | ValueType::Str
-                    | ValueType::RawPointer(_)
-                    | ValueType::Unit
-            ) {
+            };
+            if unsupported_types {
                 return Err(Diagnostic::at(
                     function.span.into(),
                     format!(
@@ -1432,13 +1497,32 @@ impl<'ctx> Codegen<'ctx> {
                     ),
                 ));
             }
-            let external = self.module.add_function(
-                &function.link_name,
-                self.llvm_fn_type(&params, ret)?,
-                None,
-            );
+            let external = if function.is_async_native {
+                let ptr = self.context.ptr_type(AddressSpace::default());
+                let size = self.i64_type();
+                let callback_type =
+                    ptr.fn_type(&[ptr.into(), size.into(), ptr.into(), ptr.into()], false);
+                self.module
+                    .add_function(&function.link_name, callback_type, None);
+                self.module.add_function(
+                    &format!("vaca.native.call.{}", function.name),
+                    self.llvm_fn_type(&params, ret)?,
+                    Some(Linkage::Internal),
+                )
+            } else {
+                self.module.add_function(
+                    &function.link_name,
+                    self.llvm_fn_type(&params, ret)?,
+                    None,
+                )
+            };
             self.mark_not_builtin(external)?;
-            if ret == ValueType::Str {
+            self.mark_not_builtin(
+                self.module
+                    .get_function(&function.link_name)
+                    .ok_or("missing C external declaration")?,
+            )?;
+            if result == ValueType::Str {
                 self.extern_string_functions
                     .insert(function.name.clone(), function.clone());
             }

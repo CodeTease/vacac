@@ -555,6 +555,7 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::Function(_) => {
                 let scan = self.new_scanner("scan");
                 builder.position_at_end(self.context.append_basic_block(scan, "entry"));

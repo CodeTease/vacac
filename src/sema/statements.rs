@@ -364,7 +364,10 @@ impl Checker {
                     if self.type_has_references(binding_type)?
                         || matches!(
                             binding_type,
-                            ValueType::Vector(_) | ValueType::Weak(_) | ValueType::Future(_)
+                            ValueType::Vector(_)
+                                | ValueType::Weak(_)
+                                | ValueType::Future(_)
+                                | ValueType::NativeTask(_)
                         )
                         || (self.type_contains_function(binding_type)?
                             && (!provenance.sources.is_empty()
@@ -453,11 +456,17 @@ impl Checker {
                     || (value_origin.as_ref().is_some_and(|origin| {
                         !origin.sources.is_empty() || origin.capture_effect.is_some()
                     }) && (self.type_contains_function(binding_type)?
-                        || matches!(binding_type, ValueType::Weak(_) | ValueType::Future(_))));
+                        || matches!(
+                            binding_type,
+                            ValueType::Weak(_) | ValueType::Future(_) | ValueType::NativeTask(_)
+                        )));
                 if value_has_references
                     || matches!(
                         binding_type,
-                        ValueType::Vector(_) | ValueType::Weak(_) | ValueType::Future(_)
+                        ValueType::Vector(_)
+                            | ValueType::Weak(_)
+                            | ValueType::Future(_)
+                            | ValueType::NativeTask(_)
                     )
                 {
                     if let Some((scope, _)) = self.lookup_local_with_scope(name) {
@@ -889,7 +898,10 @@ impl Checker {
                 if self.type_has_references(element_type)?
                     || matches!(
                         element_type,
-                        ValueType::Vector(_) | ValueType::Weak(_) | ValueType::Future(_)
+                        ValueType::Vector(_)
+                            | ValueType::Weak(_)
+                            | ValueType::Future(_)
+                            | ValueType::NativeTask(_)
                     )
                     || (self.type_contains_function(element_type)?
                         && (!element_origin.sources.is_empty()

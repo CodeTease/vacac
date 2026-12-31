@@ -39,6 +39,7 @@ enum ValueType {
     MutableReference(usize),
     Weak(usize),
     Future(usize),
+    NativeTask(usize),
     RawPointer(usize),
 }
 
@@ -188,7 +189,10 @@ struct Codegen<'ctx> {
     weak_type_ids: HashMap<ValueType, usize>,
     future_types: Vec<ValueType>,
     future_type_ids: HashMap<ValueType, usize>,
+    native_task_types: Vec<ValueType>,
+    native_task_type_ids: HashMap<ValueType, usize>,
     async_functions: HashMap<String, FunctionValue<'ctx>>,
+    async_native_functions: HashMap<String, ExternFunction>,
     raw_pointer_types: Vec<(ValueType, bool)>,
     raw_pointer_type_ids: HashMap<(ValueType, bool), usize>,
     scopes: Vec<HashMap<String, Local<'ctx>>>,
@@ -379,6 +383,12 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Future(index) => {
                 format!("Future<{}>", self.type_name(self.future_types[index]))
             }
+            ValueType::NativeTask(index) => {
+                format!(
+                    "NativeTask<{}>",
+                    self.type_name(self.native_task_types[index])
+                )
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -439,6 +449,12 @@ impl<'ctx> Codegen<'ctx> {
             }
             ArrayElementType::Future(index) => {
                 format!("Future<{}>", self.type_name(self.future_types[index]))
+            }
+            ArrayElementType::NativeTask(index) => {
+                format!(
+                    "NativeTask<{}>",
+                    self.type_name(self.native_task_types[index])
+                )
             }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];

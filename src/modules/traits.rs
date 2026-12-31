@@ -349,6 +349,7 @@ fn validate_type_shape(
         | Type::MutableReference(element, _)
         | Type::Weak(element)
         | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::RawPointer(element, _) => {
             validate_type_shape(element, parameters, self_allowed, shapes, span)
         }
@@ -391,6 +392,7 @@ fn type_contains_reference(ty: &Type) -> bool {
         | Type::Vector(element)
         | Type::Weak(element)
         | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::RawPointer(element, _) => type_contains_reference(element),
         Type::Tuple(elements) | Type::Applied(_, elements) => {
             elements.iter().any(type_contains_reference)
@@ -434,7 +436,9 @@ fn validate_signature_type(
         Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
             validate_signature_type(element, false, false, span)
         }
-        Type::Future(element) => validate_signature_type(element, false, true, span),
+        Type::Future(element) | Type::NativeTask(element) => {
+            validate_signature_type(element, false, true, span)
+        }
         Type::Tuple(elements) => {
             if elements.is_empty() {
                 return Err(at(span, "tuple types must contain at least one element"));
@@ -681,6 +685,7 @@ fn collect_target_parameters(
         | Type::MutableReference(element, _)
         | Type::Weak(element)
         | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::RawPointer(element, _) => {
             collect_target_parameters(element, allowed, used)?;
         }
@@ -1263,6 +1268,9 @@ pub(crate) fn substitute_parameters(ty: &Type, substitutions: &HashMap<String, T
         Type::Future(element) => {
             Type::Future(Box::new(substitute_parameters(element, substitutions)))
         }
+        Type::NativeTask(element) => {
+            Type::NativeTask(Box::new(substitute_parameters(element, substitutions)))
+        }
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(substitute_parameters(element, substitutions)),
             lifetime.clone(),
@@ -1334,6 +1342,7 @@ pub(crate) fn type_name(ty: &Type) -> String {
         ),
         Type::Weak(element) => format!("Weak<{}>", type_name(element)),
         Type::Future(element) => format!("Future<{}>", type_name(element)),
+        Type::NativeTask(element) => format!("NativeTask<{}>", type_name(element)),
         Type::Reference(element, _) => format!("&{}", type_name(element)),
         Type::MutableReference(element, _) => format!("&mut {}", type_name(element)),
         Type::RawPointer(element, mutable) => format!(
@@ -1414,6 +1423,9 @@ fn rename_overlap_variables(ty: &Type, side: &str, names: &mut HashMap<String, u
         Type::Weak(element) => Type::Weak(Box::new(rename_overlap_variables(element, side, names))),
         Type::Future(element) => {
             Type::Future(Box::new(rename_overlap_variables(element, side, names)))
+        }
+        Type::NativeTask(element) => {
+            Type::NativeTask(Box::new(rename_overlap_variables(element, side, names)))
         }
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(rename_overlap_variables(element, side, names)),
@@ -1509,6 +1521,7 @@ fn unify_overlap(
         (Type::Vector(left), Type::Vector(right))
         | (Type::Weak(left), Type::Weak(right))
         | (Type::Future(left), Type::Future(right))
+        | (Type::NativeTask(left), Type::NativeTask(right))
         | (Type::Reference(left, _), Type::Reference(right, _))
         | (Type::MutableReference(left, _), Type::MutableReference(right, _)) => {
             unify_overlap(left, right, bindings)
@@ -1577,6 +1590,7 @@ fn occurs_overlap(variable: &str, ty: &Type, bindings: &HashMap<String, Type>) -
         | Type::MutableReference(element, _)
         | Type::Weak(element)
         | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::RawPointer(element, _) => occurs_overlap(variable, element, bindings),
         Type::Tuple(elements) => elements
             .iter()

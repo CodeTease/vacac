@@ -178,7 +178,10 @@ impl Checker {
                 if self.type_has_references(ty)?
                     || (self.type_contains_function(ty)?
                         && (!origin.sources.is_empty() || origin.capture_effect.is_some()))
-                    || matches!(ty, ValueType::Vector(_) | ValueType::Future(_))
+                    || matches!(
+                        ty,
+                        ValueType::Vector(_) | ValueType::Future(_) | ValueType::NativeTask(_)
+                    )
                 {
                     let bound = if origin.owned_capability {
                         // The match consumed the scrutinee, so its capability

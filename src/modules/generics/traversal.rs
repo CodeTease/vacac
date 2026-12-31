@@ -425,11 +425,6 @@ impl Specializer {
                         _ => None,
                     });
                 for (index, argument) in args.iter_mut().enumerate() {
-                    // Result expectations are for this call, not its arguments.
-                    // Clear the slot while descending into nested calls; the
-                    // saved value below is used only after this call's argument
-                    // evidence has been collected.
-                    self.expected_call_return = None;
                     let expected = expected_parameters
                         .as_ref()
                         .and_then(|parameters| parameters.get(index))

@@ -416,6 +416,11 @@ impl Specializer {
                 substitutions,
                 span,
             )?)),
+            Type::NativeTask(element) => Type::NativeTask(Box::new(self.normalize_type(
+                *element,
+                substitutions,
+                span,
+            )?)),
             Type::Reference(element, lifetime) => Type::Reference(
                 Box::new(self.normalize_type(*element, substitutions, span)?),
                 lifetime,
@@ -474,6 +479,9 @@ impl Specializer {
                 self.substitute_known_type(element, substitutions)?,
             )),
             Type::Future(element) => Type::Future(Box::new(
+                self.substitute_known_type(element, substitutions)?,
+            )),
+            Type::NativeTask(element) => Type::NativeTask(Box::new(
                 self.substitute_known_type(element, substitutions)?,
             )),
             Type::Reference(element, lifetime) => Type::Reference(

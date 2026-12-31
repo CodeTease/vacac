@@ -490,6 +490,7 @@ fn type_has_static_function_return(ty: &Type) -> bool {
             }
             Type::Weak(element)
             | Type::Future(element)
+            | Type::NativeTask(element)
             | Type::Vector(element)
             | Type::Array(element, _)
             | Type::RawPointer(element, _) => visit(element, in_function_return),

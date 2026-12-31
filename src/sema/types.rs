@@ -1885,6 +1885,10 @@ impl Checker {
                 let payload = self.resolve_type(element, span)?;
                 self.future_type(payload)
             }
+            Type::NativeTask(element) => {
+                let payload = self.resolve_type(element, span)?;
+                self.native_task_type(payload)
+            }
             Type::Weak(element) => {
                 let element = self.resolve_type(element, span)?;
                 if !matches!(element, ValueType::Vector(_) | ValueType::Str) {
@@ -2090,6 +2094,12 @@ impl Checker {
             ValueType::Future(index) => {
                 format!("Future<{}>", self.type_name(self.future_types[index]))
             }
+            ValueType::NativeTask(index) => {
+                format!(
+                    "NativeTask<{}>",
+                    self.type_name(self.native_task_types[index])
+                )
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -2166,6 +2176,12 @@ impl Checker {
             }
             ArrayElementType::Future(index) => {
                 format!("Future<{}>", self.type_name(self.future_types[index]))
+            }
+            ArrayElementType::NativeTask(index) => {
+                format!(
+                    "NativeTask<{}>",
+                    self.type_name(self.native_task_types[index])
+                )
             }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
@@ -2295,6 +2311,12 @@ impl Checker {
                 };
                 ArrayElementType::Future(index)
             }
+            Type::NativeTask(_) => {
+                let ValueType::NativeTask(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                ArrayElementType::NativeTask(index)
+            }
             Type::RawPointer(element, mutable) => {
                 let ValueType::RawPointer(index) =
                     self.resolve_type(&Type::RawPointer(element.clone(), *mutable), span)?
@@ -2354,6 +2376,7 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => return Ok((false, false)),
             ValueType::Array(_)
             | ValueType::Vector(_)
@@ -2402,6 +2425,7 @@ impl Checker {
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => return Ok(false),
             ValueType::Array(_)
             | ValueType::Vector(_)
@@ -2520,6 +2544,7 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::RawPointer(_) => Ok(false),
@@ -2589,6 +2614,7 @@ impl Checker {
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
     }
@@ -2659,6 +2685,7 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok((false, false)),
         }
     }
@@ -2687,7 +2714,8 @@ impl Checker {
             Type::Array(element, _)
             | Type::Vector(element)
             | Type::Weak(element)
-            | Type::Future(element) => self.type_reference_flags_in_type(element, visited),
+            | Type::Future(element)
+            | Type::NativeTask(element) => self.type_reference_flags_in_type(element, visited),
             Type::Named(name) | Type::Applied(name, _) => {
                 let aggregate = self
                     .struct_ids
@@ -2818,6 +2846,7 @@ impl Checker {
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
             | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -2911,6 +2940,18 @@ impl Checker {
             index
         };
         ValueType::Future(index)
+    }
+
+    pub(super) fn native_task_type(&mut self, payload: ValueType) -> ValueType {
+        let index = if let Some(index) = self.native_task_type_ids.get(&payload) {
+            *index
+        } else {
+            let index = self.native_task_types.len();
+            self.native_task_types.push(payload);
+            self.native_task_type_ids.insert(payload, index);
+            index
+        };
+        ValueType::NativeTask(index)
     }
 
     pub(super) fn raw_pointer_type(&mut self, element: ValueType, mutable: bool) -> ValueType {
@@ -3396,7 +3437,8 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
-            | ValueType::Future(_) => Ok(false),
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_) => Ok(false),
         }
     }
 
@@ -3432,6 +3474,9 @@ impl Checker {
             ValueType::Future(index) => {
                 Type::Future(Box::new(self.type_from_value(self.future_types[index])))
             }
+            ValueType::NativeTask(index) => Type::NativeTask(Box::new(
+                self.type_from_value(self.native_task_types[index]),
+            )),
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -3477,6 +3522,9 @@ impl Checker {
             }
             ArrayElementType::Weak(index) => self.type_from_value(ValueType::Weak(index)),
             ArrayElementType::Future(index) => self.type_from_value(ValueType::Future(index)),
+            ArrayElementType::NativeTask(index) => {
+                self.type_from_value(ValueType::NativeTask(index))
+            }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -3501,7 +3549,8 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
-            | ValueType::Future(_) => Ok(false),
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_) => Ok(false),
             ValueType::RawPointer(_) => Ok(false),
             ValueType::Array(index) => {
                 self.global_element_is_static(self.array_shapes[index].element, visited)
@@ -3618,6 +3667,7 @@ impl From<ArrayElementType> for ValueType {
             ArrayElementType::MutableReference(index) => Self::MutableReference(index),
             ArrayElementType::Weak(index) => Self::Weak(index),
             ArrayElementType::Future(index) => Self::Future(index),
+            ArrayElementType::NativeTask(index) => Self::NativeTask(index),
             ArrayElementType::RawPointer(index) => Self::RawPointer(index),
         }
     }

@@ -170,6 +170,7 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
             Type::MutableReference(element, _)
             | Type::Weak(element)
             | Type::Future(element)
+            | Type::NativeTask(element)
             | Type::RawPointer(element, _) => check_type(
                 element,
                 parameters,
@@ -386,6 +387,7 @@ fn type_mentions_reference(ty: &Type) -> bool {
         | Type::Vector(element)
         | Type::Weak(element)
         | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::RawPointer(element, _) => type_mentions_reference(element),
         Type::Tuple(elements) | Type::Applied(_, elements) => {
             elements.iter().any(type_mentions_reference)

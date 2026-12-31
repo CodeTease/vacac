@@ -38,6 +38,8 @@ impl<'ctx> Codegen<'ctx> {
                     | ValueType::Enum(_)
                     | ValueType::Struct(_)
                     | ValueType::Tuple(_)
+                    | ValueType::Future(_)
+                    | ValueType::NativeTask(_)
                     | ValueType::RawPointer(_)
             ) {
                 let lhs = left.value.ok_or("left operand has no value")?;

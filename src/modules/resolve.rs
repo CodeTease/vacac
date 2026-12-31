@@ -291,6 +291,7 @@ fn is_reserved_alias(name: &str) -> bool {
             | "vaca_vec_truncate"
             | "Weak"
             | "Future"
+            | "NativeTask"
             | "Self"
     ) || crate::ast::is_std_intrinsic(name)
         || name.starts_with("vaca_gc_")
@@ -810,6 +811,7 @@ fn resolve_type(
         | crate::ast::Type::MutableReference(element, _)
         | crate::ast::Type::Weak(element)
         | crate::ast::Type::Future(element)
+        | crate::ast::Type::NativeTask(element)
         | crate::ast::Type::RawPointer(element, _) => resolve_type(element, module, span, scope)?,
         crate::ast::Type::Tuple(elements) => {
             for element in elements {

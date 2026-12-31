@@ -129,6 +129,7 @@ impl Checker {
                     ValueType::MutableReference(index) => ArrayElementType::MutableReference(index),
                     ValueType::Weak(index) => ArrayElementType::Weak(index),
                     ValueType::Future(index) => ArrayElementType::Future(index),
+                    ValueType::NativeTask(index) => ArrayElementType::NativeTask(index),
                     ValueType::Unit => {
                         return Err(at(*span, "array elements cannot have type `unit`"));
                     }
@@ -1563,16 +1564,19 @@ impl Checker {
                     return Err(at(*span, "`await` is only allowed in an `async fn` body"));
                 }
                 let future_type = self.check_expr(value, false)?;
-                let ValueType::Future(index) = future_type else {
-                    return Err(at(
-                        *span,
-                        format!(
-                            "`await` requires a Future value, got {}",
-                            self.type_name(future_type)
-                        ),
-                    ));
+                let payload_type = match future_type {
+                    ValueType::Future(index) => self.future_types[index],
+                    ValueType::NativeTask(index) => self.native_task_types[index],
+                    _ => {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "`await` requires a Future or NativeTask value, got {}",
+                                self.type_name(future_type)
+                            ),
+                        ));
+                    }
                 };
-                let payload_type = self.future_types[index];
                 // Await transfers the future's captured provenance to its
                 // result. In particular, generic payloads must not become
                 // reference-free merely because the runtime is opaque here.
