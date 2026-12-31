@@ -81,7 +81,10 @@ impl<'ctx> Codegen<'ctx> {
         // helpers with the same prefix have bodies instead.
         let needs_native_stdlib = codegen.module.get_functions().any(|function| {
             function.count_basic_blocks() == 0
-                && function.get_name().to_str().is_ok_and(|name| name.starts_with("vaca_std_"))
+                && function
+                    .get_name()
+                    .to_str()
+                    .is_ok_and(|name| name.starts_with("vaca_std_"))
         });
         if needs_native_stdlib {
             // `runtime/stdlib.c` is compiled with stack protection, so the
