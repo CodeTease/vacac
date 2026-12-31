@@ -1,0 +1,111 @@
+use super::common::{assert_compile_error, compile_and_run, run_compiler_with_args};
+use std::fs;
+
+fn assert_success(source: &str, name: &str, stdout: &str) {
+    let output = compile_and_run(source, name);
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), stdout);
+}
+
+#[test]
+fn async_functions_are_cold_suspend_and_memoize_results() {
+    assert_success(r#"
+        use std::task;
+
+        async fn answer(value: i64) -> i64 {
+            const values: Vec<i64> = vec_new();
+            vec_push(values, value);
+            const text = "suspended:" + "managed";
+            await task::yield_now();
+            await task::yield_now();
+            if len(values) != 1 || text == "" { return -1; }
+            values[0] + 1
+        }
+
+        async fn sum_two() -> i64 {
+            const first = task::spawn(answer(20));
+            const second = task::spawn(answer(21));
+            const a = await first;
+            const b = await first;
+            const c = await second;
+            a + b + c
+        }
+
+        fn main() -> i64 {
+            const result = task::block_on(sum_two());
+            print_i64(result);
+            result - 64
+        }
+    "#, "async_cold_memoized", "64\n");
+}
+
+#[test]
+fn async_survives_gc_stress_at_o0_and_o3() {
+    let source = r#"
+        use std::task;
+        use std::gc;
+
+        async fn make_text(seed: i64) -> str {
+            const values: Vec<str> = vec_new();
+            vec_push(values, "left:" + "right");
+            vec_push(values, "tail");
+            await task::yield_now();
+            gc::collect();
+            await task::sleep_millis(1);
+            if seed != 42 || len(values) != 2 || values[0] != "left:right" { return "bad"; }
+            values[1]
+        }
+
+        fn main() -> i64 {
+            println(task::block_on(make_text(42)));
+            0
+        }
+    "#;
+    for optimization in ["-O0", "-O3"] {
+        let (dir, output) = run_compiler_with_args(source, "async_gc_matrix", &["--run", optimization]);
+        assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "tail\n");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn async_control_flow_generics_and_unit_results_work() {
+    assert_success(r#"
+        use std::task;
+
+        async fn identity<T>(value: T) -> T {
+            await task::yield_now();
+            value
+        }
+
+        async fn sum(limit: i64) -> i64 {
+            let total = 0;
+            for index in 0..limit {
+                if index == 3 { continue; }
+                total = total + await identity::<i64>(index);
+            }
+            match total {
+                0 => { -1 },
+                value => { value },
+            }
+        }
+
+        async fn run() -> unit {
+            await task::yield_now();
+            print_i64(await identity::<i64>(42));
+            print_i64(await sum(5));
+            return;
+        }
+
+        fn main() -> i64 { task::block_on(run()); 0 }
+    "#, "async_generics_control", "42\n7\n");
+}
+
+#[test]
+fn async_rejects_invalid_await_and_reference_boundaries() {
+    assert_compile_error("fn main() -> i64 { await 1; 0 }", "await_outside_async", "`await` is only allowed");
+    assert_compile_error("async fn bad() -> i64 { await 1 } fn main() -> i64 { 0 }", "await_non_future", "requires a Future");
+    assert_compile_error("async fn bad<'a>(value: &'a i64) -> i64 { *value } fn main() -> i64 { 0 }", "async_reference_param", "parameters cannot contain safe references");
+    assert_compile_error("async fn bad() -> i64 { 1 } fn main() -> i64 { await bad(); 0 }", "await_in_main", "only allowed");
+}

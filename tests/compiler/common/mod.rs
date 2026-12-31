@@ -3,6 +3,9 @@ use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+mod process;
+use process::output_with_timeout;
+
 pub(crate) fn compiler_bin() -> OsString {
     match std::env::var_os("VACAC_TEST_BIN") {
         Some(value) => {
@@ -119,7 +122,7 @@ pub(crate) fn compile_and_run(source: &str, test_name: &str) -> std::process::Ou
         panic!("compiler failed:\n{error}");
     }
     let executable = dir.join("program");
-    let run = Command::new(&executable).output().unwrap();
+    let run = output_with_timeout(&mut Command::new(&executable));
     let _ = fs::remove_dir_all(dir);
     run
 }

@@ -1,5 +1,7 @@
 #[path = "compiler/affine_references.rs"]
 mod affine_references;
+#[path = "compiler/async.rs"]
+mod r#async;
 #[path = "compiler/arrays.rs"]
 mod arrays;
 #[path = "compiler/bitwise.rs"]
