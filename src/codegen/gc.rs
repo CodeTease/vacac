@@ -74,6 +74,10 @@ impl<'ctx> Codegen<'ctx> {
             ("vaca_gc_stat", int.fn_type(&[int.into()], false)),
             ("vaca_gc_mark", void.fn_type(&[ptr.into()], false)),
             ("vaca_gc_mark_address", void.fn_type(&[ptr.into()], false)),
+            (
+                "vaca_gc_set_finalizer",
+                void.fn_type(&[ptr.into(), ptr.into()], false),
+            ),
             ("vaca_gc_weak_new", ptr.fn_type(&[ptr.into()], false)),
             (
                 "vaca_gc_weak_get",

@@ -6,6 +6,16 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn declare_globals(&mut self, program: &Program) -> Result<(), Diagnostic> {
         for declaration in &program.globals {
             self.module_context = declaration.module.clone();
+            if declaration.name.starts_with("vaca_gc_")
+                || declaration.name.starts_with("vaca_std_")
+                || declaration.name.starts_with("vaca_task_")
+                || declaration.name.starts_with("vaca_native_job_")
+            {
+                return Err(Diagnostic::at(
+                    declaration.span.into(),
+                    format!("`{}` is a reserved compiler/runtime name", declaration.name),
+                ));
+            }
             let ty = declaration.ty.as_ref().ok_or_else(|| {
                 Diagnostic::at(
                     declaration.span.into(),

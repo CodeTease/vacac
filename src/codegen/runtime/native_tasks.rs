@@ -19,6 +19,9 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         name: &str,
     ) -> Result<FunctionValue<'ctx>, Diagnostic> {
+        if name == "free" {
+            self.reject_runtime_libc_collisions(&["free"], "native task results")?;
+        }
         if let Some(function) = self.module.get_function(name) {
             return Ok(function);
         }
@@ -37,9 +40,6 @@ impl<'ctx> Codegen<'ctx> {
             _ => return Err(format!("unknown native-job runtime function `{name}`").into()),
         };
         let function = self.module.add_function(name, signature, None);
-        if name == "free" {
-            self.reject_runtime_libc_collisions(&["free"], "native task results")?;
-        }
         Ok(function)
     }
 
@@ -121,9 +121,11 @@ impl<'ctx> Codegen<'ctx> {
             let value = stub
                 .get_nth_param(index as u32)
                 .ok_or("native declaration parameter missing")?;
-            self.builder
+            let store = self
+                .builder
                 .build_store(slot, value)
                 .map_err(|error| error.to_string())?;
+            store.set_alignment(1).map_err(|error| error.to_string())?;
         }
 
         let submit = self.native_job_runtime("vaca_native_job_submit")?;
@@ -160,6 +162,52 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_store(job_slot, job)
             .map_err(|error| error.to_string())?;
+        if self.precise_gc {
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let finalize = self.module.add_function(
+                &format!("vaca.native.finalize.{name}"),
+                self.context.void_type().fn_type(&[ptr.into()], false),
+                Some(Linkage::Internal),
+            );
+            let saved_finalize_block = self.builder.get_insert_block();
+            let saved_finalize_function = self.current_function.replace(finalize);
+            let finalize_entry = self.context.append_basic_block(finalize, "entry");
+            self.builder.position_at_end(finalize_entry);
+            let finalized_task = finalize.get_nth_param(0).unwrap().into_pointer_value();
+            let finalize_job_slot = self
+                .builder
+                .build_struct_gep(task_layout, finalized_task, 0, "native.finalize.job.slot")
+                .map_err(|error| error.to_string())?;
+            let finalize_job = self
+                .builder
+                .build_load(ptr, finalize_job_slot, "native.finalize.job")
+                .map_err(|error| error.to_string())?;
+            let release = self.native_job_runtime("vaca_native_job_release")?;
+            self.builder
+                .build_call(release, &[finalize_job.into()], "")
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_store(finalize_job_slot, ptr.const_null())
+                .map_err(|error| error.to_string())?;
+            self.builder
+                .build_return(None)
+                .map_err(|error| error.to_string())?;
+            if let Some(block) = saved_finalize_block {
+                self.builder.position_at_end(block);
+            }
+            self.current_function = saved_finalize_function;
+            let set_finalizer = self.gc_runtime("vaca_gc_set_finalizer");
+            self.builder
+                .build_call(
+                    set_finalizer,
+                    &[
+                        task.into(),
+                        finalize.as_global_value().as_pointer_value().into(),
+                    ],
+                    "",
+                )
+                .map_err(|error| error.to_string())?;
+        }
         self.builder
             .build_return(Some(&task))
             .map_err(|error| error.to_string())?;
@@ -231,6 +279,9 @@ impl<'ctx> Codegen<'ctx> {
         let poll = self
             .context
             .append_basic_block(function, "native.await.poll");
+        let check = self
+            .context
+            .append_basic_block(function, "native.await.check");
         let pending = self
             .context
             .append_basic_block(function, "native.await.pending");
@@ -241,25 +292,30 @@ impl<'ctx> Codegen<'ctx> {
             .context
             .append_basic_block(function, "native.await.complete");
 
-        let initial_state = self
+        self.builder
+            .build_unconditional_branch(poll)
+            .map_err(|error| error.to_string())?;
+
+        self.builder.position_at_end(poll);
+        let state = self
             .builder
             .build_load(self.i64_type(), state_slot, "native.state")
             .map_err(|error| error.to_string())?
             .into_int_value();
-        let initially_ready = self
+        let is_complete = self
             .builder
             .build_int_compare(
                 IntPredicate::NE,
-                initial_state,
+                state,
                 self.i64_type().const_zero(),
                 "native.complete",
             )
             .map_err(|error| error.to_string())?;
         self.builder
-            .build_conditional_branch(initially_ready, complete, poll)
+            .build_conditional_branch(is_complete, complete, check)
             .map_err(|error| error.to_string())?;
 
-        self.builder.position_at_end(poll);
+        self.builder.position_at_end(check);
         let job_slot = self
             .builder
             .build_struct_gep(layout, task_pointer, 0, "native.await.job.slot")
@@ -296,9 +352,9 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(pending);
-        let yield_now = self.task_runtime("vaca_task_yield_now")?;
+        let await_native = self.task_runtime("vaca_task_await_native")?;
         self.builder
-            .build_call(yield_now, &[], "")
+            .build_call(await_native, &[job.into()], "")
             .map_err(|error| error.to_string())?;
         self.builder
             .build_unconditional_branch(poll)

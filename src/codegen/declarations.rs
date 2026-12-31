@@ -1273,6 +1273,10 @@ impl<'ctx> Codegen<'ctx> {
                     | "vaca_vec_new"
                     | "vaca_vec_push"
             ) || is_std_intrinsic(&function.name)
+                || function.name.starts_with("vaca_gc_")
+                || function.name.starts_with("vaca_std_")
+                || function.name.starts_with("vaca_task_")
+                || function.name.starts_with("vaca_native_job_")
             {
                 return Err(Diagnostic::at(
                     function.span.into(),
@@ -1399,6 +1403,19 @@ impl<'ctx> Codegen<'ctx> {
         }
         for function in &program.extern_functions {
             self.module_context = function.module.clone();
+            if function.link_name.starts_with("vaca_gc_")
+                || function.link_name.starts_with("vaca_std_")
+                || function.link_name.starts_with("vaca_task_")
+                || function.link_name.starts_with("vaca_native_job_")
+            {
+                return Err(Diagnostic::at(
+                    function.span.into(),
+                    format!(
+                        "C symbol `{}` conflicts with a reserved compiler/runtime symbol",
+                        function.link_name
+                    ),
+                ));
+            }
             if function.is_async_native {
                 if function.params.len() > 8
                     || function.params.iter().any(|param| {

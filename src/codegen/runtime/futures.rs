@@ -33,11 +33,13 @@ impl<'ctx> Codegen<'ctx> {
         let void = self.context.void_type();
         let signature = match name {
             "vaca_task_init" => self.context.i32_type().fn_type(&[int.into()], false),
-            "vaca_task_shutdown" => void.fn_type(&[], false),
+            "vaca_task_init_current" => self.context.i32_type().fn_type(&[], false),
+            "vaca_task_shutdown" => self.context.i32_type().fn_type(&[], false),
             "vaca_task_spawn" | "vaca_task_block_on" => {
                 self.context.i32_type().fn_type(&[ptr.into()], false)
             }
             "vaca_task_await" => void.fn_type(&[ptr.into()], false),
+            "vaca_task_await_native" => void.fn_type(&[ptr.into()], false),
             "vaca_task_yield_now" => void.fn_type(&[], false),
             "vaca_task_sleep_millis" => void.fn_type(&[int.into()], false),
             _ => return Err(format!("unknown task runtime function `{name}`").into()),
@@ -223,7 +225,7 @@ impl<'ctx> Codegen<'ctx> {
             "async.environment",
         )?;
         self.root_managed_pointer(environment, false)?;
-        for (index, _) in captures.iter().enumerate() {
+        for (index, capture) in captures.iter().enumerate() {
             let slot = self
                 .builder
                 .build_struct_gep(
@@ -236,6 +238,7 @@ impl<'ctx> Codegen<'ctx> {
             self.builder
                 .build_store(slot, stub.get_nth_param(index as u32).unwrap())
                 .map_err(|e| e.to_string())?;
+            self.emit_gc_owner_slot_barrier(environment, slot, capture.ty)?;
         }
         let future_layout = self.future_layout(result)?;
         let future_scanner = self.future_scanner(result)?;
@@ -429,6 +432,43 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_call(await_fn, &[pointer.into()], "")
             .map_err(|e| e.to_string())?;
+        let layout = self.future_layout(result)?;
+        let state_slot = self
+            .builder
+            .build_struct_gep(layout, pointer, 3, "await.state.slot")
+            .map_err(|e| e.to_string())?;
+        let state = self
+            .builder
+            .build_load(self.i64_type(), state_slot, "await.state")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let ready = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                state,
+                self.i64_type().const_int(2, false),
+                "await.ready",
+            )
+            .map_err(|e| e.to_string())?;
+        let function = self.current_function.ok_or("await outside function")?;
+        let trap = self.context.append_basic_block(function, "await.trap");
+        let success = self.context.append_basic_block(function, "await.success");
+        self.builder
+            .build_conditional_branch(ready, success, trap)
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(trap);
+        self.builder
+            .build_call(
+                self.runtime_exit_function(),
+                &[self.context.i32_type().const_int(1, false).into()],
+                "",
+            )
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(success);
         self.emit_await_result(future, result)
     }
 }
