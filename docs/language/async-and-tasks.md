@@ -24,7 +24,10 @@ Vaca uses cooperative coroutines on one executor thread. A task runs until it
 returns or suspends at `await`, `task::yield_now`, or `task::sleep_millis`.
 Synchronous Vaca code, ordinary blocking FFI, and long non-yielding loops block
 other tasks. The current Linux/POSIX implementation gives each coroutine a
-private native stack; this is an implementation detail, not a stable ABI.
+private 256 KiB native stack with a `PROT_NONE` guard region; this is an
+implementation detail, not a stable ABI. A single oversized stack frame can
+still overflow the stack, so async bodies should avoid very large by-value
+locals.
 
 `Future<T>` values are executor-local. They can be copied and stored in local
 aggregates and vectors, and compare by identity. They cannot be sent to native
@@ -63,9 +66,10 @@ usual.
 ## Native parallel jobs
 
 Native jobs are a separate facility from Vaca threads. The Vaca executor stays
-single-threaded while registered C callbacks execute on a bounded worker pool.
-Workers receive copied native input and return copied native results. They may
-not enter Vaca, use managed pointers or globals, or call GC/task APIs.
+single-threaded while registered C callbacks execute on a bounded worker pool
+created lazily on the first submission. Workers receive copied native input and
+return copied native results. They may not enter Vaca, use managed pointers or
+globals, or call GC/task APIs.
 
 See [C FFI](../c-ffi.md#native-async-jobs) for the declaration syntax and callback
 ABI. No general `Send` guarantee exists: shallow Vaca vectors, closure

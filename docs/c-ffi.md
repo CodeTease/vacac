@@ -64,9 +64,10 @@ fn main() -> i64 { task::block_on(run()) }
 
 Calling an `async_native` declaration returns `NativeTask<T>` rather than invoking
 C synchronously. Awaiting it is valid only in an async function; the executor
-polls native readiness and yields to other coroutines. Repeated awaits return a
-memoized result. A nonzero callback status, missing result, or wrong result size
-terminates the process with status 1.
+parks the task until the callback completes and wakes it through the native
+completion signal. Repeated awaits return a memoized result. A nonzero callback
+status, missing result, or wrong result size terminates the process with status
+1. Worker threads are created lazily on the first native job submission.
 
 Parameters may be `i64`, `f32`, `f64`, or `bool`; results may also be `unit`.
 There are at most eight parameters. Managed strings, vectors, aggregates,
