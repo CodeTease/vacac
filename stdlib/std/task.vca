@@ -1,0 +1,22 @@
+/// Schedule a cold future on the current thread's cooperative executor.
+/// The returned handle aliases the same future and may be awaited repeatedly.
+pub fn spawn<T>(future: Future<T>) -> Future<T> {
+    __std_task_spawn(future);
+    future
+}
+
+/// Run a future and all work it spawns to completion on the current thread.
+/// This is intended for synchronous entry points, normally `main`.
+pub fn block_on<T>(future: Future<T>) -> T {
+    __std_task_block_on(future)
+}
+
+/// Suspend the current async function and let other ready tasks run.
+pub async fn yield_now() -> unit {
+    __std_task_yield()
+}
+
+/// Suspend for at least the requested duration without blocking other tasks.
+pub async fn sleep_millis(milliseconds: i64) -> unit {
+    __std_task_sleep(milliseconds)
+}

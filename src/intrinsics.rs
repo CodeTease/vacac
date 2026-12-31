@@ -99,6 +99,26 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         signature: None,
     },
     IntrinsicSpec {
+        name: "__std_task_spawn",
+        module: "std::task",
+        signature: None,
+    },
+    IntrinsicSpec {
+        name: "__std_task_block_on",
+        module: "std::task",
+        signature: None,
+    },
+    IntrinsicSpec {
+        name: "__std_task_yield",
+        module: "std::task",
+        signature: None,
+    },
+    IntrinsicSpec {
+        name: "__std_task_sleep",
+        module: "std::task",
+        signature: None,
+    },
+    IntrinsicSpec {
         name: "__std_vec_reserve",
         module: "std::vec",
         signature: None,
