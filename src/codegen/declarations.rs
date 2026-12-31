@@ -37,6 +37,13 @@ impl<'ctx> Codegen<'ctx> {
         codegen.declare_structs(program)?;
         codegen.define_enums()?;
         codegen.declare_functions(program)?;
+        for function in &program.extern_functions {
+            if function.is_async_native {
+                codegen
+                    .async_native_functions
+                    .insert(function.name.clone(), function.clone());
+            }
+        }
         codegen.declare_globals(program).map_err(|error| {
             if error.span.is_some() {
                 error
@@ -62,7 +69,6 @@ impl<'ctx> Codegen<'ctx> {
             })?;
         }
         codegen.emit_async_stubs(program)?;
-        codegen.emit_async_native_stubs(program)?;
         codegen.emit_c_main_wrapper(program)?;
         codegen.emit_pending_gc_frames()?;
         codegen.internalize_compiler_functions(program);
@@ -166,7 +172,7 @@ impl<'ctx> Codegen<'ctx> {
     /// Vaca functions and user-written C declarations are not the C library
     /// functions that LLVM recognizes by name. Without this attribute the
     /// optimizer may replace or delete calls to names such as `labs`.
-    fn mark_not_builtin(&self, function: FunctionValue<'ctx>) -> Result<(), Diagnostic> {
+    pub(super) fn mark_not_builtin(&self, function: FunctionValue<'ctx>) -> Result<(), Diagnostic> {
         let kind = Attribute::get_named_enum_kind_id("nobuiltin");
         if kind == 0 {
             return Err("LLVM does not recognize the `nobuiltin` function attribute".into());
@@ -765,6 +771,14 @@ impl<'ctx> Codegen<'ctx> {
     /// an unused declaration does not create a link dependency.
     pub(super) fn call_target(&mut self, name: &str) -> Result<FunctionValue<'ctx>, Diagnostic> {
         self.ensure_builtin(name)?;
+        if self.async_native_functions.contains_key(name)
+            && self
+                .module
+                .get_function(&format!("vaca.native.call.{name}"))
+                .is_none()
+        {
+            self.emit_async_native_stub(name)?;
+        }
         if self.extern_string_functions.contains_key(name)
             && !self.c_string_wrappers.contains_key(name)
         {
@@ -1497,31 +1511,12 @@ impl<'ctx> Codegen<'ctx> {
                     ),
                 ));
             }
-            let external = if function.is_async_native {
-                let ptr = self.context.ptr_type(AddressSpace::default());
-                let size = self.i64_type();
-                let callback_type =
-                    ptr.fn_type(&[ptr.into(), size.into(), ptr.into(), ptr.into()], false);
-                self.module
-                    .add_function(&function.link_name, callback_type, None);
-                self.module.add_function(
-                    &format!("vaca.native.call.{}", function.name),
-                    self.llvm_fn_type(&params, ret)?,
-                    Some(Linkage::Internal),
-                )
-            } else {
-                self.module.add_function(
-                    &function.link_name,
-                    self.llvm_fn_type(&params, ret)?,
-                    None,
-                )
-            };
+            let external = self.module.add_function(
+                &function.link_name,
+                self.llvm_fn_type(&params, ret)?,
+                None,
+            );
             self.mark_not_builtin(external)?;
-            self.mark_not_builtin(
-                self.module
-                    .get_function(&function.link_name)
-                    .ok_or("missing C external declaration")?,
-            )?;
             if result == ValueType::Str {
                 self.extern_string_functions
                     .insert(function.name.clone(), function.clone());

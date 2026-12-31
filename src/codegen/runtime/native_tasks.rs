@@ -43,36 +43,64 @@ impl<'ctx> Codegen<'ctx> {
         Ok(function)
     }
 
-    pub(in crate::codegen) fn emit_async_native_stubs(
+    pub(in crate::codegen) fn emit_async_native_stub(
         &mut self,
-        program: &Program,
+        name: &str,
     ) -> Result<(), Diagnostic> {
-        for function in program
-            .extern_functions
-            .iter()
-            .filter(|function| function.is_async_native)
-        {
-            self.emit_async_native_stub(function)?;
-        }
-        Ok(())
-    }
-
-    fn emit_async_native_stub(&mut self, function: &ExternFunction) -> Result<(), Diagnostic> {
-        self.module_context = function.module.clone();
-        let stub = self.functions[&function.name];
+        let function = self
+            .async_native_functions
+            .get(name)
+            .cloned()
+            .ok_or_else(|| {
+                Diagnostic::from(format!("missing async_native declaration `{name}`"))
+            })?;
+        let callback_type = {
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            ptr.fn_type(
+                &[ptr.into(), self.i64_type().into(), ptr.into(), ptr.into()],
+                false,
+            )
+        };
+        let callback = self
+            .module
+            .add_function(&function.link_name, callback_type, None);
+        self.mark_not_builtin(callback)?;
+        let stub = self.module.add_function(
+            &format!("vaca.native.call.{name}"),
+            self.llvm_fn_type(
+                &self
+                    .signatures
+                    .get(name)
+                    .ok_or("missing async_native signature")?
+                    .0,
+                self.signatures
+                    .get(name)
+                    .ok_or("missing async_native signature")?
+                    .1,
+            )?,
+            Some(Linkage::Internal),
+        );
+        self.functions.insert(name.to_owned(), stub);
+        let saved_block = self.builder.get_insert_block();
+        let saved_function = self.current_function.replace(stub);
         let entry = self.context.append_basic_block(stub, "entry");
         self.builder.position_at_end(entry);
-        self.current_function = Some(stub);
-        self.scopes.clear();
-        self.loop_targets.clear();
-        self.scopes.push(HashMap::default());
 
-        let params = function
-            .params
-            .iter()
-            .map(|param| self.resolve_type(&param.ty, param.span))
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = self.resolve_type(&function.return_type, function.span)?;
+        let params = self
+            .signatures
+            .get(name)
+            .ok_or("missing async_native signature")?
+            .0
+            .clone();
+        let ValueType::NativeTask(index) = self
+            .signatures
+            .get(name)
+            .ok_or("missing async_native signature")?
+            .1
+        else {
+            return Err("async_native public return is not NativeTask".into());
+        };
+        let result = self.native_task_types[index];
         let input_fields = params
             .iter()
             .map(|ty| {
@@ -95,10 +123,6 @@ impl<'ctx> Codegen<'ctx> {
                 .map_err(|error| error.to_string())?;
         }
 
-        let callback = self
-            .module
-            .get_function(&function.link_name)
-            .ok_or("missing native callback declaration")?;
         let submit = self.native_job_runtime("vaca_native_job_submit")?;
         let job = self
             .builder
@@ -137,8 +161,10 @@ impl<'ctx> Codegen<'ctx> {
             .build_return(Some(&task))
             .map_err(|error| error.to_string())?;
         self.finish_gc_frame(stub)?;
-        self.current_function = None;
-        self.scopes.clear();
+        self.current_function = saved_function;
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
         Ok(())
     }
 

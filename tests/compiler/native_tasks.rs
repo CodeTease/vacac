@@ -4,11 +4,14 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn native_helper(test_name: &str) -> PathBuf {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/compiler/async_native_helper.c");
-    let object = std::env::temp_dir().join(format!("vacac-{test_name}-helper-{}.o", std::process::id()));
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/compiler/async_native_helper.c");
+    let object =
+        std::env::temp_dir().join(format!("vacac-{test_name}-helper-{}.o", std::process::id()));
     let status = Command::new("cc")
-        .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-c"])
+        .args([
+            "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-c",
+        ])
         .arg(source)
         .arg("-o")
         .arg(&object)
@@ -22,7 +25,8 @@ fn native_helper(test_name: &str) -> PathBuf {
 fn native_jobs_execute_in_parallel_and_memoize_results() {
     let helper = native_helper("parallel");
     let object = helper.to_str().unwrap();
-    let (dir, output) = run_compiler_with_args(r#"
+    let (dir, output) = run_compiler_with_args(
+        r#"
         use std::task;
         async_native extern "C" fn parallel_double(value: i64) -> i64;
 
@@ -39,8 +43,17 @@ fn native_jobs_execute_in_parallel_and_memoize_results() {
         }
 
         fn main() -> i64 { task::block_on(run()) }
-    "#, "native_parallel", &["--run", "--link-object", object]);
-    assert!(output.status.success(), "status: {:?}, stdout: {}, stderr: {}", output.status.code(), String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    "#,
+        "native_parallel",
+        &["--run", "--link-object", object],
+    );
+    assert!(
+        output.status.success(),
+        "status: {:?}, stdout: {}, stderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "22\n");
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_file(helper);
@@ -50,7 +63,8 @@ fn native_jobs_execute_in_parallel_and_memoize_results() {
 fn native_jobs_transport_scalar_values_and_report_callback_failure() {
     let helper = native_helper("mixed");
     let object = helper.to_str().unwrap();
-    let (dir, output) = run_compiler_with_args(r#"
+    let (dir, output) = run_compiler_with_args(
+        r#"
         use std::task;
         async_native extern "C" fn mixed_result(left: i64, right: f64, flag: bool) -> f64;
         async_native extern "C" fn fail_job() -> i64;
@@ -63,11 +77,35 @@ fn native_jobs_transport_scalar_values_and_report_callback_failure() {
         }
 
         fn main() -> i64 { task::block_on(run()) }
-    "#, "native_mixed_failure", &["--run", "--link-object", object]);
-    assert_eq!(output.status.code(), Some(1), "stdout: {}, stderr: {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    "#,
+        "native_mixed_failure",
+        &["--run", "--link-object", object],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "41.75\n");
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_file(helper);
+}
+
+#[test]
+fn unused_async_native_declaration_has_no_link_dependency() {
+    let (dir, output) = run_compiler_with_args(
+        "async_native extern \"C\" fn missing_worker() -> i64; fn main() -> i64 { 0 }",
+        "native_unused_declaration",
+        &["--run"],
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
