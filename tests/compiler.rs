@@ -1,9 +1,9 @@
 #[path = "compiler/affine_references.rs"]
 mod affine_references;
-#[path = "compiler/async.rs"]
-mod r#async;
 #[path = "compiler/arrays.rs"]
 mod arrays;
+#[path = "compiler/async.rs"]
+mod r#async;
 #[path = "compiler/bitwise.rs"]
 mod bitwise;
 #[path = "compiler/cli.rs"]
@@ -34,6 +34,8 @@ mod language;
 mod matching_loops;
 #[path = "compiler/modules.rs"]
 mod modules;
+#[path = "compiler/native_tasks.rs"]
+mod native_tasks;
 #[path = "compiler/nested_matching.rs"]
 mod nested_matching;
 #[path = "compiler/nll.rs"]

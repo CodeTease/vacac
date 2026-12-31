@@ -3,13 +3,18 @@ use std::fs;
 
 fn assert_success(source: &str, name: &str, stdout: &str) {
     let output = compile_and_run(source, name);
-    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&output.stdout), stdout);
 }
 
 #[test]
 fn async_functions_are_cold_suspend_and_memoize_results() {
-    assert_success(r#"
+    assert_success(
+        r#"
         use std::task;
 
         async fn answer(value: i64) -> i64 {
@@ -36,7 +41,10 @@ fn async_functions_are_cold_suspend_and_memoize_results() {
             print_i64(result);
             result - 64
         }
-    "#, "async_cold_memoized", "64\n");
+    "#,
+        "async_cold_memoized",
+        "64\n",
+    );
 }
 
 #[test]
@@ -62,8 +70,13 @@ fn async_survives_gc_stress_at_o0_and_o3() {
         }
     "#;
     for optimization in ["-O0", "-O3"] {
-        let (dir, output) = run_compiler_with_args(source, "async_gc_matrix", &["--run", optimization]);
-        assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+        let (dir, output) =
+            run_compiler_with_args(source, "async_gc_matrix", &["--run", optimization]);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(String::from_utf8_lossy(&output.stdout), "tail\n");
         let _ = fs::remove_dir_all(dir);
     }
@@ -71,7 +84,8 @@ fn async_survives_gc_stress_at_o0_and_o3() {
 
 #[test]
 fn async_control_flow_generics_and_unit_results_work() {
-    assert_success(r#"
+    assert_success(
+        r#"
         use std::task;
 
         async fn identity<T>(value: T) -> T {
@@ -99,13 +113,88 @@ fn async_control_flow_generics_and_unit_results_work() {
         }
 
         fn main() -> i64 { task::block_on(run()); 0 }
-    "#, "async_generics_control", "42\n7\n");
+    "#,
+        "async_generics_control",
+        "42\n7\n",
+    );
+}
+
+#[test]
+fn spawn_is_cold_and_yield_is_fifo() {
+    assert_success(
+        r#"
+        use std::task;
+
+        async fn worker(id: i64) -> i64 {
+            print_i64(id);
+            await task::yield_now();
+            print_i64(id + 10);
+            id
+        }
+
+        async fn parent() -> i64 {
+            print_i64(0);
+            task::spawn(worker(1));
+            task::spawn(worker(2));
+            print_i64(3);
+            await task::yield_now();
+            print_i64(4);
+            0
+        }
+
+        fn main() -> i64 { task::block_on(parent()) }
+    "#,
+        "async_fifo",
+        "0\n3\n1\n2\n4\n11\n12\n",
+    );
+}
+
+#[test]
+fn block_on_drains_spawned_work_even_when_handles_are_dropped() {
+    assert_success(
+        r#"
+        use std::task;
+
+        async fn child() -> i64 {
+            await task::yield_now();
+            print_i64(7);
+            7
+        }
+
+        async fn parent() -> i64 {
+            task::spawn(child());
+            await task::yield_now();
+            print_i64(3);
+            3
+        }
+
+        fn main() -> i64 { task::block_on(parent()) - 3 }
+    "#,
+        "async_structured_drain",
+        "3\n7\n",
+    );
 }
 
 #[test]
 fn async_rejects_invalid_await_and_reference_boundaries() {
-    assert_compile_error("fn main() -> i64 { await 1; 0 }", "await_outside_async", "`await` is only allowed");
-    assert_compile_error("async fn bad() -> i64 { await 1 } fn main() -> i64 { 0 }", "await_non_future", "requires a Future");
-    assert_compile_error("async fn bad<'a>(value: &'a i64) -> i64 { *value } fn main() -> i64 { 0 }", "async_reference_param", "parameters cannot contain safe references");
-    assert_compile_error("async fn bad() -> i64 { 1 } fn main() -> i64 { await bad(); 0 }", "await_in_main", "only allowed");
+    assert_compile_error(
+        "fn main() -> i64 { await 1; 0 }",
+        "await_outside_async",
+        "`await` is only allowed",
+    );
+    assert_compile_error(
+        "async fn bad() -> i64 { await 1 } fn main() -> i64 { 0 }",
+        "await_non_future",
+        "requires a Future",
+    );
+    assert_compile_error(
+        "async fn bad<'a>(value: &'a i64) -> i64 { *value } fn main() -> i64 { 0 }",
+        "async_reference_param",
+        "parameters cannot contain safe references",
+    );
+    assert_compile_error(
+        "async fn bad() -> i64 { 1 } fn main() -> i64 { await bad(); 0 }",
+        "await_in_main",
+        "only allowed",
+    );
 }

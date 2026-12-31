@@ -84,12 +84,12 @@ pub(crate) fn run_compiler_with_args(
     fs::create_dir_all(&dir).unwrap();
     let source_path = dir.join("test.vca");
     fs::write(&source_path, source).unwrap();
-    let output = Command::new(compiler_bin())
-        .arg(&source_path)
-        .args(test_gc_args(args))
-        .current_dir(&dir)
-        .output()
-        .unwrap();
+    let output = output_with_timeout(
+        Command::new(compiler_bin())
+            .arg(&source_path)
+            .args(test_gc_args(args))
+            .current_dir(&dir),
+    );
     (dir, output)
 }
 
