@@ -329,12 +329,15 @@ impl Specializer {
             .map(|argument| self.normalize_type(argument, substitutions, call_span))
             .collect::<Result<Vec<_>, _>>()?;
 
+        let mut formal_substitutions = HashMap::default();
+        formal_substitutions.insert("Self".to_owned(), Type::Parameter("#Self".to_owned()));
         let mut inferred = Substitution::default();
         if let Some(expected) = self.expected_call_return.take() {
+            let return_type = substitute_parameters(&function.return_type, &formal_substitutions);
             let expected_return = if function.is_async {
-                Type::Future(Box::new(function.return_type.clone()))
+                Type::Future(Box::new(return_type))
             } else {
-                function.return_type.clone()
+                return_type
             };
             self.unify(&expected_return, &expected, &mut inferred, call_span)?;
         }
@@ -356,8 +359,6 @@ impl Specializer {
             inferred.insert(parameter.name.clone(), argument.clone());
         }
 
-        let mut formal_substitutions = HashMap::default();
-        formal_substitutions.insert("Self".to_owned(), Type::Parameter("#Self".to_owned()));
         let formals = function
             .params
             .iter()

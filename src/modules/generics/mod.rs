@@ -101,6 +101,8 @@ pub(super) fn monomorphize(
             || is_std_intrinsic(&function.name)
             || function.name.starts_with("vaca_gc_")
             || function.name.starts_with("vaca_std_")
+            || function.name.starts_with("vaca_task_")
+            || function.name.starts_with("vaca_native_job_")
         {
             return Err(Diagnostic::at(
                 function.span.into(),

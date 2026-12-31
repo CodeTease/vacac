@@ -396,12 +396,15 @@ impl Specializer {
                         {
                             explicit_arguments.insert(parameter.name.clone(), argument.clone());
                         }
-                    } else if !template.is_async
-                        && let Some(expected) = expected_return.as_ref()
-                    {
+                    } else if let Some(expected) = expected_return.as_ref() {
                         let expected =
                             self.normalize_type(expected.clone(), substitutions, *span)?;
-                        self.unify(&template.return_type, &expected, &mut inferred, *span)?;
+                        self.unify(
+                            &public_return_type(template),
+                            &expected,
+                            &mut inferred,
+                            *span,
+                        )?;
                     }
                 }
                 let mut expected_substitutions = inferred.clone();
@@ -516,34 +519,6 @@ impl Specializer {
                             let mut checked = inferred.clone();
                             self.unify(&parameter.ty, &actual, &mut checked, *span)?;
                         }
-                    }
-                    if template.is_async
-                        && !explicit_type_arguments
-                        && let Some(expected) = expected_return.as_ref()
-                    {
-                        let expected =
-                            self.normalize_type(expected.clone(), substitutions, *span)?;
-                        self.unify(
-                            &public_return_type(&template),
-                            &expected,
-                            &mut inferred,
-                            *span,
-                        )?;
-                        resolved_arguments = template
-                            .generic_params
-                            .iter()
-                            .map(|parameter| {
-                                inferred.get(&parameter.name).cloned().ok_or_else(|| {
-                                    Diagnostic::at(
-                                        (*span).into(),
-                                        format!(
-                                            "cannot infer generic type parameter `{}` for `{name}`; provide explicit type arguments with `::<...>`",
-                                            parameter.name
-                                        ),
-                                    )
-                                })
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
                     }
                     *name = self.instantiate_function(lookup_name, resolved_arguments, *span)?;
                     type_arguments.clear();

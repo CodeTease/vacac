@@ -2367,6 +2367,7 @@ impl Checker {
         match ty {
             ValueType::Reference(_) => return Ok((true, false)),
             ValueType::MutableReference(_) => return Ok((false, true)),
+            ValueType::Future(index) => return self.type_reference_kinds(self.future_types[index]),
             ValueType::I64
             | ValueType::F32
             | ValueType::F64
@@ -2375,7 +2376,6 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Weak(_)
-            | ValueType::Future(_)
             | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => return Ok((false, false)),
             ValueType::Array(_)
@@ -2415,6 +2415,9 @@ impl Checker {
     pub(super) fn type_contains_function(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
         match ty {
             ValueType::Function(_) => return Ok(true),
+            ValueType::Future(index) => {
+                return self.type_contains_function(self.future_types[index]);
+            }
             ValueType::I64
             | ValueType::F32
             | ValueType::F64
@@ -2424,7 +2427,6 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
-            | ValueType::Future(_)
             | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => return Ok(false),
             ValueType::Array(_)
@@ -2570,6 +2572,7 @@ impl Checker {
         }
         match ty {
             ValueType::Function(_) => Ok(true),
+            ValueType::Future(index) => self.type_function_flags(self.future_types[index], visited),
             ValueType::Array(index) => {
                 self.element_contains_function(self.array_shapes[index].element, visited)
             }
@@ -2613,7 +2616,6 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
-            | ValueType::Future(_)
             | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
@@ -2641,6 +2643,9 @@ impl Checker {
         match ty {
             ValueType::Reference(_) => Ok((true, false)),
             ValueType::MutableReference(_) => Ok((false, true)),
+            ValueType::Future(index) => {
+                self.type_reference_flags(self.future_types[index], visited)
+            }
             ValueType::Array(index) => {
                 self.element_reference_flags(self.array_shapes[index].element, visited)
             }
@@ -2684,7 +2689,6 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Weak(_)
-            | ValueType::Future(_)
             | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok((false, false)),
         }

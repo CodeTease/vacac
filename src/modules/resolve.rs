@@ -296,6 +296,8 @@ fn is_reserved_alias(name: &str) -> bool {
     ) || crate::ast::is_std_intrinsic(name)
         || name.starts_with("vaca_gc_")
         || name.starts_with("vaca_std_")
+        || name.starts_with("vaca_task_")
+        || name.starts_with("vaca_native_job_")
 }
 
 fn is_builtin(name: &str) -> bool {

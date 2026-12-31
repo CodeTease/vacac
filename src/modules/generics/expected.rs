@@ -13,18 +13,27 @@ impl Specializer {
         match expr {
             Expr::Await { value, .. } => {
                 let payload = expected.clone();
-                let previous = self
-                    .expected_call_return
-                    .replace(Type::Future(Box::new(payload.clone())));
-                let result = self.process_expr_with_expected(
-                    value,
-                    substitutions,
-                    variables,
-                    &Type::Future(Box::new(payload)),
-                    span,
-                );
-                self.expected_call_return = previous;
-                result
+                let future_expected = Type::Future(Box::new(payload));
+                if matches!(value.as_ref(), Expr::Call { .. } | Expr::TraitCall { .. }) {
+                    let previous = self.expected_call_return.replace(future_expected.clone());
+                    let result = self.process_expr_with_expected(
+                        value,
+                        substitutions,
+                        variables,
+                        &future_expected,
+                        span,
+                    );
+                    self.expected_call_return = previous;
+                    result
+                } else {
+                    self.process_expr_with_expected(
+                        value,
+                        substitutions,
+                        variables,
+                        &future_expected,
+                        span,
+                    )
+                }
             }
             Expr::Array(values, _) if let Type::Array(element, length) = expected => {
                 if values.len() != *length as usize {
@@ -450,7 +459,7 @@ impl Specializer {
                 }
                 Ok(())
             }
-            Expr::Call { .. } => {
+            Expr::Call { .. } | Expr::TraitCall { .. } => {
                 let previous = self.expected_call_return.replace(expected.clone());
                 let result = self.process_expr(expr, substitutions, variables);
                 self.expected_call_return = previous;

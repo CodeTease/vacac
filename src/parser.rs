@@ -146,7 +146,12 @@ impl Parser {
                     .iter()
                     .enumerate()
                     .skip(declaration_start + 1)
-                    .find(|(_, token)| matches!(token.kind, TokenKind::Fn | TokenKind::Async))
+                    .find(|(_, token)| {
+                        matches!(
+                            token.kind,
+                            TokenKind::Fn | TokenKind::Async | TokenKind::AsyncNative
+                        )
+                    })
                 {
                     self.current = index;
                 } else {
@@ -620,6 +625,7 @@ fn is_top_level_start(kind: &TokenKind) -> bool {
         TokenKind::Pub
             | TokenKind::Fn
             | TokenKind::Async
+            | TokenKind::AsyncNative
             | TokenKind::Extern
             | TokenKind::Struct
             | TokenKind::Enum

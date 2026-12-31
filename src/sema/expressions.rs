@@ -21,6 +21,29 @@ impl Checker {
         !(is_std_intrinsic(name) && is_std_module(&self.module_context) && is_std_module(module))
     }
 
+    fn reject_spawn_local_borrow(&mut self, argument: &Expr, span: Span) -> Result<(), Diagnostic> {
+        if let Some(origin) = self.reference_origin(argument)?
+            && origin.sources.iter().any(|source| {
+                matches!(
+                    source,
+                    ReferenceSource::Borrowed {
+                        place: BorrowPlace {
+                            root: BorrowRoot::Local { .. },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        {
+            return Err(at(
+                span,
+                "`task::spawn` cannot schedule a future that borrows a local binding",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_expr(
         &mut self,
         expr: &Expr,
@@ -923,6 +946,9 @@ impl Checker {
                             format!("`{name}` requires a Future<T> value"),
                         ));
                     };
+                    if name == "__std_task_spawn" {
+                        self.reject_spawn_local_borrow(&args[0], span_of_expr(&args[0]))?;
+                    }
                     return Ok(if name == "__std_task_spawn" {
                         ValueType::Unit
                     } else {
@@ -1134,6 +1160,11 @@ impl Checker {
                 })();
                 self.pop_loan_scope();
                 checked_arguments?;
+                if function_name == "std::task::spawn"
+                    || function_name.starts_with("std::task::spawn::<")
+                {
+                    self.reject_spawn_local_borrow(&args[0], *span)?;
+                }
                 if is_async_call {
                     // An async call captures its inputs in the future even
                     // though the body has not produced its payload yet.
