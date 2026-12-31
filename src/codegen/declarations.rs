@@ -81,11 +81,7 @@ impl<'ctx> Codegen<'ctx> {
         // helpers with the same prefix have bodies instead.
         let needs_native_stdlib = codegen.module.get_functions().any(|function| {
             function.count_basic_blocks() == 0
-                && function.get_name().to_str().is_ok_and(|name| {
-                    name.starts_with("vaca_std_")
-                        || name.starts_with("vaca_task_")
-                        || name.starts_with("vaca_native_job_")
-                })
+                && function.get_name().to_str().is_ok_and(|name| name.starts_with("vaca_std_"))
         });
         if needs_native_stdlib {
             // `runtime/stdlib.c` is compiled with stack protection, so the
@@ -1511,18 +1507,28 @@ impl<'ctx> Codegen<'ctx> {
                     ),
                 ));
             }
-            let external = self.module.add_function(
-                &function.link_name,
-                self.llvm_fn_type(&params, ret)?,
-                None,
-            );
-            self.mark_not_builtin(external)?;
+            let external = if function.is_async_native {
+                // The callback has a worker ABI rather than this source-level
+                // signature. Emit the submission stub and C declaration only
+                // when the declaration is actually called.
+                None
+            } else {
+                let external = self.module.add_function(
+                    &function.link_name,
+                    self.llvm_fn_type(&params, ret)?,
+                    None,
+                );
+                self.mark_not_builtin(external)?;
+                Some(external)
+            };
             if result == ValueType::Str {
                 self.extern_string_functions
                     .insert(function.name.clone(), function.clone());
             }
             c_symbols.insert(function.link_name.clone(), function.span);
-            self.functions.insert(function.name.clone(), external);
+            if let Some(external) = external {
+                self.functions.insert(function.name.clone(), external);
+            }
             self.signatures.insert(function.name.clone(), (params, ret));
             self.function_visibility.insert(
                 function.name.clone(),

@@ -633,9 +633,10 @@ fn link_object(
         .args(link_objects.iter().map(|path| linker_argument(path)))
         .arg("-o")
         .arg(linker_argument(output));
-    let runtime = (precise_gc || needs_native_stdlib)
-        .then(TempBuildDir::new)
-        .transpose()?;
+    // Every generated entry point initializes/shuts down the cooperative task
+    // runtime, so its object is always part of the link. Native stdlib and GC
+    // objects remain demand-driven.
+    let runtime = Some(TempBuildDir::new()?);
     if let Some(runtime) = &runtime {
         if needs_native_stdlib {
             let object = runtime.path().join("vaca_stdlib.o");

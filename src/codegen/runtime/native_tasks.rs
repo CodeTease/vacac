@@ -83,6 +83,9 @@ impl<'ctx> Codegen<'ctx> {
         self.functions.insert(name.to_owned(), stub);
         let saved_block = self.builder.get_insert_block();
         let saved_function = self.current_function.replace(stub);
+        // Lazy stub emission happens while lowering a caller. Its roots belong
+        // to that caller, not to this independent submission wrapper.
+        let saved_gc_frame = std::mem::take(&mut self.gc_frame);
         let entry = self.context.append_basic_block(stub, "entry");
         self.builder.position_at_end(entry);
 
@@ -161,6 +164,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_return(Some(&task))
             .map_err(|error| error.to_string())?;
         self.finish_gc_frame(stub)?;
+        self.gc_frame = saved_gc_frame;
         self.current_function = saved_function;
         if let Some(block) = saved_block {
             self.builder.position_at_end(block);

@@ -505,6 +505,8 @@ fn native_stdlib_runtime_is_linked_only_when_needed() {
 
     let plain_log = compile("plain", &[], "fn main() -> i64 { 0 }\n");
     assert!(plain_log.contains("vaca_gc.o"), "{plain_log}");
+    assert!(plain_log.contains("vaca_concurrency.o"), "{plain_log}");
+    assert!(plain_log.contains("-pthread"), "{plain_log}");
     assert!(!plain_log.contains("vaca_stdlib.o"), "{plain_log}");
     assert!(!plain_log.contains("-std=c11"), "{plain_log}");
     assert!(!plain_log.contains("runtime/gc.c"), "{plain_log}");
