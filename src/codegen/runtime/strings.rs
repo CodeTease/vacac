@@ -376,9 +376,40 @@ impl<'ctx> Codegen<'ctx> {
             .try_as_basic_value()
             .basic()
             .unwrap();
-        self.builder
-            .build_call(task_init, &[owner.into()], "")
+        let task_status = self
+            .builder
+            .build_call(task_init, &[owner.into()], "task.init.status")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("task runtime initialization returned void")?
+            .into_int_value();
+        let init_failed = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::NE,
+                task_status,
+                self.context.i32_type().const_zero(),
+                "task.init.failed",
+            )
             .map_err(|e| e.to_string())?;
+        let init_trap = self.context.append_basic_block(wrapper, "task.init.trap");
+        let init_ready = self.context.append_basic_block(wrapper, "task.init.ready");
+        self.builder
+            .build_conditional_branch(init_failed, init_trap, init_ready)
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(init_trap);
+        self.builder
+            .build_call(
+                self.runtime_exit_function(),
+                &[self.context.i32_type().const_int(1, false).into()],
+                "",
+            )
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(init_ready);
         let result = self
             .builder
             .build_call(vaca_main, &[], "vaca_result")
