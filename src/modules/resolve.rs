@@ -290,6 +290,7 @@ fn is_reserved_alias(name: &str) -> bool {
             | "vaca_vec_reserve"
             | "vaca_vec_truncate"
             | "Weak"
+            | "Future"
             | "Self"
     ) || crate::ast::is_std_intrinsic(name)
         || name.starts_with("vaca_gc_")
@@ -808,6 +809,7 @@ fn resolve_type(
         crate::ast::Type::Reference(element, _)
         | crate::ast::Type::MutableReference(element, _)
         | crate::ast::Type::Weak(element)
+        | crate::ast::Type::Future(element)
         | crate::ast::Type::RawPointer(element, _) => resolve_type(element, module, span, scope)?,
         crate::ast::Type::Tuple(elements) => {
             for element in elements {
@@ -1022,7 +1024,9 @@ impl<'a> Resolver<'a> {
                 self.resolve_expr(array)?;
                 self.resolve_expr(index)?;
             }
-            Expr::Field { value, .. } | Expr::Unary { value, .. } => self.resolve_expr(value)?,
+            Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Await { value, .. } => {
+                self.resolve_expr(value)?
+            }
             Expr::Struct {
                 name,
                 type_arguments,

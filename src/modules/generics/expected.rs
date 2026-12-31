@@ -11,6 +11,21 @@ impl Specializer {
         span: Span,
     ) -> Result<(), Diagnostic> {
         match expr {
+            Expr::Await { value, .. } => {
+                let payload = expected.clone();
+                let previous = self
+                    .expected_call_return
+                    .replace(Type::Future(Box::new(payload.clone())));
+                let result = self.process_expr_with_expected(
+                    value,
+                    substitutions,
+                    variables,
+                    &Type::Future(Box::new(payload)),
+                    span,
+                );
+                self.expected_call_return = previous;
+                result
+            }
             Expr::Array(values, _) if let Type::Array(element, length) = expected => {
                 if values.len() != *length as usize {
                     return self.process_expr(expr, substitutions, variables);
@@ -474,6 +489,7 @@ fn type_has_static_function_return(ty: &Type) -> bool {
                     || visit(element, in_function_return)
             }
             Type::Weak(element)
+            | Type::Future(element)
             | Type::Vector(element)
             | Type::Array(element, _)
             | Type::RawPointer(element, _) => visit(element, in_function_return),

@@ -411,6 +411,11 @@ impl Specializer {
                 substitutions,
                 span,
             )?)),
+            Type::Future(element) => Type::Future(Box::new(self.normalize_type(
+                *element,
+                substitutions,
+                span,
+            )?)),
             Type::Reference(element, lifetime) => Type::Reference(
                 Box::new(self.normalize_type(*element, substitutions, span)?),
                 lifetime,
@@ -466,6 +471,9 @@ impl Specializer {
                 self.substitute_known_type(element, substitutions)?,
             )),
             Type::Weak(element) => Type::Weak(Box::new(
+                self.substitute_known_type(element, substitutions)?,
+            )),
+            Type::Future(element) => Type::Future(Box::new(
                 self.substitute_known_type(element, substitutions)?,
             )),
             Type::Reference(element, lifetime) => Type::Reference(
@@ -657,7 +665,7 @@ impl Specializer {
                     .iter()
                     .map(|param| param.ty.clone())
                     .collect(),
-                concrete.return_type.clone(),
+                public_return_type(&concrete),
             ),
         );
         self.function_queue.push_back(PendingFunction {

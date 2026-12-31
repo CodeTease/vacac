@@ -176,6 +176,12 @@ fn validate_declaration_types(
                 if param.ty == Type::Unit {
                     return Err(at(param.span, "parameters cannot have type `unit`"));
                 }
+                if function.is_async && type_contains_reference(&param.ty) {
+                    return Err(at(
+                        param.span,
+                        "async function parameters cannot contain safe references yet",
+                    ));
+                }
                 validate_type_shape(&param.ty, &parameters, true, shapes, param.span)?;
                 validate_signature_type(&param.ty, true, false, param.span)?;
             }
@@ -183,6 +189,12 @@ fn validate_declaration_types(
                 return Err(at(
                     function.span,
                     "trait functions cannot return references until lifetime-generic trait functions are supported",
+                ));
+            }
+            if function.is_async && type_contains_reference(&function.return_type) {
+                return Err(at(
+                    function.span,
+                    "async function results cannot contain safe references yet",
                 ));
             }
             validate_type_shape(
@@ -231,6 +243,12 @@ fn validate_declaration_types(
                 )
                 .collect::<HashSet<_>>();
             for param in &function.params {
+                if function.is_async && type_contains_reference(&param.ty) {
+                    return Err(at(
+                        param.span,
+                        "async function parameters cannot contain safe references yet",
+                    ));
+                }
                 validate_type_shape(&param.ty, &parameters, true, shapes, param.span)?;
                 validate_signature_type(&param.ty, true, false, param.span)?;
             }
@@ -238,6 +256,12 @@ fn validate_declaration_types(
                 return Err(at(
                     function.span,
                     "impl functions cannot return references until lifetime-generic impl functions are supported",
+                ));
+            }
+            if function.is_async && type_contains_reference(&function.return_type) {
+                return Err(at(
+                    function.span,
+                    "async function results cannot contain safe references yet",
                 ));
             }
             validate_type_shape(
@@ -324,6 +348,7 @@ fn validate_type_shape(
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::Weak(element)
+        | Type::Future(element)
         | Type::RawPointer(element, _) => {
             validate_type_shape(element, parameters, self_allowed, shapes, span)
         }
@@ -359,6 +384,33 @@ fn is_reference(ty: &Type) -> bool {
     matches!(ty, Type::Reference(_, _) | Type::MutableReference(_, _))
 }
 
+fn type_contains_reference(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(_, _) | Type::MutableReference(_, _) => true,
+        Type::Array(element, _)
+        | Type::Vector(element)
+        | Type::Weak(element)
+        | Type::Future(element)
+        | Type::RawPointer(element, _) => type_contains_reference(element),
+        Type::Tuple(elements) | Type::Applied(_, elements) => {
+            elements.iter().any(type_contains_reference)
+        }
+        Type::Function(params, result) => {
+            params.iter().any(type_contains_reference) || type_contains_reference(result)
+        }
+        Type::I64
+        | Type::F32
+        | Type::F64
+        | Type::Bool
+        | Type::Str
+        | Type::Unit
+        | Type::Lifetime(_)
+        | Type::Named(_)
+        | Type::Parameter(_)
+        | Type::SelfType => false,
+    }
+}
+
 fn validate_signature_type(
     ty: &Type,
     allow_root_reference: bool,
@@ -382,6 +434,7 @@ fn validate_signature_type(
         Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
             validate_signature_type(element, false, false, span)
         }
+        Type::Future(element) => validate_signature_type(element, false, true, span),
         Type::Tuple(elements) => {
             if elements.is_empty() {
                 return Err(at(span, "tuple types must contain at least one element"));
@@ -627,6 +680,7 @@ fn collect_target_parameters(
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::Weak(element)
+        | Type::Future(element)
         | Type::RawPointer(element, _) => {
             collect_target_parameters(element, allowed, used)?;
         }
@@ -738,6 +792,15 @@ fn validate_and_lower_impl(
                     function.params.len(),
                     trait_info.name,
                     required.params.len()
+                ),
+            ));
+        }
+        if function.is_async != required.is_async {
+            return Err(at(
+                function.span,
+                format!(
+                    "function `{}::{}` asyncness does not match the trait declaration",
+                    trait_info.name, function.name
                 ),
             ));
         }
@@ -869,6 +932,7 @@ fn validate_and_lower_impl(
         }
         let mut function = Function {
             name: internal_name.clone(),
+            is_async: required.is_async,
             generic_params: function_parameters,
             lifetime_params: Vec::new(),
             params: required.params.clone(),
@@ -1071,7 +1135,7 @@ fn substitute_parameters_in_expr(expr: &mut Expr, substitutions: &HashMap<String
             substitute_parameters_in_expr(array, substitutions);
             substitute_parameters_in_expr(index, substitutions);
         }
-        Expr::Field { value, .. } | Expr::Unary { value, .. } => {
+        Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Await { value, .. } => {
             substitute_parameters_in_expr(value, substitutions);
         }
         Expr::Struct {
@@ -1196,6 +1260,9 @@ pub(crate) fn substitute_parameters(ty: &Type, substitutions: &HashMap<String, T
             Type::Vector(Box::new(substitute_parameters(element, substitutions)))
         }
         Type::Weak(element) => Type::Weak(Box::new(substitute_parameters(element, substitutions))),
+        Type::Future(element) => {
+            Type::Future(Box::new(substitute_parameters(element, substitutions)))
+        }
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(substitute_parameters(element, substitutions)),
             lifetime.clone(),
@@ -1266,6 +1333,7 @@ pub(crate) fn type_name(ty: &Type) -> String {
             type_name(result)
         ),
         Type::Weak(element) => format!("Weak<{}>", type_name(element)),
+        Type::Future(element) => format!("Future<{}>", type_name(element)),
         Type::Reference(element, _) => format!("&{}", type_name(element)),
         Type::MutableReference(element, _) => format!("&mut {}", type_name(element)),
         Type::RawPointer(element, mutable) => format!(
@@ -1344,6 +1412,9 @@ fn rename_overlap_variables(ty: &Type, side: &str, names: &mut HashMap<String, u
             Type::Vector(Box::new(rename_overlap_variables(element, side, names)))
         }
         Type::Weak(element) => Type::Weak(Box::new(rename_overlap_variables(element, side, names))),
+        Type::Future(element) => {
+            Type::Future(Box::new(rename_overlap_variables(element, side, names)))
+        }
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(rename_overlap_variables(element, side, names)),
             lifetime.clone(),
@@ -1437,6 +1508,7 @@ fn unify_overlap(
         }
         (Type::Vector(left), Type::Vector(right))
         | (Type::Weak(left), Type::Weak(right))
+        | (Type::Future(left), Type::Future(right))
         | (Type::Reference(left, _), Type::Reference(right, _))
         | (Type::MutableReference(left, _), Type::MutableReference(right, _)) => {
             unify_overlap(left, right, bindings)
@@ -1504,6 +1576,7 @@ fn occurs_overlap(variable: &str, ty: &Type, bindings: &HashMap<String, Type>) -
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::Weak(element)
+        | Type::Future(element)
         | Type::RawPointer(element, _) => occurs_overlap(variable, element, bindings),
         Type::Tuple(elements) => elements
             .iter()

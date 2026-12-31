@@ -459,7 +459,10 @@ impl Checker {
                     self.reference_paths_in_type(element, &path, paths, visited)?;
                 }
             }
-            ValueType::Array(_) | ValueType::Enum(_) | ValueType::Vector(_) => {
+            ValueType::Array(_)
+            | ValueType::Enum(_)
+            | ValueType::Vector(_)
+            | ValueType::Future(_) => {
                 // Payload and dynamic-index projections are not individually
                 // nameable, so the containing component is the safe unit.
                 paths.push(prefix.clone());

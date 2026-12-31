@@ -23,6 +23,7 @@ enum ValueType {
     Reference(usize),
     MutableReference(usize),
     Weak(usize),
+    Future(usize),
     RawPointer(usize),
 }
 
@@ -888,6 +889,8 @@ struct Checker {
     /// reference origins are matched by callable and parameter index instead of
     /// a named lifetime.
     return_lifetime_elided: bool,
+    /// True only while checking an async function body, where `await` is legal.
+    current_function_is_async: bool,
     return_parameter_indices: Vec<usize>,
     /// Declared parameter types of the callable being checked, indexed like
     /// `parameter_loan`. Reading a reference out of a parameter's pointee needs
@@ -914,6 +917,8 @@ struct Checker {
     mutable_reference_type_ids: HashMap<ValueType, usize>,
     weak_types: Vec<ValueType>,
     weak_type_ids: HashMap<ValueType, usize>,
+    future_types: Vec<ValueType>,
+    future_type_ids: HashMap<ValueType, usize>,
     raw_pointer_types: Vec<(ValueType, bool)>,
     raw_pointer_type_ids: HashMap<(ValueType, bool), usize>,
     allow_shared_borrow: bool,
@@ -985,6 +990,7 @@ impl Checker {
             current_return_type: ValueType::Unit,
             return_lifetime: None,
             return_lifetime_elided: false,
+            current_function_is_async: false,
             return_parameter_indices: Vec::new(),
             parameter_types: Vec::new(),
             callable_lifetimes: Vec::new(),
@@ -1006,6 +1012,8 @@ impl Checker {
             mutable_reference_type_ids: HashMap::default(),
             weak_types: Vec::new(),
             weak_type_ids: HashMap::default(),
+            future_types: Vec::new(),
+            future_type_ids: HashMap::default(),
             raw_pointer_types: Vec::new(),
             raw_pointer_type_ids: HashMap::default(),
             allow_shared_borrow: false,

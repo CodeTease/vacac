@@ -128,6 +128,7 @@ impl Checker {
                     ValueType::Reference(index) => ArrayElementType::Reference(index),
                     ValueType::MutableReference(index) => ArrayElementType::MutableReference(index),
                     ValueType::Weak(index) => ArrayElementType::Weak(index),
+                    ValueType::Future(index) => ArrayElementType::Future(index),
                     ValueType::Unit => {
                         return Err(at(*span, "array elements cannot have type `unit`"));
                     }
@@ -902,6 +903,62 @@ impl Checker {
                     self.expect_type(fallback, target, span_of_expr(&args[1]), "weak fallback")?;
                     return Ok(target);
                 }
+                if !local_callee
+                    && matches!(name.as_str(), "__std_task_spawn" | "__std_task_block_on")
+                {
+                    if args.len() != 1 {
+                        return Err(at(
+                            *span,
+                            format!(
+                                "function `{name}` expects 1 argument(s), got {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let future = self.check_expr(&args[0], false)?;
+                    let ValueType::Future(index) = future else {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            format!("`{name}` requires a Future<T> value"),
+                        ));
+                    };
+                    return Ok(if name == "__std_task_spawn" {
+                        ValueType::Unit
+                    } else {
+                        self.future_types[index]
+                    });
+                }
+                if !local_callee && name == "__std_task_yield" {
+                    if !self.current_function_is_async {
+                        return Err(at(
+                            *span,
+                            "task::yield_now is only available inside an async function",
+                        ));
+                    }
+                    if !args.is_empty() {
+                        return Err(at(*span, "function `__std_task_yield` expects 0 arguments"));
+                    }
+                    return Ok(ValueType::Unit);
+                }
+                if !local_callee && name == "__std_task_sleep" {
+                    if !self.current_function_is_async {
+                        return Err(at(
+                            *span,
+                            "task::sleep_millis is only available inside an async function",
+                        ));
+                    }
+                    if args.len() != 1 {
+                        return Err(at(*span, "function `__std_task_sleep` expects 1 argument"));
+                    }
+                    let milliseconds = self.check_expr(&args[0], false)?;
+                    self.expect_type(
+                        milliseconds,
+                        ValueType::I64,
+                        span_of_expr(&args[0]),
+                        "sleep duration",
+                    )?;
+                    return Ok(ValueType::Unit);
+                }
                 if !local_callee && name == "__std_vec_truncate" {
                     if args.len() != 2 {
                         return Err(at(
@@ -990,6 +1047,14 @@ impl Checker {
                     let callee_origin = self.reference_origin(&callee_expr)?;
                     return self.check_function_value_call(function_id, args, *span, callee_origin);
                 };
+                let is_async_call = self
+                    .find_function_name(name)
+                    .and_then(|name| {
+                        self.signatures
+                            .get(&name)
+                            .map(|signature| signature.return_type)
+                    })
+                    .is_some_and(|return_type| matches!(return_type, ValueType::Future(_)));
                 let function_name = self
                     .find_function_name(name)
                     .unwrap_or_else(|| name.clone());
@@ -1068,6 +1133,19 @@ impl Checker {
                 })();
                 self.pop_loan_scope();
                 checked_arguments?;
+                if is_async_call {
+                    // An async call captures its inputs in the future even
+                    // though the body has not produced its payload yet.
+                    let mut origin = ReferenceProvenance::default();
+                    for argument in args {
+                        let mut argument_origin = self.component_origin(argument)?;
+                        self.widen_argument_origin(&mut argument_origin);
+                        origin.extend(argument_origin);
+                    }
+                    origin.set_capture_effect(CaptureEffect::all());
+                    self.expression_reference_origins
+                        .insert((span.file, span.line, span.column), origin);
+                }
                 Ok(return_type)
             }
             Expr::CallValue { callee, args, span } => {
@@ -1108,6 +1186,11 @@ impl Checker {
                     ));
                 }
                 let return_kind = reference_kind(return_type);
+                let previous_function_is_async = self.current_function_is_async;
+                // `await` belongs to the enclosing async function, not to a
+                // nested synchronous lambda. Its captures are still discovered
+                // by the normal expression walk below.
+                self.current_function_is_async = false;
                 let return_parameter_indices = if let Some(kind) = return_kind {
                     let param_pairs: Vec<(&Type, ValueType)> = params
                         .iter()
@@ -1297,7 +1380,9 @@ impl Checker {
                 capture_origin.set_capture_effect(lambda_effect);
                 self.expression_reference_origins
                     .insert((span.file, span.line, span.column), capture_origin);
-                let returns = checked?;
+                let returns = checked;
+                self.current_function_is_async = previous_function_is_async;
+                let returns = returns?;
                 self.validate_lambda_capture_borrows(&captures, &borrow_snapshot, *span)?;
                 if return_type != ValueType::Unit && !returns {
                     return Err(at(
@@ -1472,6 +1557,30 @@ impl Checker {
                     self.reject_overlapping_checked_components(&component_exprs)?;
                 }
                 Ok(ValueType::Enum(enum_id))
+            }
+            Expr::Await { value, span } => {
+                if !self.current_function_is_async {
+                    return Err(at(*span, "`await` is only allowed in an `async fn` body"));
+                }
+                let future_type = self.check_expr(value, false)?;
+                let ValueType::Future(index) = future_type else {
+                    return Err(at(
+                        *span,
+                        format!(
+                            "`await` requires a Future value, got {}",
+                            self.type_name(future_type)
+                        ),
+                    ));
+                };
+                let payload_type = self.future_types[index];
+                // Await transfers the future's captured provenance to its
+                // result. In particular, generic payloads must not become
+                // reference-free merely because the runtime is opaque here.
+                if let Some(origin) = self.reference_origin(value)? {
+                    self.expression_reference_origins
+                        .insert((span.file, span.line, span.column), origin);
+                }
+                Ok(payload_type)
             }
             Expr::Try { value, span } => {
                 let operand_type = self.check_expr(value, false)?;
@@ -1830,6 +1939,26 @@ impl Checker {
             origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
             origin.clear_owned_capability();
             return Ok(Some(origin.into_derived()));
+        }
+        if matches!(shape.return_type, ValueType::Future(_)) {
+            let mut origin = ReferenceProvenance::default();
+            if callee_effect.all || callee_effect.environment {
+                origin.extend(callee_origin.cloned().unwrap_or_default());
+            }
+            let indices: Vec<usize> = if callee_effect.all {
+                (0..args.len()).collect()
+            } else {
+                callee_effect.parameters.clone()
+            };
+            for index in indices {
+                if let Some(argument) = args.get(index) {
+                    let mut argument_origin = self.component_origin(argument)?;
+                    self.widen_argument_origin(&mut argument_origin);
+                    origin.extend(argument_origin);
+                }
+            }
+            origin.set_capture_effect(CaptureEffect::all());
+            return Ok(Some(origin));
         }
         if !self.type_has_references(shape.return_type)? {
             if self.type_contains_function(shape.return_type)? {

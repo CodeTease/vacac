@@ -75,10 +75,10 @@ impl Parser {
             return Ok(None);
         }
         let alias = self.take_ident("import alias after `as`")?;
-        if alias == "Self" {
+        if matches!(alias.as_str(), "Self" | "Weak" | "Future") {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
-                "`Self` is reserved and cannot name an import",
+                format!("`{alias}` is reserved and cannot name an import"),
             ));
         }
         Ok(Some(alias))
@@ -137,10 +137,10 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
-        if name == "Weak" {
+        if matches!(name.as_str(), "Weak" | "Future") {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
-                "`Weak` is reserved and cannot name a type",
+                format!("`{name}` is reserved and cannot name a type"),
             ));
         }
         let (generic_params, lifetime_params) = self.parse_generic_parameters_with_lifetimes()?;
@@ -220,10 +220,10 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
-        if name == "Weak" {
+        if matches!(name.as_str(), "Weak" | "Future") {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
-                "`Weak` is reserved and cannot name a type",
+                format!("`{name}` is reserved and cannot name a type"),
             ));
         }
         let (generic_params, lifetime_params) = self.parse_generic_parameters_with_lifetimes()?;
@@ -275,8 +275,18 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_function(&mut self, is_public: bool) -> Result<Function, Diagnostic> {
-        let start = self.consume(&TokenKind::Fn, "`fn`")?;
+    pub(super) fn parse_function(
+        &mut self,
+        is_public: bool,
+        is_async: bool,
+    ) -> Result<Function, Diagnostic> {
+        let start = if is_async {
+            let start = self.consume(&TokenKind::Async, "`async`")?;
+            self.consume(&TokenKind::Fn, "`fn` after `async`")?;
+            start
+        } else {
+            self.consume(&TokenKind::Fn, "`fn`")?
+        };
         let name = self.take_ident("function name")?;
         let (generic_params, lifetime_params) = self.parse_function_generics()?;
         for parameter in &generic_params {
@@ -344,6 +354,7 @@ impl Parser {
             let body = body?;
             Ok(Function {
                 name,
+                is_async,
                 generic_params,
                 lifetime_params,
                 params,
@@ -364,6 +375,13 @@ impl Parser {
         is_public: bool,
     ) -> Result<ExternFunction, Diagnostic> {
         let start = self.consume(&TokenKind::Extern, "`extern`")?;
+        if self.at(&TokenKind::Async) {
+            let span = Span::from(self.advance());
+            return Err(Diagnostic::at(
+                span.into(),
+                "async extern functions are not supported",
+            ));
+        }
         match self.advance().kind.clone() {
             TokenKind::StringLit(abi) if abi == "C" => {}
             _ => return Err(unexpected(self.previous(), "the ABI string `\"C\"`")),
@@ -416,10 +434,10 @@ impl Parser {
                 "`Self` is reserved and cannot name a type",
             ));
         }
-        if name == "Weak" {
+        if matches!(name.as_str(), "Weak" | "Future") {
             return Err(Diagnostic::at(
                 Span::from(self.previous()).into(),
-                "`Weak` is reserved and cannot name a type",
+                format!("`{name}` is reserved and cannot name a type"),
             ));
         }
         let generic_params = self.parse_generic_parameters()?;
@@ -455,7 +473,14 @@ impl Parser {
     }
 
     fn parse_trait_function(&mut self) -> Result<TraitFunction, Diagnostic> {
-        let start = self.consume(&TokenKind::Fn, "`fn` in trait declaration")?;
+        let is_async = self.at(&TokenKind::Async);
+        let start = if is_async {
+            let start = self.consume(&TokenKind::Async, "`async`")?;
+            self.consume(&TokenKind::Fn, "`fn` after `async` in trait declaration")?;
+            start
+        } else {
+            self.consume(&TokenKind::Fn, "`fn` in trait declaration")?
+        };
         let name = self.take_ident("trait function name")?;
         let (generic_params, lifetime_params) = self.parse_function_generics()?;
         if !lifetime_params.is_empty() {
@@ -519,6 +544,7 @@ impl Parser {
             };
             Ok(TraitFunction {
                 name,
+                is_async,
                 generic_params,
                 params,
                 return_type,
@@ -567,7 +593,8 @@ impl Parser {
                 if self.at(&TokenKind::Pub) {
                     return Err(unexpected(self.peek(), "an impl function without `pub`"));
                 }
-                let function = self.parse_function(false)?;
+                let is_async = self.at(&TokenKind::Async);
+                let function = self.parse_function(false, is_async)?;
                 if !function.lifetime_params.is_empty() {
                     return Err(Diagnostic::at(
                         function.span.into(),
@@ -727,6 +754,13 @@ impl Parser {
                 self.close_type_list("the weak pointer type")?;
                 return Ok(Type::Weak(Box::new(inner)));
             }
+            if first == "Future" {
+                self.consume(&TokenKind::Less, "`<` after `Future`")?;
+                self.type_list_depth += 1;
+                let payload = self.parse_type()?;
+                self.close_type_list("the future type")?;
+                return Ok(Type::Future(Box::new(payload)));
+            }
             if first == "Vec" {
                 self.consume(&TokenKind::Less, "`<` after `Vec`")?;
                 self.type_list_depth += 1;
@@ -827,6 +861,7 @@ impl Parser {
                 Type::Array(element, _)
                 | Type::Vector(element)
                 | Type::Weak(element)
+                | Type::Future(element)
                 | Type::RawPointer(element, _) => visit(element, declared, span),
                 Type::Tuple(elements) | Type::Applied(_, elements) => {
                     for element in elements {
@@ -871,10 +906,10 @@ impl Parser {
         loop {
             let token = self.peek().clone();
             let name = self.take_ident("generic parameter")?;
-            if name == "Self" {
+            if matches!(name.as_str(), "Self" | "Weak" | "Future") {
                 return Err(Diagnostic::at(
                     Span::from(&token).into(),
-                    "`Self` is reserved and cannot be a generic parameter",
+                    format!("`{name}` is reserved and cannot be a generic parameter"),
                 ));
             }
             if parameters
@@ -1002,10 +1037,10 @@ impl Parser {
                 }
                 TokenKind::Ident(parameter) => {
                     let token = self.advance().clone();
-                    if parameter == "Self" {
+                    if matches!(parameter.as_str(), "Self" | "Weak" | "Future") {
                         return Err(Diagnostic::at(
                             Span::from(&token).into(),
-                            "`Self` is reserved and cannot be a generic parameter",
+                            format!("`{parameter}` is reserved and cannot be a generic parameter"),
                         ));
                     }
                     if type_parameters
@@ -1085,6 +1120,7 @@ fn reclassify_parameter_names(ty: &mut Type, names: &HashSet<String>) {
         Type::Array(element, _)
         | Type::Vector(element)
         | Type::Weak(element)
+        | Type::Future(element)
         | Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::RawPointer(element, _) => reclassify_parameter_names(element, names),

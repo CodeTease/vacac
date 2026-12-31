@@ -362,7 +362,10 @@ impl Checker {
                     let mut provenance = origins.remove(&name).unwrap_or_default();
                     provenance.strip_owned_capabilities();
                     if self.type_has_references(binding_type)?
-                        || matches!(binding_type, ValueType::Vector(_) | ValueType::Weak(_))
+                        || matches!(
+                            binding_type,
+                            ValueType::Vector(_) | ValueType::Weak(_) | ValueType::Future(_)
+                        )
                         || (self.type_contains_function(binding_type)?
                             && (!provenance.sources.is_empty()
                                 || provenance.capture_effect.is_some()))
@@ -450,9 +453,12 @@ impl Checker {
                     || (value_origin.as_ref().is_some_and(|origin| {
                         !origin.sources.is_empty() || origin.capture_effect.is_some()
                     }) && (self.type_contains_function(binding_type)?
-                        || matches!(binding_type, ValueType::Weak(_))));
+                        || matches!(binding_type, ValueType::Weak(_) | ValueType::Future(_))));
                 if value_has_references
-                    || matches!(binding_type, ValueType::Vector(_) | ValueType::Weak(_))
+                    || matches!(
+                        binding_type,
+                        ValueType::Vector(_) | ValueType::Weak(_) | ValueType::Future(_)
+                    )
                 {
                     if let Some((scope, _)) = self.lookup_local_with_scope(name) {
                         self.nll_record_local_def(scope, name);
@@ -881,7 +887,10 @@ impl Checker {
                 self.push_loan_scope();
                 let snapshot = self.reference_origins.clone();
                 if self.type_has_references(element_type)?
-                    || matches!(element_type, ValueType::Vector(_) | ValueType::Weak(_))
+                    || matches!(
+                        element_type,
+                        ValueType::Vector(_) | ValueType::Weak(_) | ValueType::Future(_)
+                    )
                     || (self.type_contains_function(element_type)?
                         && (!element_origin.sources.is_empty()
                             || element_origin.capture_effect.is_some()))
@@ -1206,9 +1215,10 @@ impl Checker {
                     pending.push(array);
                     pending.push(index);
                 }
-                Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
-                    pending.push(value)
-                }
+                Expr::Field { value, .. }
+                | Expr::Unary { value, .. }
+                | Expr::Await { value, .. }
+                | Expr::Try { value, .. } => pending.push(value),
                 Expr::Binary { left, right, .. } => {
                     pending.push(left);
                     pending.push(right);

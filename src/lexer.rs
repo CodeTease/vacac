@@ -8,6 +8,8 @@ pub enum TokenKind {
     Float(f64),
     StringLit(String),
     Fn,
+    Async,
+    Await,
     Extern,
     Mod,
     Use,
@@ -102,6 +104,8 @@ impl Token {
 fn token_name(kind: &TokenKind) -> &'static str {
     match kind {
         TokenKind::Fn => "fn",
+        TokenKind::Async => "async",
+        TokenKind::Await => "await",
         TokenKind::Extern => "extern",
         TokenKind::Mod => "mod",
         TokenKind::Use => "use",
@@ -289,6 +293,8 @@ pub fn lex_named(input: &str, source_id: Option<usize>) -> Result<Vec<Token>, Di
             let text = &input[start..i];
             match text {
                 "fn" => TokenKind::Fn,
+                "async" => TokenKind::Async,
+                "await" => TokenKind::Await,
                 "extern" => TokenKind::Extern,
                 "mod" => TokenKind::Mod,
                 "use" => TokenKind::Use,

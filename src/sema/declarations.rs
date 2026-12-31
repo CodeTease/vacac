@@ -204,9 +204,30 @@ impl Checker {
                 .iter()
                 .map(|param| self.resolve_type(&param.ty, param.span))
                 .collect::<Result<_, _>>()?;
-            let return_type = self.resolve_type(&function.return_type, function.span)?;
+            let body_return_type = self.resolve_type(&function.return_type, function.span)?;
+            if function.is_async {
+                for (param, ty) in function.params.iter().zip(&params) {
+                    if self.type_has_references(*ty)? {
+                        return Err(at(
+                            param.span,
+                            "async function parameters cannot contain safe references yet",
+                        ));
+                    }
+                }
+                if self.type_has_references(body_return_type)? {
+                    return Err(at(
+                        function.span,
+                        "async function results cannot contain safe references yet",
+                    ));
+                }
+            }
+            let return_type = if function.is_async {
+                self.future_type(body_return_type)
+            } else {
+                body_return_type
+            };
             let return_lifetime = declared_reference_lifetime(&function.return_type);
-            let return_kind = reference_kind(return_type);
+            let return_kind = reference_kind(body_return_type);
             let mut param_lifetimes = Vec::with_capacity(function.params.len());
             for (param, resolved) in function.params.iter().zip(&params) {
                 param_lifetimes.push(self.parameter_return_lifetimes(&param.ty, *resolved)?);
@@ -262,7 +283,10 @@ impl Checker {
                 (function.module.clone(), function.is_public),
             );
             if function.name == "main" {
-                if !function.params.is_empty() || return_type != ValueType::I64 {
+                if function.is_async
+                    || !function.params.is_empty()
+                    || body_return_type != ValueType::I64
+                {
                     return Err(at(
                         function.span,
                         "entry point must have signature `fn main() -> i64`",
@@ -678,7 +702,7 @@ impl Checker {
                 }
             }
             Expr::Unary { value, .. } => self.check_constant_initializer(value)?,
-            Expr::Try { span, .. } => {
+            Expr::Await { span, .. } | Expr::Try { span, .. } => {
                 return Err(at(
                     *span,
                     "global initializers must be compile-time constant expressions",
@@ -940,7 +964,10 @@ impl Checker {
                     ));
                 }
             }
-            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
+            Type::Array(element, _)
+            | Type::Vector(element)
+            | Type::Weak(element)
+            | Type::Future(element) => {
                 result.extend(self.collect_type_reference_lifetimes(
                     element,
                     substitutions,
@@ -1018,6 +1045,7 @@ impl Checker {
 
     pub(super) fn check_function(&mut self, function: &Function) -> Result<(), Diagnostic> {
         self.current_function_owner = function.name.clone();
+        self.current_function_is_async = function.is_async;
         self.scopes.clear();
         self.immutable_scopes.clear();
         self.loans.clear();
@@ -1136,6 +1164,8 @@ impl Checker {
                 self.immutable_scopes[0].insert(param.name.clone());
             }
         }
+        // `return_type` remains the body's payload type for async functions.
+        // The signature collected above is the public `Future<T>` call type.
         let return_type = self.resolve_type(&function.return_type, function.span)?;
         self.return_lifetime = declared_signature.and_then(|signature| signature.return_lifetime);
         self.return_lifetime_elided = false;

@@ -146,7 +146,7 @@ impl Parser {
                     .iter()
                     .enumerate()
                     .skip(declaration_start + 1)
-                    .find(|(_, token)| matches!(token.kind, TokenKind::Fn))
+                    .find(|(_, token)| matches!(token.kind, TokenKind::Fn | TokenKind::Async))
                 {
                     self.current = index;
                 } else {
@@ -233,8 +233,9 @@ impl Parser {
             globals.push(self.parse_global(is_public, mutable)?);
         } else if self.at(&TokenKind::Extern) {
             extern_functions.push(self.parse_extern_function(is_public)?);
-        } else if self.at(&TokenKind::Fn) {
-            functions.push(self.parse_function(is_public)?);
+        } else if self.at(&TokenKind::Fn) || self.at(&TokenKind::Async) {
+            let is_async = self.at(&TokenKind::Async);
+            functions.push(self.parse_function(is_public, is_async)?);
         } else if self.at(&TokenKind::Trait) {
             traits.push(self.parse_trait(is_public)?);
         } else if self.at(&TokenKind::Impl) {
@@ -242,7 +243,7 @@ impl Parser {
         } else {
             return Err(unexpected(
                 self.peek(),
-                "`fn`, `extern`, `struct`, `enum`, `trait`, `impl`, `const`, `let`, `mod`, or `use` declaration",
+                "`fn`, `async fn`, `extern`, `struct`, `enum`, `trait`, `impl`, `const`, `let`, `mod`, or `use` declaration",
             ));
         }
         Ok(())
@@ -618,6 +619,7 @@ fn is_top_level_start(kind: &TokenKind) -> bool {
         kind,
         TokenKind::Pub
             | TokenKind::Fn
+            | TokenKind::Async
             | TokenKind::Extern
             | TokenKind::Struct
             | TokenKind::Enum
@@ -866,6 +868,7 @@ fn span_of_expr_parser(expr: &Expr) -> Span {
         | Expr::Lambda { span, .. }
         | Expr::If { span, .. }
         | Expr::Match { span, .. }
+        | Expr::Await { span, .. }
         | Expr::Try { span, .. }
         | Expr::Variant { span, .. } => *span,
     }

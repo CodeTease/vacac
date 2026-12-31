@@ -240,6 +240,12 @@ impl Checker {
                     return Ok(None);
                 };
                 if signature.return_lifetime.is_none() {
+                    if matches!(signature.return_type, ValueType::Future(_)) {
+                        return Ok(self
+                            .expression_reference_origins
+                            .get(&(span.file, span.line, span.column))
+                            .cloned());
+                    }
                     if !self.type_has_references(signature.return_type)? {
                         if self.type_contains_function(signature.return_type)? {
                             let effect = self
@@ -317,6 +323,7 @@ impl Checker {
             }
             Expr::If { span, .. }
             | Expr::Match { span, .. }
+            | Expr::Await { span, .. }
             | Expr::Try { span, .. }
             | Expr::Lambda { span, .. }
             | Expr::CallValue { span, .. }
@@ -927,7 +934,7 @@ impl Checker {
                     None
                 }
             }
-            Type::Function(_, _) | Type::Weak(_) | Type::Vector(_) => {
+            Type::Function(_, _) | Type::Weak(_) | Type::Future(_) | Type::Vector(_) => {
                 let mut origin = ReferenceProvenance {
                     sources: vec![ReferenceSource::Parameter {
                         index,
@@ -1045,7 +1052,7 @@ impl Checker {
                 *may_hold_function |= may_yield_function;
                 Some(())
             }
-            Type::Function(_, _) | Type::Weak(_) | Type::Vector(_) => {
+            Type::Function(_, _) | Type::Weak(_) | Type::Future(_) | Type::Vector(_) => {
                 push_source(enclosing_lifetime.map(str::to_owned));
                 *may_hold_function |= may_yield_function;
                 Some(())
@@ -1477,7 +1484,7 @@ impl Checker {
                 };
                 let has_references = self.type_has_references(target)?;
                 let may_yield_function = self.type_may_yield_function(target)?;
-                if !has_references && !may_yield_function {
+                if !matches!(ty, ValueType::Future(_)) && !has_references && !may_yield_function {
                     return Ok(ReferenceProvenance::function_free());
                 }
                 // A reference-bearing component that can never hand out a
@@ -1874,6 +1881,10 @@ impl Checker {
                 }
                 self.mutable_reference_type(element)
             }
+            Type::Future(element) => {
+                let payload = self.resolve_type(element, span)?;
+                self.future_type(payload)
+            }
             Type::Weak(element) => {
                 let element = self.resolve_type(element, span)?;
                 if !matches!(element, ValueType::Vector(_) | ValueType::Str) {
@@ -2076,6 +2087,9 @@ impl Checker {
             ValueType::Weak(index) => {
                 format!("Weak<{}>", self.type_name(self.weak_types[index]))
             }
+            ValueType::Future(index) => {
+                format!("Future<{}>", self.type_name(self.future_types[index]))
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -2149,6 +2163,9 @@ impl Checker {
             }
             ArrayElementType::Weak(index) => {
                 format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
+            ArrayElementType::Future(index) => {
+                format!("Future<{}>", self.type_name(self.future_types[index]))
             }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
@@ -2272,6 +2289,12 @@ impl Checker {
                 };
                 ArrayElementType::Weak(index)
             }
+            Type::Future(_) => {
+                let ValueType::Future(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                ArrayElementType::Future(index)
+            }
             Type::RawPointer(element, mutable) => {
                 let ValueType::RawPointer(index) =
                     self.resolve_type(&Type::RawPointer(element.clone(), *mutable), span)?
@@ -2330,6 +2353,7 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
             | ValueType::RawPointer(_) => return Ok((false, false)),
             ValueType::Array(_)
             | ValueType::Vector(_)
@@ -2377,6 +2401,7 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
             | ValueType::RawPointer(_) => return Ok(false),
             ValueType::Array(_)
             | ValueType::Vector(_)
@@ -2494,6 +2519,7 @@ impl Checker {
             | ValueType::Str
             | ValueType::Unit
             | ValueType::Function(_)
+            | ValueType::Future(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::RawPointer(_) => Ok(false),
@@ -2562,6 +2588,7 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
     }
@@ -2631,6 +2658,7 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
             | ValueType::RawPointer(_) => Ok((false, false)),
         }
     }
@@ -2656,9 +2684,10 @@ impl Checker {
                 }
                 flags
             }
-            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
-                self.type_reference_flags_in_type(element, visited)
-            }
+            Type::Array(element, _)
+            | Type::Vector(element)
+            | Type::Weak(element)
+            | Type::Future(element) => self.type_reference_flags_in_type(element, visited),
             Type::Named(name) | Type::Applied(name, _) => {
                 let aggregate = self
                     .struct_ids
@@ -2788,6 +2817,7 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -2869,6 +2899,18 @@ impl Checker {
             index
         };
         ValueType::Weak(index)
+    }
+
+    pub(super) fn future_type(&mut self, payload: ValueType) -> ValueType {
+        let index = if let Some(index) = self.future_type_ids.get(&payload) {
+            *index
+        } else {
+            let index = self.future_types.len();
+            self.future_types.push(payload);
+            self.future_type_ids.insert(payload, index);
+            index
+        };
+        ValueType::Future(index)
     }
 
     pub(super) fn raw_pointer_type(&mut self, element: ValueType, mutable: bool) -> ValueType {
@@ -3353,7 +3395,8 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
-            | ValueType::Weak(_) => Ok(false),
+            | ValueType::Weak(_)
+            | ValueType::Future(_) => Ok(false),
         }
     }
 
@@ -3385,6 +3428,9 @@ impl Checker {
             ),
             ValueType::Weak(index) => {
                 Type::Weak(Box::new(self.type_from_value(self.weak_types[index])))
+            }
+            ValueType::Future(index) => {
+                Type::Future(Box::new(self.type_from_value(self.future_types[index])))
             }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
@@ -3430,6 +3476,7 @@ impl Checker {
                 self.type_from_value(ValueType::MutableReference(index))
             }
             ArrayElementType::Weak(index) => self.type_from_value(ValueType::Weak(index)),
+            ArrayElementType::Future(index) => self.type_from_value(ValueType::Future(index)),
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -3453,7 +3500,8 @@ impl Checker {
             | ValueType::Vector(_)
             | ValueType::Function(_)
             | ValueType::MutableReference(_)
-            | ValueType::Weak(_) => Ok(false),
+            | ValueType::Weak(_)
+            | ValueType::Future(_) => Ok(false),
             ValueType::RawPointer(_) => Ok(false),
             ValueType::Array(index) => {
                 self.global_element_is_static(self.array_shapes[index].element, visited)
@@ -3523,6 +3571,7 @@ pub(super) fn span_of_expr(expr: &Expr) -> Span {
         | Expr::Struct { span, .. }
         | Expr::If { span, .. }
         | Expr::Match { span, .. }
+        | Expr::Await { span, .. }
         | Expr::Try { span, .. }
         | Expr::Loop { span, .. }
         | Expr::Variant { span, .. } => *span,
@@ -3568,6 +3617,7 @@ impl From<ArrayElementType> for ValueType {
             ArrayElementType::Reference(index) => Self::Reference(index),
             ArrayElementType::MutableReference(index) => Self::MutableReference(index),
             ArrayElementType::Weak(index) => Self::Weak(index),
+            ArrayElementType::Future(index) => Self::Future(index),
             ArrayElementType::RawPointer(index) => Self::RawPointer(index),
         }
     }

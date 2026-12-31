@@ -237,6 +237,15 @@ impl Specializer {
             Expr::Field { value, .. } | Expr::Unary { value, .. } => {
                 self.process_expr(value, substitutions, variables)?;
             }
+            Expr::Await { value, .. } => {
+                // `expected_call_return` belongs to the call it wrapped, not
+                // to a nested awaited call. Payload expectations arrive through
+                // `process_expr_with_expected` instead.
+                let previous = self.expected_call_return.take();
+                let result = self.process_expr(value, substitutions, variables);
+                self.expected_call_return = previous;
+                result?;
+            }
             Expr::Try { value, .. } => {
                 self.process_expr(value, substitutions, variables)?;
             }
@@ -387,7 +396,9 @@ impl Specializer {
                         {
                             explicit_arguments.insert(parameter.name.clone(), argument.clone());
                         }
-                    } else if let Some(expected) = expected_return.as_ref() {
+                    } else if !template.is_async
+                        && let Some(expected) = expected_return.as_ref()
+                    {
                         let expected =
                             self.normalize_type(expected.clone(), substitutions, *span)?;
                         self.unify(&template.return_type, &expected, &mut inferred, *span)?;
@@ -414,6 +425,11 @@ impl Specializer {
                         _ => None,
                     });
                 for (index, argument) in args.iter_mut().enumerate() {
+                    // Result expectations are for this call, not its arguments.
+                    // Clear the slot while descending into nested calls; the
+                    // saved value below is used only after this call's argument
+                    // evidence has been collected.
+                    self.expected_call_return = None;
                     let expected = expected_parameters
                         .as_ref()
                         .and_then(|parameters| parameters.get(index))
@@ -505,6 +521,34 @@ impl Specializer {
                             let mut checked = inferred.clone();
                             self.unify(&parameter.ty, &actual, &mut checked, *span)?;
                         }
+                    }
+                    if template.is_async
+                        && !explicit_type_arguments
+                        && let Some(expected) = expected_return.as_ref()
+                    {
+                        let expected =
+                            self.normalize_type(expected.clone(), substitutions, *span)?;
+                        self.unify(
+                            &public_return_type(&template),
+                            &expected,
+                            &mut inferred,
+                            *span,
+                        )?;
+                        resolved_arguments = template
+                            .generic_params
+                            .iter()
+                            .map(|parameter| {
+                                inferred.get(&parameter.name).cloned().ok_or_else(|| {
+                                    Diagnostic::at(
+                                        (*span).into(),
+                                        format!(
+                                            "cannot infer generic type parameter `{}` for `{name}`; provide explicit type arguments with `::<...>`",
+                                            parameter.name
+                                        ),
+                                    )
+                                })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
                     }
                     *name = self.instantiate_function(lookup_name, resolved_arguments, *span)?;
                     type_arguments.clear();

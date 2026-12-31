@@ -12,6 +12,14 @@ struct PendingFunction {
     substitutions: Substitution,
 }
 
+fn public_return_type(function: &Function) -> Type {
+    if function.is_async {
+        Type::Future(Box::new(function.return_type.clone()))
+    } else {
+        function.return_type.clone()
+    }
+}
+
 struct Specializer {
     traits: crate::modules::traits::TraitRegistry,
     trait_selections: HashMap<(usize, String, Vec<String>), (usize, Substitution)>,
@@ -245,7 +253,7 @@ pub(super) fn monomorphize(
                     .iter()
                     .map(|param| param.ty.clone())
                     .collect(),
-                function.return_type.clone(),
+                public_return_type(function),
             ),
         );
         specializer.function_queue.push_back(PendingFunction {

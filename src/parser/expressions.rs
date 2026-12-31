@@ -92,6 +92,21 @@ impl Parser {
     }
 
     pub(super) fn parse_prefix(&mut self) -> Result<Expr, Diagnostic> {
+        if self.at(&TokenKind::Await) {
+            let start = self.advance().clone();
+            return Ok(Expr::Await {
+                value: Box::new(self.parse_expression(11)?),
+                span: Span::from(&start),
+            });
+        }
+        if self.at(&TokenKind::Async) {
+            let start = self.advance().clone();
+            self.consume(&TokenKind::Fn, "`fn` after `async`")?;
+            return Err(Diagnostic::at(
+                Span::from(&start).into(),
+                "async lambdas are not supported; declare an `async fn` instead",
+            ));
+        }
         if self.at(&TokenKind::Less) {
             let start = self.advance().clone();
             self.type_list_depth += 1;

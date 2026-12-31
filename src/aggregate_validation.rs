@@ -48,6 +48,7 @@ pub(crate) fn validate_aggregate_cycles(
             | Type::Weak(_)
             | Type::RawPointer(_, _)
             | Type::Function(_, _)
+            | Type::Future(_)
             | Type::I64
             | Type::F32
             | Type::F64
