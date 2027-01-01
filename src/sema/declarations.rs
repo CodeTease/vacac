@@ -1090,6 +1090,7 @@ impl Checker {
         self.expression_reference_origins.clear();
         self.checked_expression_types.clear();
         self.current_capture_effect = CaptureEffect::default();
+        self.scheduling_origins.clear();
         self.lambda_scope_boundaries.clear();
         self.lambda_capture_scopes.clear();
         self.lambda_capture_borrow_snapshots.clear();
@@ -1122,6 +1123,8 @@ impl Checker {
         for (parameter_index, param) in function.params.iter().enumerate() {
             let ty = self.resolve_type(&param.ty, param.span)?;
             self.scopes[0].insert(param.name.clone(), ty);
+            self.scheduling_origins
+                .insert((0, param.name.clone()), vec![parameter_index]);
             self.initialize_move_binding(0, &param.name, ty)?;
             let contains_function = self.type_contains_function(ty)?;
             let may_yield_function = self.type_may_yield_function(ty)?;

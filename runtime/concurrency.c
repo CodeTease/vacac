@@ -643,6 +643,9 @@ static int run_scheduler_until(VacaFuture *target, int require_target) {
 
     int failed = 0;
     for (;;) {
+        if (waiting_native_tasks != 0) {
+            (void)wake_finished_native_waiters();
+        }
         wake_expired_timers(vaca_task_now_millis());
         Task *task = dequeue_task();
         if (task != NULL) {
@@ -657,10 +660,6 @@ static int run_scheduler_until(VacaFuture *target, int require_target) {
         }
         if (live_tasks == 0) {
             break;
-        }
-        (void)wake_finished_native_waiters();
-        if (ready_head != NULL) {
-            continue;
         }
         wake_expired_timers(vaca_task_now_millis());
         if (ready_head != NULL) {

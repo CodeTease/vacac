@@ -83,6 +83,8 @@ impl Checker {
         self.pop_loan_scope();
         self.reference_origins
             .retain(|(index, _), _| *index < exited_scope);
+        self.scheduling_origins
+            .retain(|(index, _), _| *index < exited_scope);
         self.clear_move_scope(exited_scope);
         Ok(returns)
     }
@@ -352,6 +354,7 @@ impl Checker {
                 let mut origins = HashMap::default();
                 let origin = self.component_origin(value)?;
                 Self::pattern_origins(pattern, &origin, &mut origins);
+                let scheduling_sources = self.scheduling_expr_sources(value);
                 if bindings.is_empty()
                     && let Some(kind) = reference_kind(binding_type)
                 {
@@ -359,6 +362,10 @@ impl Checker {
                 }
                 for (name, binding_type) in bindings {
                     self.nll_record_local_def(current_scope_index, &name);
+                    self.scheduling_origins.insert(
+                        (current_scope_index, name.clone()),
+                        scheduling_sources.clone(),
+                    );
                     let mut provenance = origins.remove(&name).unwrap_or_default();
                     provenance.strip_owned_capabilities();
                     if self.type_has_references(binding_type)?
@@ -449,6 +456,14 @@ impl Checker {
                     origin.vector_site = None;
                     origin
                 });
+                if let Some((scope, _)) = self.lookup_local_with_scope(name) {
+                    let scheduling_sources = self.scheduling_expr_sources(value);
+                    let origins = self
+                        .scheduling_origins
+                        .entry((scope, name.clone()))
+                        .or_default();
+                    Self::extend_scheduling_sources(origins, scheduling_sources);
+                }
                 let target = Expr::Variable(name.clone(), *span, Vec::new());
                 self.detach_assigned_place(&target);
                 self.restore_assigned_place(&target, *span)?;
@@ -817,6 +832,8 @@ impl Checker {
                 self.loop_scopes
                     .push(crate::collections::set_from([name.clone()]));
                 let loop_scope = self.scopes.len() - 1;
+                self.scheduling_origins
+                    .insert((loop_scope, name.clone()), Vec::new());
                 self.nll.record_def(loop_scope, name);
                 let body_entry = self.nll.new_node();
                 let exit = self.nll.new_node();
@@ -853,6 +870,8 @@ impl Checker {
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
+                self.scheduling_origins
+                    .retain(|(scope, _), _| *scope < loop_scope);
                 self.finish_loop_moves(&context.moves, body_moves.as_ref(), span_of_expr(start))?;
                 self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)
@@ -885,6 +904,9 @@ impl Checker {
                 self.loop_scopes
                     .push(crate::collections::set_from([name.clone()]));
                 let loop_scope = self.scopes.len() - 1;
+                let element_scheduling = self.scheduling_expr_sources(array);
+                self.scheduling_origins
+                    .insert((loop_scope, name.clone()), element_scheduling);
                 self.nll.record_def(loop_scope, name);
                 let body_entry = self.nll.new_node();
                 let exit = self.nll.new_node();
@@ -945,6 +967,8 @@ impl Checker {
                 self.pop_loan_scope();
                 self.finish_loop_moves(&context.moves, body_moves.as_ref(), *span)?;
                 self.reference_origins
+                    .retain(|(scope, _), _| *scope < loop_scope);
+                self.scheduling_origins
                     .retain(|(scope, _), _| *scope < loop_scope);
                 self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)

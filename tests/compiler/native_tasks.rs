@@ -119,7 +119,8 @@ fn native_jobs_transport_scalar_values_and_report_callback_failure() {
             const job = mixed_result(40, 1.25, true);
             const value = await job;
             print_f64(value);
-            if value != 41.75 || await job != value { return 1; }
+            if value != 41.75 { return 2; }
+            if await job != value { return 2; }
             await fail_job()
         }
 

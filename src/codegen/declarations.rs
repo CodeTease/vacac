@@ -93,6 +93,46 @@ impl<'ctx> Codegen<'ctx> {
             codegen
                 .reject_runtime_libc_collisions(&["__stack_chk_fail"], "the standard library")?;
         }
+        codegen.reject_runtime_libc_collisions(
+            &[
+                "abort",
+                "calloc",
+                "clock_gettime",
+                "fputs",
+                "free",
+                "fwrite",
+                "getcontext",
+                "makecontext",
+                "malloc",
+                "memcpy",
+                "mmap",
+                "mprotect",
+                "munmap",
+                "pthread_cond_broadcast",
+                "pthread_cond_destroy",
+                "pthread_cond_init",
+                "pthread_cond_signal",
+                "pthread_cond_timedwait",
+                "pthread_cond_wait",
+                "pthread_condattr_destroy",
+                "pthread_condattr_init",
+                "pthread_condattr_setclock",
+                "pthread_create",
+                "pthread_equal",
+                "pthread_join",
+                "pthread_mutex_destroy",
+                "pthread_mutex_init",
+                "pthread_mutex_lock",
+                "pthread_mutex_unlock",
+                "pthread_self",
+                "stderr",
+                "swapcontext",
+                "sysconf",
+                "__memcpy_chk",
+                "__stack_chk_fail",
+            ],
+            "the task runtime",
+        )?;
         Ok((codegen.module, needs_native_stdlib))
     }
 

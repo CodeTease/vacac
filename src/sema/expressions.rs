@@ -44,6 +44,224 @@ impl Checker {
         Ok(())
     }
 
+    pub(super) fn extend_scheduling_sources(
+        out: &mut Vec<usize>,
+        sources: impl IntoIterator<Item = usize>,
+    ) {
+        for source in sources {
+            if !out.contains(&source) {
+                out.push(source);
+            }
+        }
+    }
+
+    fn scheduling_local_sources(&self, name: &str) -> Vec<usize> {
+        let Some((scope, _)) = self.lookup_local_with_scope(name) else {
+            return Vec::new();
+        };
+        self.scheduling_origins
+            .get(&(scope, name.to_owned()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn collect_scheduling_expr_sources(&self, expr: &Expr, out: &mut Vec<usize>) {
+        match expr {
+            Expr::Integer(..)
+            | Expr::Float32(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::String(..)
+            | Expr::Null { .. }
+            | Expr::Unit(..) => {}
+            Expr::Variable(name, ..) => {
+                Self::extend_scheduling_sources(out, self.scheduling_local_sources(name));
+            }
+            Expr::Tuple(values, _) | Expr::Array(values, _) => {
+                for value in values {
+                    self.collect_scheduling_expr_sources(value, out);
+                }
+            }
+            Expr::Index { array, index, .. } => {
+                self.collect_scheduling_expr_sources(array, out);
+                self.collect_scheduling_expr_sources(index, out);
+            }
+            Expr::Field { value, .. }
+            | Expr::Unary { value, .. }
+            | Expr::Await { value, .. }
+            | Expr::Try { value, .. } => self.collect_scheduling_expr_sources(value, out),
+            Expr::Struct { fields, .. } => {
+                for (_, value, _) in fields {
+                    self.collect_scheduling_expr_sources(value, out);
+                }
+            }
+            Expr::Binary { left, right, .. } => {
+                self.collect_scheduling_expr_sources(left, out);
+                self.collect_scheduling_expr_sources(right, out);
+            }
+            Expr::Call { name, args, .. } => {
+                Self::extend_scheduling_sources(out, self.scheduling_local_sources(name));
+                for argument in args {
+                    self.collect_scheduling_expr_sources(argument, out);
+                }
+            }
+            Expr::TraitCall { args, .. } => {
+                for argument in args {
+                    self.collect_scheduling_expr_sources(argument, out);
+                }
+            }
+            Expr::CallValue { callee, args, .. } => {
+                self.collect_scheduling_expr_sources(callee, out);
+                for argument in args {
+                    self.collect_scheduling_expr_sources(argument, out);
+                }
+            }
+            Expr::Lambda { .. } => {}
+            Expr::If {
+                condition,
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.collect_scheduling_expr_sources(condition, out);
+                self.collect_scheduling_block_sources(then_block, out);
+                self.collect_scheduling_block_sources(else_block, out);
+            }
+            Expr::Match { value, arms, .. } => {
+                self.collect_scheduling_expr_sources(value, out);
+                for arm in arms {
+                    self.collect_scheduling_block_sources(&arm.body, out);
+                }
+            }
+            Expr::Loop { body, .. } => self.collect_scheduling_block_sources(body, out),
+            Expr::Variant { payload, .. } => {
+                for value in payload.iter().flatten() {
+                    self.collect_scheduling_expr_sources(value, out);
+                }
+            }
+        }
+    }
+
+    fn collect_scheduling_block_sources(&self, block: &Block, out: &mut Vec<usize>) {
+        for statement in &block.statements {
+            match statement {
+                Stmt::Let { value, .. }
+                | Stmt::Assign { value, .. }
+                | Stmt::AssignPlace { value, .. }
+                | Stmt::Expr(value) => self.collect_scheduling_expr_sources(value, out),
+                Stmt::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    self.collect_scheduling_expr_sources(condition, out);
+                    self.collect_scheduling_block_sources(then_block, out);
+                    if let Some(block) = else_block {
+                        self.collect_scheduling_block_sources(block, out);
+                    }
+                }
+                Stmt::While { condition, body } => {
+                    self.collect_scheduling_expr_sources(condition, out);
+                    self.collect_scheduling_block_sources(body, out);
+                }
+                Stmt::For {
+                    start, end, body, ..
+                } => {
+                    self.collect_scheduling_expr_sources(start, out);
+                    self.collect_scheduling_expr_sources(end, out);
+                    self.collect_scheduling_block_sources(body, out);
+                }
+                Stmt::ForArray { array, body, .. } => {
+                    self.collect_scheduling_expr_sources(array, out);
+                    self.collect_scheduling_block_sources(body, out);
+                }
+                Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
+                    if let Some(value) = value {
+                        self.collect_scheduling_expr_sources(value, out);
+                    }
+                }
+                Stmt::Continue { .. } => {}
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.collect_scheduling_expr_sources(tail, out);
+        }
+    }
+
+    pub(super) fn scheduling_expr_sources(&self, expr: &Expr) -> Vec<usize> {
+        let mut sources = Vec::new();
+        self.collect_scheduling_expr_sources(expr, &mut sources);
+        sources
+    }
+
+    fn record_scheduling_call(&mut self, target: &str, args: &[Expr]) {
+        if !self.collecting_effects {
+            return;
+        }
+        let arguments = args
+            .iter()
+            .map(|argument| self.scheduling_expr_sources(argument))
+            .collect();
+        self.function_scheduling_calls
+            .entry(self.current_function_owner.clone())
+            .or_default()
+            .push(SchedulingCall {
+                target: target.to_owned(),
+                arguments,
+            });
+    }
+
+    fn validate_scheduling_call(
+        &mut self,
+        target: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(effect) = self.function_scheduling_effects.get(target).cloned() else {
+            return Ok(());
+        };
+        for index in effect {
+            if let Some(argument) = args.get(index) {
+                self.reject_spawn_local_borrow(argument, span)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finalize_scheduling_effects(&mut self) {
+        let mut effects = HashMap::<String, Vec<usize>>::default();
+        effects.insert("__std_task_spawn".to_owned(), vec![0]);
+        loop {
+            let mut changed = false;
+            for (caller, calls) in &self.function_scheduling_calls {
+                let mut effect = effects.get(caller).cloned().unwrap_or_default();
+                for call in calls {
+                    let Some(target_effect) = effects.get(&call.target) else {
+                        continue;
+                    };
+                    let scheduled = target_effect.clone();
+                    for parameter in scheduled {
+                        if let Some(sources) = call.arguments.get(parameter) {
+                            for &source in sources {
+                                if !effect.contains(&source) {
+                                    effect.push(source);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if effects.get(caller) != Some(&effect) {
+                    effects.insert(caller.clone(), effect);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.function_scheduling_effects = effects;
+    }
+
     pub(super) fn check_expr(
         &mut self,
         expr: &Expr,
@@ -947,6 +1165,7 @@ impl Checker {
                         ));
                     };
                     if name == "__std_task_spawn" {
+                        self.record_scheduling_call(name, args);
                         self.reject_spawn_local_borrow(&args[0], span_of_expr(&args[0]))?;
                     }
                     return Ok(if name == "__std_task_spawn" {
@@ -1160,11 +1379,13 @@ impl Checker {
                 })();
                 self.pop_loan_scope();
                 checked_arguments?;
+                self.record_scheduling_call(&function_name, args);
                 if function_name == "std::task::spawn"
                     || function_name.starts_with("std::task::spawn::<")
                 {
                     self.reject_spawn_local_borrow(&args[0], *span)?;
                 }
+                self.validate_scheduling_call(&function_name, args, *span)?;
                 if is_async_call {
                     // An async call captures its inputs in the future even
                     // though the body has not produced its payload yet.
@@ -1288,6 +1509,8 @@ impl Checker {
                         .last_mut()
                         .unwrap()
                         .insert(param.name.clone(), *ty);
+                    self.scheduling_origins
+                        .insert((lambda_scope, param.name.clone()), Vec::new());
                     self.initialize_move_binding(lambda_scope, &param.name, *ty)?;
                     let contains_function = self.type_contains_function(*ty)?;
                     let may_yield_function = self.type_may_yield_function(*ty)?;
@@ -1384,6 +1607,8 @@ impl Checker {
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
+                self.scheduling_origins
+                    .retain(|(scope, _), _| *scope < lambda_scope);
                 self.clear_move_scope(lambda_scope);
                 self.lambda_scope_boundaries.pop();
                 let captures = self.lambda_capture_scopes.pop().unwrap_or_default();

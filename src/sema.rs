@@ -53,6 +53,12 @@ struct Signature {
     return_parameter_indices: Vec<usize>,
 }
 
+#[derive(Clone)]
+struct SchedulingCall {
+    target: String,
+    arguments: Vec<Vec<usize>>,
+}
+
 type OriginSite = (Option<usize>, usize, usize);
 type BindingOrigins = HashMap<(usize, String), ReferenceProvenance>;
 
@@ -933,6 +939,15 @@ struct Checker {
     /// Capture effect of every named function body checked so far. A missing
     /// entry is treated as `CaptureEffect::all()` at call sites.
     function_capture_effects: HashMap<String, CaptureEffect>,
+    /// Parameter positions of each function whose values may be passed to
+    /// `task::spawn`, directly or through user-defined wrappers.
+    function_scheduling_effects: HashMap<String, Vec<usize>>,
+    /// Call edges collected on the first pass to propagate scheduling effects
+    /// through wrappers regardless of declaration order.
+    function_scheduling_calls: HashMap<String, Vec<SchedulingCall>>,
+    /// Current function parameter indices flowing into each local binding
+    /// while scheduling effects are collected.
+    scheduling_origins: HashMap<(usize, String), Vec<usize>>,
     /// Accumulator for the function or lambda body currently being checked.
     /// Every checked return value that contains a function value contributes
     /// its parameter origins here.
@@ -1028,6 +1043,9 @@ impl Checker {
             lambda_capture_borrow_snapshots: Vec::new(),
             lambda_captures: HashMap::default(),
             function_capture_effects: HashMap::default(),
+            function_scheduling_effects: HashMap::default(),
+            function_scheduling_calls: HashMap::default(),
+            scheduling_origins: HashMap::default(),
             current_capture_effect: CaptureEffect::default(),
             collecting_effects: false,
             nll: nll::NllState::default(),
@@ -1057,11 +1075,17 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
             global.ty = Some(checker.type_from_value(ty));
         }
     }
-    // First summarize capture effects without enforcing effect-dependent
-    // provenance rules. This makes a call to a function declared later no more
-    // conservative than a call to one declared earlier. Only functions that
-    // can produce a function-bearing value publish such a summary, so checking
-    // every other body here would duplicate work for nothing.
+    // First summarize capture and scheduling effects without enforcing
+    // effect-dependent provenance rules. This makes a call to a function
+    // declared later no more conservative than a call to one declared earlier.
+    // Capture summaries are only needed for functions that can produce a
+    // function-bearing value; scheduling summaries are needed for every body
+    // when the program uses task spawning.
+    let collects_scheduling = program.functions.iter().any(|function| {
+        function.name == "std::task::spawn"
+            || function.name.starts_with("std::task::spawn::<")
+            || function.name == "__std_task_spawn"
+    });
     checker.collecting_effects = true;
     for function in &program.functions {
         let needs_effect_summary = checker
@@ -1070,13 +1094,16 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
             .map(|signature| signature.return_type)
             .and_then(|return_type| checker.type_contains_function(return_type).ok())
             .unwrap_or(true);
-        if !needs_effect_summary {
+        if !needs_effect_summary && !collects_scheduling {
             continue;
         }
         checker.module_context = function.module.clone();
         let _ = checker.check_function(function);
     }
     checker.collecting_effects = false;
+    if collects_scheduling {
+        checker.finalize_scheduling_effects();
+    }
     for function in &program.functions {
         checker.module_context = function.module.clone();
         checker.check_function(function)?;

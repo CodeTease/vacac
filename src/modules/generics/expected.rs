@@ -1,7 +1,62 @@
 use super::inference::type_key;
 use super::*;
 
+#[derive(Clone, Copy)]
+enum AwaitTaskKind {
+    Future,
+    NativeTask,
+}
+
+fn await_task_kind_of_type(ty: &Type) -> Option<AwaitTaskKind> {
+    match ty {
+        Type::Future(_) => Some(AwaitTaskKind::Future),
+        Type::NativeTask(_) => Some(AwaitTaskKind::NativeTask),
+        _ => None,
+    }
+}
+
 impl Specializer {
+    fn await_operand_task_kind(
+        &self,
+        value: &Expr,
+        variables: &HashMap<String, Type>,
+    ) -> Option<AwaitTaskKind> {
+        if let Some(kind) = self
+            .infer_expr_type(value, variables)
+            .as_ref()
+            .and_then(await_task_kind_of_type)
+        {
+            return Some(kind);
+        }
+        match value {
+            Expr::Call { name, .. } => {
+                if variables.contains_key(name) {
+                    return None;
+                }
+                let lookup_name = name.strip_prefix("::").unwrap_or(name.as_str());
+                let template = self.generic_functions.get(lookup_name)?;
+                await_task_kind_of_type(&public_return_type(template))
+            }
+            Expr::TraitCall {
+                trait_name,
+                function_name,
+                ..
+            } => {
+                let trait_info = self.traits.trait_by_name(trait_name)?;
+                let function = trait_info
+                    .functions
+                    .iter()
+                    .find(|function| function.name == *function_name)?;
+                if function.is_async {
+                    Some(AwaitTaskKind::Future)
+                } else {
+                    await_task_kind_of_type(&function.return_type)
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn process_expr_with_expected(
         &mut self,
         expr: &mut Expr,
@@ -13,26 +68,37 @@ impl Specializer {
         match expr {
             Expr::Await { value, .. } => {
                 let payload = expected.clone();
-                let future_expected = Type::Future(Box::new(payload));
-                if matches!(value.as_ref(), Expr::Call { .. } | Expr::TraitCall { .. }) {
-                    let previous = self.expected_call_return.replace(future_expected.clone());
-                    let result = self.process_expr_with_expected(
-                        value,
-                        substitutions,
-                        variables,
-                        &future_expected,
-                        span,
-                    );
-                    self.expected_call_return = previous;
-                    result
-                } else {
-                    self.process_expr_with_expected(
-                        value,
-                        substitutions,
-                        variables,
-                        &future_expected,
-                        span,
-                    )
+                match self.await_operand_task_kind(value, variables) {
+                    Some(AwaitTaskKind::Future) => {
+                        let task_expected = Type::Future(Box::new(payload));
+                        self.process_expr_with_expected(
+                            value,
+                            substitutions,
+                            variables,
+                            &task_expected,
+                            span,
+                        )
+                    }
+                    Some(AwaitTaskKind::NativeTask) => {
+                        let task_expected = Type::NativeTask(Box::new(payload));
+                        self.process_expr_with_expected(
+                            value,
+                            substitutions,
+                            variables,
+                            &task_expected,
+                            span,
+                        )
+                    }
+                    None => {
+                        // A generic pass-through may not reveal whether it
+                        // returns Future<T> or NativeTask<T> until its
+                        // arguments are specialized. Defer the expectation so
+                        // argument inference determines the task kind.
+                        let previous = self.expected_call_return.take();
+                        let result = self.process_expr(value, substitutions, variables);
+                        self.expected_call_return = previous;
+                        result
+                    }
                 }
             }
             Expr::Array(values, _) if let Type::Array(element, length) = expected => {
