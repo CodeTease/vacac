@@ -22,6 +22,13 @@ impl Checker {
     }
 
     fn reject_spawn_local_borrow(&mut self, argument: &Expr, span: Span) -> Result<(), Diagnostic> {
+        // Capture and scheduling summaries are not final during effect
+        // collection, so a provenance-based rejection here must not abort the
+        // traversal before later scheduling edges are recorded. The final pass
+        // still reports the error once summaries are complete.
+        if self.collecting_effects {
+            return Ok(());
+        }
         if let Some(origin) = self.reference_origin(argument)?
             && origin.sources.iter().any(|source| {
                 matches!(

@@ -231,6 +231,66 @@ fn async_rejects_borrowed_futures_through_spawn_aggregates_and_returns() {
 }
 
 #[test]
+fn async_scheduling_summaries_keep_edges_after_ignored_future() {
+    for source in [
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn forward(f: Future<fn() -> i64>) -> i64 {
+            const x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            const bad = hold(cb);
+            const cleaned = ignore(bad);
+            task::spawn(cleaned);
+            task::spawn(f);
+            0
+        }
+        fn ignore(f: Future<fn() -> i64>) -> Future<i64> { clean() }
+        async fn clean() -> i64 { 1 }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }
+        "#,
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn ignore(f: Future<fn() -> i64>) -> Future<i64> { clean() }
+        async fn clean() -> i64 { 1 }
+        fn forward(f: Future<fn() -> i64>) -> i64 {
+            const x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            const bad = hold(cb);
+            const cleaned = ignore(bad);
+            task::spawn(cleaned);
+            task::spawn(f);
+            0
+        }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }
+        "#,
+    ] {
+        assert_compile_error(
+            source,
+            "async_scheduling_after_ignored_future",
+            "cannot schedule a future that borrows a local binding",
+        );
+    }
+}
+
+#[test]
 fn async_rejects_invalid_await_and_reference_boundaries() {
     assert_compile_error(
         "fn main() -> i64 { await 1; 0 }",
