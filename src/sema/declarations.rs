@@ -1087,6 +1087,9 @@ impl Checker {
 
     pub(super) fn check_function(&mut self, function: &Function) -> Result<(), Diagnostic> {
         self.current_function_owner = function.name.clone();
+        if self.collecting_effects {
+            self.function_scheduling_calls.remove(&function.name);
+        }
         self.current_function_is_async = function.is_async;
         self.scopes.clear();
         self.immutable_scopes.clear();

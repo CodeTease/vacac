@@ -1107,6 +1107,43 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
         checker.module_context = function.module.clone();
         let _ = checker.check_function(function);
     }
+    let sync_future_functions: Vec<String> = program
+        .functions
+        .iter()
+        .filter_map(|function| {
+            let return_type = checker
+                .signatures
+                .get(&function.name)
+                .map(|signature| signature.return_type)?;
+            (!function.is_async && checker.type_contains_future(return_type).unwrap_or(false))
+                .then(|| function.name.clone())
+        })
+        .collect();
+    if !sync_future_functions.is_empty() {
+        let max_iterations = sync_future_functions.len().saturating_mul(4).max(8);
+        for _ in 0..max_iterations {
+            let previous: Vec<Option<CaptureEffect>> = sync_future_functions
+                .iter()
+                .map(|name| checker.function_capture_effects.get(name).cloned())
+                .collect();
+            for function in &program.functions {
+                if !sync_future_functions.contains(&function.name) {
+                    continue;
+                }
+                checker.module_context = function.module.clone();
+                let _ = checker.check_function(function);
+            }
+            let changed = sync_future_functions
+                .iter()
+                .zip(previous)
+                .any(|(name, previous)| {
+                    checker.function_capture_effects.get(name) != previous.as_ref()
+                });
+            if !changed {
+                break;
+            }
+        }
+    }
     checker.collecting_effects = false;
     if collects_scheduling {
         checker.finalize_scheduling_effects();

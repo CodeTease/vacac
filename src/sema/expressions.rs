@@ -1197,6 +1197,9 @@ impl Checker {
                     if name == "__std_task_spawn" {
                         self.record_scheduling_call(name, args);
                         self.reject_spawn_local_borrow(&args[0], span_of_expr(&args[0]))?;
+                    } else if let Some(origin) = self.reference_origin(&args[0])? {
+                        self.expression_reference_origins
+                            .insert((span.file, span.line, span.column), origin);
                     }
                     return Ok(if name == "__std_task_spawn" {
                         ValueType::Unit
@@ -2137,6 +2140,14 @@ impl Checker {
         })();
         self.pop_loan_scope();
         checked_arguments?;
+        for (arg, parameter) in args.iter().zip(&shape.params) {
+            if self.type_contains_future(*parameter)? {
+                if self.collecting_effects {
+                    self.record_scheduling_call("__std_task_spawn", std::slice::from_ref(arg));
+                }
+                self.reject_spawn_local_borrow(arg, span_of_expr(arg))?;
+            }
+        }
         let callee_effect = callee_origin
             .as_ref()
             .and_then(|origin| origin.capture_effect.clone())

@@ -232,6 +232,9 @@ impl Checker {
                     origin.extend(self.component_origin(&args[1])?);
                     return Ok(Some(origin));
                 }
+                if name == "__std_task_block_on" && args.len() == 1 {
+                    return self.reference_origin(&args[0]);
+                }
                 let Some(name) = self.find_function_name(name) else {
                     return Ok(None);
                 };
