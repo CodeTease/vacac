@@ -65,7 +65,25 @@ impl Checker {
             .unwrap_or_default()
     }
 
+    fn scheduling_type_can_carry(ty: ValueType) -> bool {
+        !matches!(
+            ty,
+            ValueType::I64
+                | ValueType::F32
+                | ValueType::F64
+                | ValueType::Bool
+                | ValueType::Str
+                | ValueType::Unit
+                | ValueType::Weak(_)
+        )
+    }
+
     fn collect_scheduling_expr_sources(&self, expr: &Expr, out: &mut Vec<usize>) {
+        if let Some(&ty) = self.checked_expression_types.get(&(expr as *const Expr))
+            && !Self::scheduling_type_can_carry(ty)
+        {
+            return;
+        }
         match expr {
             Expr::Integer(..)
             | Expr::Float32(..)
@@ -2205,17 +2223,10 @@ impl Checker {
             if callee_effect.all || callee_effect.environment {
                 origin.extend(callee_origin.cloned().unwrap_or_default());
             }
-            let indices: Vec<usize> = if callee_effect.all {
-                (0..args.len()).collect()
-            } else {
-                callee_effect.parameters.clone()
-            };
-            for index in indices {
-                if let Some(argument) = args.get(index) {
-                    let mut argument_origin = self.component_origin(argument)?;
-                    self.widen_argument_origin(&mut argument_origin);
-                    origin.extend(argument_origin);
-                }
+            for argument in args {
+                let mut argument_origin = self.component_origin(argument)?;
+                self.widen_argument_origin(&mut argument_origin);
+                origin.extend(argument_origin);
             }
             origin.set_capture_effect(CaptureEffect::all());
             return Ok(Some(origin));

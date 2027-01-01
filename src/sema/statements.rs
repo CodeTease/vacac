@@ -61,7 +61,8 @@ impl Checker {
                     || (tail_origin
                         .as_ref()
                         .is_some_and(|origin| !origin.sources.is_empty())
-                        && self.type_contains_function(tail_type)?)
+                        && (self.type_contains_function(tail_type)?
+                            || self.type_contains_future(tail_type)?))
                 {
                     self.validate_return_provenance(tail, span_of_expr(tail))?;
                 }
@@ -1088,7 +1089,8 @@ impl Checker {
                         || (value_origin
                             .as_ref()
                             .is_some_and(|origin| !origin.sources.is_empty())
-                            && self.type_contains_function(value_type)?)
+                            && (self.type_contains_function(value_type)?
+                                || self.type_contains_future(value_type)?))
                     {
                         self.validate_return_provenance(value, *span)?;
                     }

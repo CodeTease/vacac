@@ -1,7 +1,7 @@
 use super::inference::type_key;
 use super::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum AwaitTaskKind {
     Future,
     NativeTask,
@@ -15,7 +15,30 @@ fn await_task_kind_of_type(ty: &Type) -> Option<AwaitTaskKind> {
     }
 }
 
+fn merge_await_task_kind(
+    current: Option<AwaitTaskKind>,
+    next: Option<AwaitTaskKind>,
+) -> Option<AwaitTaskKind> {
+    match (current, next) {
+        (Some(current), Some(next)) if current == next => Some(current),
+        (Some(_), Some(_)) => None,
+        (Some(kind), None) | (None, Some(kind)) => Some(kind),
+        (None, None) => None,
+    }
+}
+
 impl Specializer {
+    fn await_block_task_kind(
+        &self,
+        block: &Block,
+        variables: &HashMap<String, Type>,
+    ) -> Option<AwaitTaskKind> {
+        block
+            .tail
+            .as_ref()
+            .and_then(|tail| self.await_operand_task_kind(tail, variables))
+    }
+
     fn await_operand_task_kind(
         &self,
         value: &Expr,
@@ -52,6 +75,24 @@ impl Specializer {
                 } else {
                     await_task_kind_of_type(&function.return_type)
                 }
+            }
+            Expr::If {
+                then_block,
+                else_block,
+                ..
+            } => merge_await_task_kind(
+                self.await_block_task_kind(then_block, variables),
+                self.await_block_task_kind(else_block, variables),
+            ),
+            Expr::Match { arms, .. } => {
+                let mut kind = None;
+                for arm in arms {
+                    kind = merge_await_task_kind(
+                        kind,
+                        self.await_block_task_kind(&arm.body, variables),
+                    );
+                }
+                kind
             }
             _ => None,
         }

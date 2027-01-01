@@ -218,7 +218,11 @@ impl<'ctx> Codegen<'ctx> {
             })
             .collect::<Vec<_>>();
         let environment_layout = self.closure_environment_type(&captures)?;
-        let environment_scanner = self.gc_environment_scanner(environment_layout, &captures)?;
+        let environment_scanner = if self.precise_gc {
+            self.gc_environment_scanner(environment_layout, &captures)?
+        } else {
+            None
+        };
         let environment = self.allocate_managed_object(
             environment_layout,
             environment_scanner,

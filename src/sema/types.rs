@@ -71,8 +71,10 @@ impl Checker {
             origin.extend(other);
         }
         let has_references = self.type_has_references(ty)?;
+        let tracks_hidden_origin =
+            self.type_contains_function(ty)? || self.type_contains_future(ty)?;
         if !has_references
-            && (!self.type_contains_function(ty)?
+            && (!tracks_hidden_origin
                 || (origin.sources.is_empty() && origin.capture_effect.is_none()))
         {
             return Ok(());
@@ -1696,7 +1698,9 @@ impl Checker {
             let Some(origin) = origin else {
                 return Ok(());
             };
-            if origin.sources.is_empty() || !self.type_contains_function(ty)? {
+            if origin.sources.is_empty()
+                || (!self.type_contains_function(ty)? && !self.type_contains_future(ty)?)
+            {
                 return Ok(());
             }
         }
@@ -2405,6 +2409,82 @@ impl Checker {
         Ok(kinds.0 || kinds.1)
     }
 
+    pub(super) fn type_contains_future(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
+        let mut visited = crate::collections::HashSet::default();
+        self.type_contains_future_inner(ty, &mut visited)
+    }
+
+    fn type_contains_future_inner(
+        &mut self,
+        ty: ValueType,
+        visited: &mut crate::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        if matches!(ty, ValueType::Future(_)) {
+            return Ok(true);
+        }
+        if !matches!(
+            ty,
+            ValueType::Array(_)
+                | ValueType::Vector(_)
+                | ValueType::Tuple(_)
+                | ValueType::Struct(_)
+                | ValueType::Enum(_)
+        ) {
+            return Ok(false);
+        }
+        if !visited.insert(ty) {
+            return Ok(false);
+        }
+        match ty {
+            ValueType::Array(index) => {
+                self.element_contains_future(self.array_shapes[index].element, visited)
+            }
+            ValueType::Vector(index) => {
+                self.element_contains_future(self.vector_shapes[index].element, visited)
+            }
+            ValueType::Tuple(index) => {
+                for element in self.tuple_shapes[index].clone() {
+                    if self.type_contains_future_inner(element, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Struct(index) => {
+                for field in self.structs[index].fields.clone() {
+                    let field_type = self.resolve_type(&field.ty, field.span)?;
+                    if self.type_contains_future_inner(field_type, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Enum(index) => {
+                for variant in self.enums[index].variants.clone() {
+                    for payload in variant.payload {
+                        let payload_type = self.resolve_type(&payload, variant.span)?;
+                        if self.type_contains_future_inner(payload_type, visited)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn element_contains_future(
+        &mut self,
+        element: ArrayElementType,
+        visited: &mut crate::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        match element {
+            ArrayElementType::Future(_) => Ok(true),
+            _ => self.type_contains_future_inner(ValueType::from(element), visited),
+        }
+    }
+
     pub(super) fn type_has_mutable_references(
         &mut self,
         ty: ValueType,
@@ -3016,7 +3096,8 @@ impl Checker {
             };
             if !self.collecting_effects
                 && (has_references
-                    || (!origin.sources.is_empty() && self.type_contains_function(ty)?))
+                    || (!origin.sources.is_empty()
+                        && (self.type_contains_function(ty)? || self.type_contains_future(ty)?)))
                 && origin.sources.iter().any(|source| match source {
                     ReferenceSource::Borrowed { place, .. } => {
                         matches!(
