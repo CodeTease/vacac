@@ -49,6 +49,7 @@ struct VectorShape {
 struct Signature {
     params: Vec<ValueType>,
     return_type: ValueType,
+    is_async: bool,
     return_lifetime: Option<String>,
     return_parameter_indices: Vec<usize>,
 }
@@ -1088,12 +1089,18 @@ pub fn check(program: &mut Program) -> Result<(), Diagnostic> {
     });
     checker.collecting_effects = true;
     for function in &program.functions {
-        let needs_effect_summary = checker
+        let return_type = checker
             .signatures
             .get(&function.name)
-            .map(|signature| signature.return_type)
-            .and_then(|return_type| checker.type_contains_function(return_type).ok())
-            .unwrap_or(true);
+            .map(|signature| signature.return_type);
+        let needs_effect_summary = match return_type {
+            Some(return_type) => {
+                checker.type_contains_function(return_type).unwrap_or(true)
+                    || (!function.is_async
+                        && checker.type_contains_future(return_type).unwrap_or(true))
+            }
+            None => true,
+        };
         if !needs_effect_summary && !collects_scheduling {
             continue;
         }

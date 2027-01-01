@@ -74,8 +74,22 @@ impl Checker {
                 | ValueType::Bool
                 | ValueType::Str
                 | ValueType::Unit
-                | ValueType::Weak(_)
         )
+    }
+
+    pub(super) fn function_reference_effect(
+        &self,
+        name: &str,
+        signature: &Signature,
+    ) -> CaptureEffect {
+        if signature.is_async {
+            CaptureEffect::all()
+        } else {
+            self.function_capture_effects
+                .get(name)
+                .cloned()
+                .unwrap_or_else(CaptureEffect::all)
+        }
     }
 
     fn collect_scheduling_expr_sources(&self, expr: &Expr, out: &mut Vec<usize>) {
@@ -457,13 +471,11 @@ impl Checker {
                     if self.function_is_private(&function_name) {
                         return Err(at(*span, format!("function `{name}` is private")));
                     }
-                    let ty = self.function_type(signature.params, signature.return_type);
-                    if self.type_contains_function(signature.return_type)? {
-                        let effect = self
-                            .function_capture_effects
-                            .get(&function_name)
-                            .cloned()
-                            .unwrap_or(CaptureEffect::all());
+                    let ty = self.function_type(signature.params.clone(), signature.return_type);
+                    if self.type_contains_function(signature.return_type)?
+                        || self.type_contains_future(signature.return_type)?
+                    {
+                        let effect = self.function_reference_effect(&function_name, &signature);
                         self.expression_reference_origins.insert(
                             (span.file, span.line, span.column),
                             ReferenceProvenance::default().with_capture_effect(effect),
@@ -1311,14 +1323,7 @@ impl Checker {
                     let callee_origin = self.reference_origin(&callee_expr)?;
                     return self.check_function_value_call(function_id, args, *span, callee_origin);
                 };
-                let is_async_call = self
-                    .find_function_name(name)
-                    .and_then(|name| {
-                        self.signatures
-                            .get(&name)
-                            .map(|signature| signature.return_type)
-                    })
-                    .is_some_and(|return_type| matches!(return_type, ValueType::Future(_)));
+                let is_async_call = signature.is_async;
                 let function_name = self
                     .find_function_name(name)
                     .unwrap_or_else(|| name.clone());
@@ -1407,13 +1412,14 @@ impl Checker {
                 if is_async_call {
                     // An async call captures its inputs in the future even
                     // though the body has not produced its payload yet.
-                    let mut origin = ReferenceProvenance::default();
-                    for argument in args {
-                        let mut argument_origin = self.component_origin(argument)?;
-                        self.widen_argument_origin(&mut argument_origin);
-                        origin.extend(argument_origin);
-                    }
-                    origin.set_capture_effect(CaptureEffect::all());
+                    let origin = self.future_call_origin(&CaptureEffect::all(), None, args)?;
+                    self.expression_reference_origins
+                        .insert((span.file, span.line, span.column), origin);
+                } else if matches!(return_type, ValueType::Future(_)) {
+                    // Synchronous factories return a retained result rather
+                    // than capturing every input as an async entry point does.
+                    let effect = self.function_reference_effect(&function_name, &signature);
+                    let origin = self.future_call_origin(&effect, None, args)?;
                     self.expression_reference_origins
                         .insert((span.file, span.line, span.column), origin);
                 }
@@ -1531,6 +1537,7 @@ impl Checker {
                         .insert((lambda_scope, param.name.clone()), Vec::new());
                     self.initialize_move_binding(lambda_scope, &param.name, *ty)?;
                     let contains_function = self.type_contains_function(*ty)?;
+                    let contains_future = self.type_contains_future(*ty)?;
                     let may_yield_function = self.type_may_yield_function(*ty)?;
                     if let Some(kind) = match ty {
                         ValueType::Reference(_) => Some(BorrowKind::Shared),
@@ -1596,6 +1603,19 @@ impl Checker {
                         // not even through a dereference, so a missing capture
                         // effect is exact rather than lost.
                         origin.mark_function_free();
+                    }
+                    if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
+                        && contains_future
+                        && !self
+                            .reference_origins
+                            .contains_key(&(lambda_scope, param.name.clone()))
+                    {
+                        let mut provenance = self.parameter_loan(index, None, BorrowKind::Shared);
+                        if !may_yield_function {
+                            provenance.mark_function_free();
+                        }
+                        self.reference_origins
+                            .insert((lambda_scope, param.name.clone()), provenance);
                     }
                 }
                 let previous_return_type = self.current_return_type;
@@ -2173,6 +2193,34 @@ impl Checker {
         Ok(Some(origin))
     }
 
+    fn future_call_origin(
+        &mut self,
+        effect: &CaptureEffect,
+        callee_origin: Option<&ReferenceProvenance>,
+        args: &[Expr],
+    ) -> Result<ReferenceProvenance, Diagnostic> {
+        let mut origin = ReferenceProvenance::default();
+        if (effect.all || effect.environment)
+            && let Some(callee_origin) = callee_origin
+        {
+            origin.extend(callee_origin.clone());
+        }
+        let indices: Vec<usize> = if effect.all {
+            (0..args.len()).collect()
+        } else {
+            effect.parameters.clone()
+        };
+        for index in indices {
+            if let Some(argument) = args.get(index) {
+                let mut argument_origin = self.component_origin(argument)?;
+                self.widen_argument_origin(&mut argument_origin);
+                origin.extend(argument_origin);
+            }
+        }
+        origin.set_capture_effect(CaptureEffect::all());
+        Ok(origin)
+    }
+
     /// Conservative origin of a reference returned by a function value.
     ///
     /// Function types erase lifetime names, so an indirect call treats every
@@ -2219,16 +2267,7 @@ impl Checker {
             return Ok(Some(origin.into_derived()));
         }
         if matches!(shape.return_type, ValueType::Future(_)) {
-            let mut origin = ReferenceProvenance::default();
-            if callee_effect.all || callee_effect.environment {
-                origin.extend(callee_origin.cloned().unwrap_or_default());
-            }
-            for argument in args {
-                let mut argument_origin = self.component_origin(argument)?;
-                self.widen_argument_origin(&mut argument_origin);
-                origin.extend(argument_origin);
-            }
-            origin.set_capture_effect(CaptureEffect::all());
+            let origin = self.future_call_origin(callee_effect, callee_origin, args)?;
             return Ok(Some(origin));
         }
         if !self.type_has_references(shape.return_type)? {

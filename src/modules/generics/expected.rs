@@ -28,15 +28,76 @@ fn merge_await_task_kind(
 }
 
 impl Specializer {
+    fn shadow_pattern_bindings(pattern: &MatchPattern, variables: &mut HashMap<String, Type>) {
+        match pattern {
+            MatchPattern::Wildcard
+            | MatchPattern::Bool(_)
+            | MatchPattern::I64(_)
+            | MatchPattern::F32(_)
+            | MatchPattern::F64(_) => {}
+            MatchPattern::Binding(name) => {
+                variables.insert(name.clone(), Type::Unit);
+            }
+            MatchPattern::Tuple(patterns) | MatchPattern::Array(patterns) => {
+                for pattern in patterns {
+                    Self::shadow_pattern_bindings(pattern, variables);
+                }
+            }
+            MatchPattern::Struct { fields, .. } => {
+                for (_, pattern, _) in fields {
+                    Self::shadow_pattern_bindings(pattern, variables);
+                }
+            }
+            MatchPattern::Variant { bindings, .. } => {
+                for pattern in bindings.iter().flatten() {
+                    Self::shadow_pattern_bindings(pattern, variables);
+                }
+            }
+            MatchPattern::ImportedVariant { bindings, .. } => {
+                for pattern in bindings {
+                    Self::shadow_pattern_bindings(pattern, variables);
+                }
+            }
+        }
+    }
+
     fn await_block_task_kind(
         &self,
         block: &Block,
         variables: &HashMap<String, Type>,
     ) -> Option<AwaitTaskKind> {
+        let mut block_variables = variables.clone();
+        for statement in &block.statements {
+            match statement {
+                Stmt::Let {
+                    pattern, ty, value, ..
+                } => {
+                    let binding_type = ty
+                        .clone()
+                        .or_else(|| self.infer_expr_type(value, &block_variables));
+                    if let Some(binding_type) = binding_type {
+                        let mut pattern = pattern.clone();
+                        self.infer_pattern_bindings(
+                            &mut pattern,
+                            &binding_type,
+                            &mut block_variables,
+                        );
+                    } else {
+                        Self::shadow_pattern_bindings(pattern, &mut block_variables);
+                    }
+                }
+                Stmt::Assign { name, value, .. } => {
+                    if let Some(ty) = self.infer_expr_type(value, &block_variables) {
+                        block_variables.insert(name.clone(), ty);
+                    }
+                }
+                _ => {}
+            }
+        }
         block
             .tail
             .as_ref()
-            .and_then(|tail| self.await_operand_task_kind(tail, variables))
+            .and_then(|tail| self.await_operand_task_kind(tail, &block_variables))
     }
 
     fn await_operand_task_kind(
@@ -44,6 +105,14 @@ impl Specializer {
         value: &Expr,
         variables: &HashMap<String, Type>,
     ) -> Option<AwaitTaskKind> {
+        if let Expr::Call { name, .. } = value
+            && let Some(local_type) = variables.get(name)
+        {
+            return match local_type {
+                Type::Function(_, result) => await_task_kind_of_type(result),
+                _ => None,
+            };
+        }
         if let Some(kind) = self
             .infer_expr_type(value, variables)
             .as_ref()
@@ -84,12 +153,18 @@ impl Specializer {
                 self.await_block_task_kind(then_block, variables),
                 self.await_block_task_kind(else_block, variables),
             ),
-            Expr::Match { arms, .. } => {
+            Expr::Match { value, arms, .. } => {
+                let matched = self.infer_expr_type(value, variables);
                 let mut kind = None;
                 for arm in arms {
+                    let mut arm_variables = variables.clone();
+                    if let Some(matched) = &matched {
+                        let mut pattern = arm.pattern.clone();
+                        self.infer_pattern_bindings(&mut pattern, matched, &mut arm_variables);
+                    }
                     kind = merge_await_task_kind(
                         kind,
-                        self.await_block_task_kind(&arm.body, variables),
+                        self.await_block_task_kind(&arm.body, &arm_variables),
                     );
                 }
                 kind

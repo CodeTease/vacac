@@ -116,13 +116,10 @@ impl Checker {
                 }
                 if let Some(function_name) = self.find_function_name(name)
                     && let Some(signature) = self.signatures.get(&function_name).cloned()
-                    && self.type_contains_function(signature.return_type)?
+                    && (self.type_contains_function(signature.return_type)?
+                        || self.type_contains_future(signature.return_type)?)
                 {
-                    let effect = self
-                        .function_capture_effects
-                        .get(&function_name)
-                        .cloned()
-                        .unwrap_or(CaptureEffect::all());
+                    let effect = self.function_reference_effect(&function_name, &signature);
                     return Ok(Some(
                         ReferenceProvenance::default().with_capture_effect(effect),
                     ));
@@ -1515,7 +1512,9 @@ impl Checker {
         expr: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        if self.type_contains_function(self.current_return_type)? {
+        if self.type_contains_function(self.current_return_type)?
+            || self.type_contains_future(self.current_return_type)?
+        {
             self.record_return_capture_effect(expr)?;
         }
         if self.collecting_effects {

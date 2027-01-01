@@ -278,6 +278,7 @@ impl Checker {
                 Signature {
                     params,
                     return_type,
+                    is_async: function.is_async,
                     return_lifetime,
                     return_parameter_indices,
                 },
@@ -456,6 +457,7 @@ impl Checker {
                 Signature {
                     params,
                     return_type,
+                    is_async: false,
                     return_lifetime: None,
                     return_parameter_indices: Vec::new(),
                 },
@@ -497,6 +499,7 @@ impl Checker {
             Signature {
                 params: vec![ValueType::I64],
                 return_type: ValueType::Unit,
+                is_async: false,
                 return_lifetime: None,
                 return_parameter_indices: Vec::new(),
             },
@@ -506,6 +509,7 @@ impl Checker {
             Signature {
                 params: vec![ValueType::F64],
                 return_type: ValueType::Unit,
+                is_async: false,
                 return_lifetime: None,
                 return_parameter_indices: Vec::new(),
             },
@@ -515,6 +519,7 @@ impl Checker {
             Signature {
                 params: vec![ValueType::F32],
                 return_type: ValueType::Unit,
+                is_async: false,
                 return_lifetime: None,
                 return_parameter_indices: Vec::new(),
             },
@@ -525,6 +530,7 @@ impl Checker {
                 Signature {
                     params: vec![ValueType::Str],
                     return_type: ValueType::Unit,
+                    is_async: false,
                     return_lifetime: None,
                     return_parameter_indices: Vec::new(),
                 },
@@ -535,6 +541,7 @@ impl Checker {
             Signature {
                 params: vec![],
                 return_type: ValueType::I64,
+                is_async: false,
                 return_lifetime: None,
                 return_parameter_indices: Vec::new(),
             },
@@ -553,6 +560,7 @@ impl Checker {
                 Signature {
                     params,
                     return_type,
+                    is_async: false,
                     return_lifetime: None,
                     return_parameter_indices: Vec::new(),
                 },
@@ -1127,6 +1135,7 @@ impl Checker {
                 .insert((0, param.name.clone()), vec![parameter_index]);
             self.initialize_move_binding(0, &param.name, ty)?;
             let contains_function = self.type_contains_function(ty)?;
+            let contains_future = self.type_contains_future(ty)?;
             let may_yield_function = self.type_may_yield_function(ty)?;
             if let Some(kind) = reference_kind(ty) {
                 let provenance = self.parameter_loan(
@@ -1197,6 +1206,19 @@ impl Checker {
                 // rather than lost.
                 origin.mark_function_free();
             }
+            if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
+                && contains_future
+                && !self
+                    .reference_origins
+                    .contains_key(&(0, param.name.clone()))
+            {
+                let mut provenance = self.parameter_loan(parameter_index, None, BorrowKind::Shared);
+                if !may_yield_function {
+                    provenance.mark_function_free();
+                }
+                self.reference_origins
+                    .insert((0, param.name.clone()), provenance);
+            }
             if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
                 self.immutable_scopes[0].insert(param.name.clone());
             }
@@ -1208,8 +1230,10 @@ impl Checker {
         self.return_lifetime_elided = false;
         self.current_return_type = return_type;
         let checked = self.check_block(&function.body, return_type, true);
+        let tracks_capture_effect =
+            self.type_contains_function(return_type)? || self.type_contains_future(return_type)?;
         if self.collecting_effects {
-            if self.type_contains_function(return_type)? {
+            if tracks_capture_effect {
                 let effect = if checked.is_ok() {
                     std::mem::take(&mut self.current_capture_effect)
                 } else {
@@ -1234,7 +1258,7 @@ impl Checker {
                 ),
             ));
         }
-        if self.type_contains_function(return_type)? {
+        if tracks_capture_effect {
             let effect = std::mem::take(&mut self.current_capture_effect);
             self.function_capture_effects
                 .insert(function.name.clone(), effect);
