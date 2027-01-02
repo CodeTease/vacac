@@ -1,0 +1,22 @@
+/// A running or completed Vaca OS thread. Handles compare by control-block
+/// identity and may be copied; every join returns the same memoized result.
+pub struct Thread<T> {
+    state: *mut i64,
+}
+
+/// Execute a function on a new registered Vaca thread. The closure environment
+/// and managed result remain rooted independently of source handle lifetime.
+pub fn spawn<T>(function: fn() -> T) -> Thread<T> {
+    __std_thread_spawn(function)
+}
+
+/// Wait for completion and return the thread's cached result. Dropping a handle
+/// does not cancel execution; normal process shutdown drains running threads.
+pub fn join<T>(thread: Thread<T>) -> T {
+    __std_thread_join(thread)
+}
+
+/// Offer the current OS thread's remaining time slice to other threads.
+pub fn yield_now() -> unit {
+    __std_thread_yield()
+}

@@ -224,6 +224,9 @@ struct Codegen<'ctx> {
     extern_symbols: HashMap<String, Span>,
     precise_gc: bool,
     finalize_gc: bool,
+    /// Whether any reachable std::thread::spawn specialization requires
+    /// managed-container guards. Single-thread programs emit no such calls.
+    threads_enabled: bool,
     gc_frame: gc::GcFrame<'ctx>,
     pending_gc_frames: Vec<gc::PendingGcFrame<'ctx>>,
     gc_scanners: HashMap<ValueType, Option<FunctionValue<'ctx>>>,

@@ -1,0 +1,16 @@
+use std::thread;
+use std::sync;
+
+let completed = 0;
+
+fn main() -> i64 {
+    const mutex = sync::mutex_new();
+    const worker = thread::spawn(fn() -> str {
+        sync::with_lock(mutex, fn() -> unit { completed = completed + 1; });
+        "managed:" + "thread"
+    });
+    println(thread::join(worker));
+    print_i64(completed);
+    if completed != 1 { return 1; }
+    0
+}

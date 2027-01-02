@@ -12,6 +12,7 @@ impl<'ctx> Codegen<'ctx> {
             ptr.into(),             // coroutine body
             ptr.into(),             // argument environment
             ptr.into(),             // native scheduler task
+            ptr.into(),             // owning executor
             self.i64_type().into(), // ready state
             ptr.into(),             // pending awaited child
         ];
@@ -34,7 +35,10 @@ impl<'ctx> Codegen<'ctx> {
         let signature = match name {
             "vaca_task_init" => self.context.i32_type().fn_type(&[int.into()], false),
             "vaca_task_init_current" => self.context.i32_type().fn_type(&[], false),
-            "vaca_task_shutdown" => self.context.i32_type().fn_type(&[], false),
+            "vaca_task_owner" => ptr.fn_type(&[], false),
+            "vaca_task_shutdown" | "vaca_task_process_shutdown" => {
+                self.context.i32_type().fn_type(&[], false)
+            }
             "vaca_task_spawn" | "vaca_task_block_on" => {
                 self.context.i32_type().fn_type(&[ptr.into()], false)
             }
@@ -125,7 +129,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_call(self.gc_runtime("vaca_gc_mark"), &[environment.into()], "")
             .map_err(|e| e.to_string())?;
         let child = builder
-            .build_struct_gep(layout, future, 4, "future.child.slot")
+            .build_struct_gep(layout, future, 5, "future.child.slot")
             .map_err(|e| e.to_string())?;
         let child_value = builder
             .build_load(
@@ -138,7 +142,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_call(self.gc_runtime("vaca_gc_mark"), &[child_value.into()], "")
             .map_err(|e| e.to_string())?;
         let state_slot = builder
-            .build_struct_gep(layout, future, 3, "future.state.slot")
+            .build_struct_gep(layout, future, 4, "future.state.slot")
             .map_err(|e| e.to_string())?;
         let state = builder
             .build_load(self.i64_type(), state_slot, "future.state")
@@ -154,7 +158,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
         if let Some(result_scanner) = result_scanner {
             let result_slot = builder
-                .build_struct_gep(layout, future, 5, "future.result.slot")
+                .build_struct_gep(layout, future, 6, "future.result.slot")
                 .map_err(|e| e.to_string())?;
             builder
                 .build_conditional_branch(is_ready, ready, end)
@@ -248,6 +252,21 @@ impl<'ctx> Codegen<'ctx> {
         let future_scanner = self.future_scanner(result)?;
         let future = self.allocate_managed_object(future_layout, future_scanner, "async.future")?;
         self.root_managed_pointer(future, false)?;
+        let owner = self.task_runtime("vaca_task_owner")?;
+        let owner_value = self
+            .builder
+            .build_call(owner, &[], "async.owner")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("task owner query returned void")?;
+        let owner_slot = self
+            .builder
+            .build_struct_gep(future_layout, future, 3, "async.owner.slot")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(owner_slot, owner_value)
+            .map_err(|e| e.to_string())?;
         let body_slot = self
             .builder
             .build_struct_gep(future_layout, future, 0, "async.body.slot")
@@ -337,7 +356,7 @@ impl<'ctx> Codegen<'ctx> {
         if result != ValueType::Unit {
             let result_slot = self
                 .builder
-                .build_struct_gep(future_layout, future, 5, "async.result.slot")
+                .build_struct_gep(future_layout, future, 6, "async.result.slot")
                 .map_err(|e| e.to_string())?;
             self.builder
                 .build_store(result_slot, returned.unwrap())
@@ -396,7 +415,7 @@ impl<'ctx> Codegen<'ctx> {
         let layout = self.future_layout(result)?;
         let child_slot = self
             .builder
-            .build_struct_gep(layout, pointer, 4, "await.child.slot")
+            .build_struct_gep(layout, pointer, 5, "await.child.slot")
             .map_err(|e| e.to_string())?;
         self.builder
             .build_store(
@@ -409,7 +428,7 @@ impl<'ctx> Codegen<'ctx> {
         } else {
             let result_slot = self
                 .builder
-                .build_struct_gep(layout, pointer, 5, "await.result.slot")
+                .build_struct_gep(layout, pointer, 6, "await.result.slot")
                 .map_err(|e| e.to_string())?;
             Some(
                 self.builder
@@ -439,7 +458,7 @@ impl<'ctx> Codegen<'ctx> {
         let layout = self.future_layout(result)?;
         let state_slot = self
             .builder
-            .build_struct_gep(layout, pointer, 3, "await.state.slot")
+            .build_struct_gep(layout, pointer, 4, "await.state.slot")
             .map_err(|e| e.to_string())?;
         let state = self
             .builder

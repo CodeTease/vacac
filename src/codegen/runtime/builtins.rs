@@ -35,7 +35,13 @@ fn builtin_kind(name: &str) -> Option<LazyBuiltin> {
         | "__std_task_spawn"
         | "__std_task_block_on"
         | "__std_task_yield"
-        | "__std_task_sleep" => LazyBuiltin::Inline,
+        | "__std_task_sleep"
+        | "__std_thread_spawn"
+        | "__std_thread_join"
+        | "__std_thread_yield"
+        | "__std_mutex_new"
+        | "__std_mutex_lock"
+        | "__std_mutex_unlock" => LazyBuiltin::Inline,
         "__std_str_len"
         | "__std_str_cmp"
         | "__std_str_byte"

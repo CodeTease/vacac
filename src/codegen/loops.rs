@@ -13,6 +13,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(body_bb)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(body_bb);
+        self.emit_gc_safepoint()?;
         let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: body_bb,
@@ -73,6 +74,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(cond_bb)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(cond_bb);
+        self.emit_gc_safepoint()?;
         let roots = self.root_depth();
         let cond = self.emit_expression(condition)?;
         let cond_value =
@@ -82,6 +84,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_conditional_branch(cond_value, body_bb, end_bb)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(body_bb);
+        self.emit_gc_safepoint()?;
         let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: cond_bb,
@@ -170,6 +173,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(cond_bb);
+        self.emit_gc_safepoint()?;
         let current = self
             .builder
             .build_load(self.i64_type(), counter, "for.index")
@@ -184,6 +188,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(body_bb);
+        self.emit_gc_safepoint()?;
         let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step_bb,
@@ -312,6 +317,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(cond_bb);
+        self.emit_gc_safepoint()?;
         let index = self
             .builder
             .build_load(self.i64_type(), index_slot, "for.array.index")
@@ -414,6 +420,7 @@ impl<'ctx> Codegen<'ctx> {
             ],
             false,
         );
+        self.emit_managed_data_lock()?;
         let len_ptr = self
             .builder
             .build_struct_gep(header_type, header, 1, "vec.iter.len.ptr")
@@ -423,6 +430,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_load(self.i64_type(), len_ptr, "vec.iter.length")
             .map_err(|error| error.to_string())?
             .into_int_value();
+        self.emit_managed_data_unlock()?;
         let index_slot = self.create_entry_alloca(ValueType::I64, "vec.iter.index")?;
         self.builder
             .build_store(index_slot, self.i64_type().const_zero())
@@ -452,6 +460,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(cond)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(cond);
+        self.emit_gc_safepoint()?;
         let index = self
             .builder
             .build_load(self.i64_type(), index_slot, "vec.iter.index")
@@ -470,6 +479,7 @@ impl<'ctx> Codegen<'ctx> {
         // lets clear/pop/remove end iteration early without letting appends
         // extend it.
         self.builder.position_at_end(loop_body);
+        self.emit_managed_data_lock()?;
         let live_length = self
             .builder
             .build_load(self.i64_type(), len_ptr, "vec.iter.live.length")
@@ -492,11 +502,13 @@ impl<'ctx> Codegen<'ctx> {
         let live_body = self
             .context
             .append_basic_block(function, "vec.iter.live.body");
+        self.emit_managed_data_unlock()?;
         self.builder
             .build_conditional_branch(still_present, live_body, end)
             .map_err(|error| error.to_string())?;
 
         self.builder.position_at_end(live_body);
+        self.emit_managed_data_lock()?;
         let header_type = self.context.struct_type(
             &[
                 self.context.ptr_type(AddressSpace::default()).into(),
@@ -546,6 +558,7 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_store(value_slot, value)
             .map_err(|error| error.to_string())?;
+        self.emit_managed_data_unlock()?;
         let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step,

@@ -12,6 +12,10 @@ impl<'ctx> Codegen<'ctx> {
         let mut codegen = Self::new(context, "vaca");
         codegen.precise_gc = precise_gc;
         codegen.finalize_gc = finalize_gc;
+        codegen.threads_enabled = program
+            .functions
+            .iter()
+            .any(|function| function.name.starts_with("std::thread::spawn"));
         codegen.record_program_symbols(program);
         if precise_gc {
             codegen.reject_runtime_libc_collisions(
@@ -118,6 +122,7 @@ impl<'ctx> Codegen<'ctx> {
                 "pthread_condattr_init",
                 "pthread_condattr_setclock",
                 "pthread_create",
+                "pthread_detach",
                 "pthread_equal",
                 "pthread_join",
                 "pthread_mutex_destroy",
@@ -125,6 +130,7 @@ impl<'ctx> Codegen<'ctx> {
                 "pthread_mutex_lock",
                 "pthread_mutex_unlock",
                 "pthread_self",
+                "sched_yield",
                 "stderr",
                 "swapcontext",
                 "sysconf",
@@ -200,6 +206,7 @@ impl<'ctx> Codegen<'ctx> {
             extern_symbols: HashMap::default(),
             precise_gc: false,
             finalize_gc: false,
+            threads_enabled: false,
             gc_frame: gc::GcFrame::default(),
             pending_gc_frames: Vec::new(),
             gc_scanners: HashMap::default(),
@@ -1314,6 +1321,7 @@ impl<'ctx> Codegen<'ctx> {
                     | "vaca_vec_push"
             ) || is_std_intrinsic(&function.name)
                 || function.name.starts_with("vaca_gc_")
+                || function.name.starts_with("vaca_thread_")
                 || function.name.starts_with("vaca_std_")
                 || function.name.starts_with("vaca_task_")
                 || function.name.starts_with("vaca_native_job_")
@@ -1444,6 +1452,7 @@ impl<'ctx> Codegen<'ctx> {
         for function in &program.extern_functions {
             self.module_context = function.module.clone();
             if function.link_name.starts_with("vaca_gc_")
+                || function.link_name.starts_with("vaca_thread_")
                 || function.link_name.starts_with("vaca_std_")
                 || function.link_name.starts_with("vaca_task_")
                 || function.link_name.starts_with("vaca_native_job_")

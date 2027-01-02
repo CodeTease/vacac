@@ -295,6 +295,7 @@ fn is_reserved_alias(name: &str) -> bool {
             | "Self"
     ) || crate::ast::is_std_intrinsic(name)
         || name.starts_with("vaca_gc_")
+        || name.starts_with("vaca_thread_")
         || name.starts_with("vaca_std_")
         || name.starts_with("vaca_task_")
         || name.starts_with("vaca_native_job_")

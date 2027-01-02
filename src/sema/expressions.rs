@@ -83,6 +83,29 @@ impl Checker {
         Ok(())
     }
 
+    fn reject_thread_spawn_local_borrow(
+        &mut self,
+        argument: &Expr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
+        let borrowed = self
+            .reference_origin(argument)?
+            .is_some_and(|origin| Self::provenance_borrows_local(&origin))
+            || self
+                .scheduling_expr_sources(argument)
+                .contains(&LOOP_LOCAL_SCHEDULING_SOURCE);
+        if borrowed {
+            return Err(at(
+                span,
+                "`thread::spawn` cannot run a closure that borrows a local binding",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn extend_scheduling_sources(
         out: &mut Vec<usize>,
         sources: impl IntoIterator<Item = usize>,
@@ -1323,6 +1346,7 @@ impl Checker {
     pub(super) fn finalize_scheduling_effects(&mut self) {
         let mut effects = HashMap::<String, Vec<usize>>::default();
         effects.insert("__std_task_spawn".to_owned(), vec![0]);
+        effects.insert("__std_thread_spawn".to_owned(), vec![0]);
         loop {
             let mut changed = false;
             for (caller, calls) in &self.function_scheduling_calls {
@@ -2250,6 +2274,97 @@ impl Checker {
                     return Ok(target);
                 }
                 if !local_callee
+                    && matches!(
+                        name.as_str(),
+                        "__std_thread_spawn"
+                            | "__std_thread_join"
+                            | "__std_thread_yield"
+                            | "__std_mutex_new"
+                            | "__std_mutex_lock"
+                            | "__std_mutex_unlock"
+                    )
+                {
+                    if name.starts_with("__std_mutex_") {
+                        if name == "__std_mutex_new" {
+                            if !args.is_empty() {
+                                return Err(at(*span, "sync::mutex_new expects 0 arguments"));
+                            }
+                            if !self.is_sync_mutex(self.current_return_type) {
+                                return Err(at(
+                                    *span,
+                                    "mutex constructor wrapper must return Mutex",
+                                ));
+                            }
+                            return Ok(self.current_return_type);
+                        }
+                        if args.len() != 1 {
+                            return Err(at(*span, format!("function `{name}` expects 1 argument")));
+                        }
+                        let mutex = self.check_expr(&args[0], false)?;
+                        if !self.is_sync_mutex(mutex) {
+                            return Err(at(
+                                span_of_expr(&args[0]),
+                                "mutex operation requires Mutex",
+                            ));
+                        }
+                        return Ok(ValueType::Unit);
+                    }
+                    if name == "__std_thread_yield" {
+                        if !args.is_empty() {
+                            return Err(at(*span, "thread::yield_now expects 0 arguments"));
+                        }
+                        return Ok(ValueType::Unit);
+                    }
+                    if args.len() != 1 {
+                        return Err(at(
+                            *span,
+                            format!("function `{name}` expects 1 argument, got {}", args.len()),
+                        ));
+                    }
+                    let value = self.check_expr(&args[0], false)?;
+                    if name == "__std_thread_join" {
+                        if !self.is_thread_handle(value) {
+                            return Err(at(
+                                span_of_expr(&args[0]),
+                                "thread::join requires a Thread<T> handle",
+                            ));
+                        }
+                        if !self.thread_type_is_supported(self.current_return_type)? {
+                            return Err(at(
+                                *span,
+                                "thread results cannot contain references, raw pointers, function values, futures, or native tasks",
+                            ));
+                        }
+                        return Ok(self.current_return_type);
+                    }
+
+                    let ValueType::Function(function_id) = value else {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "thread::spawn requires a fn() -> T value",
+                        ));
+                    };
+                    let shape = self.function_shapes[function_id].clone();
+                    if !shape.params.is_empty() {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "thread::spawn requires a zero-parameter function",
+                        ));
+                    }
+                    if !self.thread_type_is_supported(shape.return_type)? {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "thread results cannot contain references, raw pointers, function values, futures, or native tasks",
+                        ));
+                    }
+                    if !self.is_thread_handle(self.current_return_type) {
+                        return Err(at(*span, "thread spawn wrapper must return Thread<T>"));
+                    }
+                    self.record_scheduling_call(name, args);
+                    self.reject_spawn_local_borrow(&args[0], span_of_expr(&args[0]))?;
+                    return Ok(self.current_return_type);
+                }
+                if !local_callee
                     && matches!(name.as_str(), "__std_task_spawn" | "__std_task_block_on")
                 {
                     if args.len() != 1 {
@@ -2496,6 +2611,11 @@ impl Checker {
                 {
                     self.reject_spawn_local_borrow(&args[0], *span)?;
                     self.record_spawned_future(&args[0]);
+                }
+                if function_name == "std::thread::spawn"
+                    || function_name.starts_with("std::thread::spawn::<")
+                {
+                    self.reject_thread_spawn_local_borrow(&args[0], *span)?;
                 }
                 self.validate_scheduling_call(&function_name, args, *span)?;
                 if is_async_call {

@@ -18,6 +18,11 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Always linked with the thread runtime; these are no-ops in programs that do
+ * not use Vaca threads and serialize native process-global state otherwise. */
+extern void vaca_thread_data_lock(void);
+extern void vaca_thread_data_unlock(void);
+
 static int skip_directory_entry(const char *name) {
     return name[0] == '.' &&
            (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'));
@@ -200,5 +205,8 @@ static uint64_t next_random(void) {
 }
 
 int64_t vaca_std_random_i64(void) {
-    return (int64_t)next_random();
+    vaca_thread_data_lock();
+    int64_t result = (int64_t)next_random();
+    vaca_thread_data_unlock();
+    return result;
 }

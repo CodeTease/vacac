@@ -400,6 +400,18 @@ impl<'ctx> Codegen<'ctx> {
             .build_unreachable()
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(init_ready);
+        let thread_init = self.thread_runtime("vaca_thread_init")?;
+        self.builder
+            .build_call(
+                thread_init,
+                &[self
+                    .context
+                    .i32_type()
+                    .const_int(self.threads_enabled as u64, false)
+                    .into()],
+                "",
+            )
+            .map_err(|e| e.to_string())?;
         let result = self
             .builder
             .build_call(vaca_main, &[], "vaca_result")
@@ -447,6 +459,14 @@ impl<'ctx> Codegen<'ctx> {
             .build_unreachable()
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(shutdown_ready);
+        let thread_shutdown = self.thread_runtime("vaca_thread_shutdown")?;
+        self.builder
+            .build_call(thread_shutdown, &[], "")
+            .map_err(|e| e.to_string())?;
+        let process_shutdown = self.task_runtime("vaca_task_process_shutdown")?;
+        self.builder
+            .build_call(process_shutdown, &[], "")
+            .map_err(|e| e.to_string())?;
         if self.precise_gc {
             self.builder
                 .build_call(self.gc_runtime("vaca_gc_finish"), &[], "")

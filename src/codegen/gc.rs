@@ -71,6 +71,11 @@ impl<'ctx> Codegen<'ctx> {
             ),
             ("vaca_gc_finish", void.fn_type(&[], false)),
             ("vaca_gc_collect", void.fn_type(&[], false)),
+            ("vaca_gc_safepoint", void.fn_type(&[], false)),
+            ("vaca_gc_mutator_attach", void.fn_type(&[], false)),
+            ("vaca_gc_mutator_detach", void.fn_type(&[], false)),
+            ("vaca_gc_blocked_enter", void.fn_type(&[], false)),
+            ("vaca_gc_blocked_exit", void.fn_type(&[], false)),
             ("vaca_gc_stat", int.fn_type(&[int.into()], false)),
             ("vaca_gc_mark", void.fn_type(&[ptr.into()], false)),
             ("vaca_gc_mark_address", void.fn_type(&[ptr.into()], false)),
@@ -107,6 +112,17 @@ impl<'ctx> Codegen<'ctx> {
         self.module
             .get_function(name)
             .expect("missing GC runtime declaration")
+    }
+
+    /// Cooperative stop-the-world poll used only where multiple mutators are
+    /// possible. Single-thread programs retain their existing frame shapes.
+    pub(super) fn emit_gc_safepoint(&mut self) -> Result<(), Diagnostic> {
+        if self.precise_gc && self.threads_enabled {
+            self.builder
+                .build_call(self.gc_runtime("vaca_gc_safepoint"), &[], "")
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub(super) fn gc_scanner_pointer(

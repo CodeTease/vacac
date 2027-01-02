@@ -3536,6 +3536,98 @@ impl Checker {
         }
     }
 
+    pub(super) fn thread_type_is_supported(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
+        let mut visited = crate::collections::HashSet::default();
+        self.thread_type_is_supported_inner(ty, &mut visited)
+    }
+
+    fn thread_type_is_supported_inner(
+        &mut self,
+        ty: ValueType,
+        visited: &mut crate::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        if let ValueType::Struct(index) = ty {
+            let name = &self.structs[index].name;
+            if name == "std::thread::Thread"
+                || name.starts_with("std::thread::Thread::<")
+                || name == "std::sync::Mutex"
+            {
+                return Ok(true);
+            }
+        }
+        if !visited.insert(ty) {
+            return Ok(true);
+        }
+        match ty {
+            ValueType::Reference(_)
+            | ValueType::MutableReference(_)
+            | ValueType::RawPointer(_)
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_)
+            | ValueType::Function(_) => Ok(false),
+            ValueType::Array(index) => self.thread_type_is_supported_inner(
+                ValueType::from(self.array_shapes[index].element),
+                visited,
+            ),
+            ValueType::Vector(index) => self.thread_type_is_supported_inner(
+                ValueType::from(self.vector_shapes[index].element),
+                visited,
+            ),
+            ValueType::Tuple(index) => {
+                for element in self.tuple_shapes[index].clone() {
+                    if !self.thread_type_is_supported_inner(element, visited)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            ValueType::Struct(index) => {
+                for field in self.structs[index].fields.clone() {
+                    let field = self.resolve_type(&field.ty, field.span)?;
+                    if !self.thread_type_is_supported_inner(field, visited)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            ValueType::Enum(index) => {
+                for variant in self.enums[index].variants.clone() {
+                    for payload in variant.payload {
+                        let payload = self.resolve_type(&payload, variant.span)?;
+                        if !self.thread_type_is_supported_inner(payload, visited)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            ValueType::Weak(index) => {
+                self.thread_type_is_supported_inner(self.weak_types[index], visited)
+            }
+            ValueType::I64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Bool
+            | ValueType::Str
+            | ValueType::Unit => Ok(true),
+        }
+    }
+
+    pub(super) fn is_thread_handle(&self, ty: ValueType) -> bool {
+        let ValueType::Struct(index) = ty else {
+            return false;
+        };
+        let name = &self.structs[index].name;
+        name == "std::thread::Thread" || name.starts_with("std::thread::Thread::<")
+    }
+
+    pub(super) fn is_sync_mutex(&self, ty: ValueType) -> bool {
+        let ValueType::Struct(index) = ty else {
+            return false;
+        };
+        self.structs[index].name == "std::sync::Mutex"
+    }
+
     pub(super) fn type_from_value(&self, ty: ValueType) -> Type {
         match ty {
             ValueType::I64 => Type::I64,

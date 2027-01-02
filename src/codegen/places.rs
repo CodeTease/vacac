@@ -47,6 +47,37 @@ enum PlaceStep<'ctx> {
 }
 
 impl<'ctx> Codegen<'ctx> {
+    /// Evaluate place selectors once, then re-derive and load the final address
+    /// under the managed-data guard. This closes the vector-growth window
+    /// between planning and reading without repeating selector side effects.
+    pub(super) fn emit_place_value(
+        &mut self,
+        expr: &Expr,
+        root_name: &str,
+        root_pointer: PointerValue<'ctx>,
+        root_type: ValueType,
+    ) -> Result<TypedValue<'ctx>, Diagnostic> {
+        let (_, ty, steps, _) = self.plan_place_path(expr, root_name, root_pointer, root_type)?;
+        self.emit_managed_data_lock()?;
+        let (pointer, loaded_type, _) = self.apply_place_steps(root_pointer, root_type, &steps)?;
+        if loaded_type != ty {
+            return Err("indexed place type changed while deriving its value".into());
+        }
+        let value = self
+            .builder
+            .build_load(
+                self.llvm_type(ty).ok_or("indexed place has no LLVM type")?,
+                pointer,
+                "array.place",
+            )
+            .map_err(|error| error.to_string())?;
+        self.emit_managed_data_unlock()?;
+        Ok(TypedValue {
+            value: Some(value),
+            ty,
+        })
+    }
+
     pub(super) fn emit_place_pointer(
         &mut self,
         expr: &Expr,
@@ -213,6 +244,7 @@ impl<'ctx> Codegen<'ctx> {
                     // evaluating the index can rebind the local that owns this
                     // slot, and the access must use the vector value present
                     // when the array operand was evaluated.
+                    self.emit_managed_data_lock()?;
                     let array_pointer =
                         self.refresh_place_base(array_pointer, root_pointer, root_type, &steps)?;
                     let handle = self
@@ -230,8 +262,10 @@ impl<'ctx> Codegen<'ctx> {
                         value: Some(handle.into()),
                         ty: array_type,
                     })?;
+                    self.emit_managed_data_unlock()?;
                     let index_value = self.emit_expression(index)?;
                     let index_value = self.expect_i64(index_value, "vector index", *span)?;
+                    self.emit_managed_data_lock()?;
                     let header_type = self.context.struct_type(
                         &[
                             self.context.ptr_type(AddressSpace::default()).into(),
@@ -253,6 +287,7 @@ impl<'ctx> Codegen<'ctx> {
                     let element_type = ValueType::from(self.vector_shapes[vector_id].element);
                     let element_pointer =
                         self.vector_element_pointer(handle, index_value, element_type)?;
+                    self.emit_managed_data_unlock()?;
                     steps.push(PlaceStep::Vector {
                         handle,
                         index: index_value,
@@ -409,6 +444,7 @@ impl<'ctx> Codegen<'ctx> {
                         value: Some(handle.into()),
                         ty,
                     })?;
+                    self.emit_managed_data_lock()?;
                     let header_type = self.context.struct_type(
                         &[
                             pointer_type.into(),
@@ -428,6 +464,7 @@ impl<'ctx> Codegen<'ctx> {
                         .into_int_value();
                     self.emit_dynamic_bounds_check(*index, length)?;
                     pointer = self.vector_element_pointer(handle, *index, *element_type)?;
+                    self.emit_managed_data_unlock()?;
                     ty = *element_type;
                     vector_handle = Some(handle);
                 }
@@ -614,6 +651,7 @@ impl<'ctx> Codegen<'ctx> {
                 if ty == ValueType::Unit {
                     return Ok(false);
                 }
+                self.emit_managed_data_lock()?;
                 self.builder
                     .build_store(pointer, value.value.ok_or("missing assignment value")?)
                     .map_err(|e| e.to_string())?;
@@ -624,6 +662,7 @@ impl<'ctx> Codegen<'ctx> {
                         self.emit_gc_slot_barrier(pointer, ty)?;
                     }
                 }
+                self.emit_managed_data_unlock()?;
                 Ok(false)
             }
             Stmt::AssignPlace {
@@ -723,6 +762,7 @@ impl<'ctx> Codegen<'ctx> {
                 if value.ty == ValueType::Unit {
                     return Ok(false);
                 }
+                self.emit_managed_data_lock()?;
                 let (target_pointer, vector_owner) = self.apply_place_plan(&plan)?;
                 self.builder
                     .build_store(
@@ -744,6 +784,7 @@ impl<'ctx> Codegen<'ctx> {
                         self.emit_gc_slot_barrier(target_pointer, target_type)?;
                     }
                 }
+                self.emit_managed_data_unlock()?;
                 Ok(false)
             }
             _ => unreachable!("non-assignment passed to assignment emitter"),

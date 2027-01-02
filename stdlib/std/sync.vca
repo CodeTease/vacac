@@ -1,0 +1,18 @@
+/// A process-shared native mutex. Handles may be copied and captured by worker
+/// closures; they alias the same synchronized state.
+pub struct Mutex {
+    state: *mut i64,
+}
+
+pub fn mutex_new() -> Mutex {
+    __std_mutex_new()
+}
+
+/// Run a callback while holding the mutex. Individual managed operations remain
+/// safe outside this helper; use it for compound application-level invariants.
+pub fn with_lock<T>(mutex: Mutex, body: fn() -> T) -> T {
+    __std_mutex_lock(mutex);
+    const result = body();
+    __std_mutex_unlock(mutex);
+    result
+}

@@ -1,6 +1,6 @@
 /*
- * One-thread ucontext executor and a separate pool for blocking native jobs.
- * No Vaca code executes on a worker and no GC hook runs off the owner thread.
+ * Per-Vaca-thread ucontext executors and a shared pool for blocking native jobs.
+ * No Vaca code executes on a native worker and no GC hook runs there.
  */
 #define _DEFAULT_SOURCE
 #define _XOPEN_SOURCE 700
@@ -32,6 +32,8 @@ extern vaca_gc_root *vaca_gc_root_register(const void *address,
     __attribute__((weak));
 extern void vaca_gc_root_unregister(vaca_gc_root *root) __attribute__((weak));
 extern void vaca_gc_mark_address(const void *address) __attribute__((weak));
+extern void vaca_gc_blocked_enter(void) __attribute__((weak));
+extern void vaca_gc_blocked_exit(void) __attribute__((weak));
 
 #define VACA_TASK_STACK_BYTES ((size_t)256 * 1024)
 /* Vaca stack frames can exceed one page; reserve a stack-sized guard below the
@@ -58,6 +60,7 @@ typedef enum {
 
 typedef struct Task Task;
 typedef struct NativeJob NativeJob;
+typedef struct Executor Executor;
 
 typedef struct Timer {
     Task *task;
@@ -66,6 +69,7 @@ typedef struct Timer {
 } Timer;
 
 struct Task {
+    Executor *owner;
     ucontext_t context;
     void *stack_mapping;
     size_t stack_mapping_size;
@@ -87,6 +91,7 @@ struct Task {
 };
 
 struct NativeJob {
+    Executor *owner;
     NativeJob *next_all;
     NativeJob *next_queue;
     vaca_native_job_fn callback;
@@ -100,23 +105,39 @@ struct NativeJob {
     Task *waiters;
 };
 
-static pthread_t executor_owner;
-static int runtime_initialized;
-static int scheduler_main_active;
-static int in_scheduler;
-static Task *running_task;
-static Task *ready_head, *ready_tail;
-static Task *all_tasks;
-static size_t live_tasks;
-static size_t waiting_native_tasks;
-static ucontext_t scheduler_context;
-static Timer *timers;
+struct Executor {
+    pthread_t owner;
+    int scheduler_main_active;
+    int in_scheduler;
+    Task *running_task;
+    Task *ready_head, *ready_tail;
+    Task *all_tasks;
+    size_t live_tasks;
+    size_t waiting_native_tasks;
+    ucontext_t scheduler_context;
+    Timer *timers;
+    /* While block_on runs coroutines, its main-context frame chain lives in
+     * this registered slot. The scheduler executes with a NULL active chain. */
+    void *scheduler_frames;
+    vaca_gc_root *scheduler_frames_root;
+};
 
-/* While block_on runs coroutines, its main-context frame chain lives in this
- * registered slot. The scheduler itself executes with a NULL active chain. */
-static void *scheduler_frames;
-static vaca_gc_root *scheduler_frames_root;
+static _Thread_local Executor *executor;
+#define scheduler_main_active (executor->scheduler_main_active)
+#define in_scheduler (executor->in_scheduler)
+#define running_task (executor->running_task)
+#define ready_head (executor->ready_head)
+#define ready_tail (executor->ready_tail)
+#define all_tasks (executor->all_tasks)
+#define live_tasks (executor->live_tasks)
+#define waiting_native_tasks (executor->waiting_native_tasks)
+#define scheduler_context (executor->scheduler_context)
+#define timers (executor->timers)
+#define scheduler_frames (executor->scheduler_frames)
+#define scheduler_frames_root (executor->scheduler_frames_root)
 
+static pthread_mutex_t native_init_lock = PTHREAD_MUTEX_INITIALIZER;
+static int native_runtime_initialized;
 static pthread_mutex_t native_lock;
 static pthread_cond_t native_work_available;
 static pthread_cond_t native_job_finished;
@@ -163,7 +184,7 @@ static void scan_task_managed_slots(const void *address) {
 }
 
 static int owner_is_current(void) {
-    return runtime_initialized && pthread_equal(pthread_self(), executor_owner);
+    return executor != NULL && pthread_equal(pthread_self(), executor->owner);
 }
 
 static void enqueue_task(Task *task) {
@@ -320,12 +341,61 @@ static void task_trampoline(uintptr_t address) {
     abort();
 }
 
+static int initialize_native_runtime(void) {
+    pthread_mutex_lock(&native_init_lock);
+    if (native_runtime_initialized) {
+        pthread_mutex_unlock(&native_init_lock);
+        return 0;
+    }
+    if (pthread_mutex_init(&native_lock, NULL) != 0) {
+        fputs("vaca_task_init: pthread_mutex_init failed\n", stderr);
+        pthread_mutex_unlock(&native_init_lock);
+        return 1;
+    }
+    pthread_condattr_t cond_attributes;
+    if (pthread_condattr_init(&cond_attributes) != 0) {
+        fputs("vaca_task_init: pthread_condattr_init failed\n", stderr);
+        pthread_mutex_destroy(&native_lock);
+        pthread_mutex_unlock(&native_init_lock);
+        return 1;
+    }
+    if (pthread_condattr_setclock(&cond_attributes, CLOCK_MONOTONIC) != 0) {
+        fputs("vaca_task_init: pthread_condattr_setclock failed\n", stderr);
+        pthread_condattr_destroy(&cond_attributes);
+        pthread_mutex_destroy(&native_lock);
+        pthread_mutex_unlock(&native_init_lock);
+        return 1;
+    }
+    if (pthread_cond_init(&native_work_available, NULL) != 0) {
+        fputs("vaca_task_init: pthread_cond_init(work) failed\n", stderr);
+        pthread_condattr_destroy(&cond_attributes);
+        pthread_mutex_destroy(&native_lock);
+        pthread_mutex_unlock(&native_init_lock);
+        return 1;
+    }
+    if (pthread_cond_init(&native_job_finished, &cond_attributes) != 0) {
+        fputs("vaca_task_init: pthread_cond_init(completion) failed\n", stderr);
+        pthread_cond_destroy(&native_work_available);
+        pthread_condattr_destroy(&cond_attributes);
+        pthread_mutex_destroy(&native_lock);
+        pthread_mutex_unlock(&native_init_lock);
+        return 1;
+    }
+    pthread_condattr_destroy(&cond_attributes);
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    native_worker_target = online > 0 && online < VACA_NATIVE_WORKER_LIMIT
+        ? (int)online : VACA_NATIVE_WORKER_LIMIT;
+    native_accepting = 1;
+    native_runtime_initialized = 1;
+    pthread_mutex_unlock(&native_init_lock);
+    return 0;
+}
+
 int vaca_task_init(pthread_t owner) {
-    if (runtime_initialized) {
-        if (!pthread_equal(owner, executor_owner) ||
+    if (executor) {
+        if (!pthread_equal(owner, executor->owner) ||
             !pthread_equal(pthread_self(), owner)) {
-            fputs("vaca_task_init: runtime already initialized for another owner\n",
-                  stderr);
+            fputs("vaca_task_init: owner mismatch\n", stderr);
             return 1;
         }
         return 0;
@@ -338,66 +408,25 @@ int vaca_task_init(pthread_t owner) {
         fputs("vaca_task_init: incomplete optional GC coroutine API\n", stderr);
         return 1;
     }
-
-    if (pthread_mutex_init(&native_lock, NULL) != 0) {
-        fputs("vaca_task_init: pthread_mutex_init failed\n", stderr);
+    if (initialize_native_runtime() != 0) {
         return 1;
     }
-    pthread_condattr_t cond_attributes;
-    if (pthread_condattr_init(&cond_attributes) != 0) {
-        fputs("vaca_task_init: pthread_condattr_init failed\n", stderr);
-        pthread_mutex_destroy(&native_lock);
+    Executor *created = calloc(1, sizeof(*created));
+    if (!created) {
+        fputs("vaca_task_init: cannot allocate executor\n", stderr);
         return 1;
     }
-    if (pthread_condattr_setclock(&cond_attributes, CLOCK_MONOTONIC) != 0) {
-        fputs("vaca_task_init: pthread_condattr_setclock failed\n", stderr);
-        pthread_condattr_destroy(&cond_attributes);
-        pthread_mutex_destroy(&native_lock);
-        return 1;
-    }
-    if (pthread_cond_init(&native_work_available, NULL) != 0) {
-        fputs("vaca_task_init: pthread_cond_init(work) failed\n", stderr);
-        pthread_condattr_destroy(&cond_attributes);
-        pthread_mutex_destroy(&native_lock);
-        return 1;
-    }
-    if (pthread_cond_init(&native_job_finished, &cond_attributes) != 0) {
-        fputs("vaca_task_init: pthread_cond_init(completion) failed\n", stderr);
-        pthread_cond_destroy(&native_work_available);
-        pthread_condattr_destroy(&cond_attributes);
-        pthread_mutex_destroy(&native_lock);
-        return 1;
-    }
-    pthread_condattr_destroy(&cond_attributes);
-
-    long online = sysconf(_SC_NPROCESSORS_ONLN);
-    int worker_count = online > 0 && online < VACA_NATIVE_WORKER_LIMIT
-                           ? (int)online
-                           : VACA_NATIVE_WORKER_LIMIT;
-    executor_owner = owner;
-    runtime_initialized = 1;
-    scheduler_main_active = 0;
-    in_scheduler = 0;
-    running_task = NULL;
-    ready_head = NULL;
-    ready_tail = NULL;
-    all_tasks = NULL;
-    live_tasks = 0;
-    waiting_native_tasks = 0;
-    timers = NULL;
-    scheduler_frames = NULL;
-    scheduler_frames_root = NULL;
-    native_queue_head = NULL;
-    native_queue_tail = NULL;
-    native_all_jobs = NULL;
-    native_worker_target = worker_count;
-    native_workers_created = 0;
-    native_accepting = 1;
+    created->owner = owner;
+    executor = created;
     return 0;
 }
 
 int vaca_task_init_current(void) {
     return vaca_task_init(pthread_self());
+}
+
+void *vaca_task_owner(void) {
+    return executor;
 }
 
 static int allocate_task_stack(Task *task) {
@@ -441,6 +470,14 @@ int vaca_task_spawn(VacaFuture *future) {
         fputs("vaca_task_spawn: future is not a fresh cold task\n", stderr);
         return 1;
     }
+    if (future->owner == NULL) {
+        /* Preserve the native C construction ABI; generated futures always
+         * receive their creator's non-NULL executor token. */
+        future->owner = executor;
+    } else if (future->owner != executor) {
+        fputs("vaca_task_spawn: future belongs to another executor\n", stderr);
+        return 1;
+    }
     if (gc_coroutine_api_complete() && !gc_native_api_complete()) {
         fputs("vaca_task_spawn: native future roots are unavailable\n", stderr);
         return 1;
@@ -465,6 +502,7 @@ int vaca_task_spawn(VacaFuture *future) {
     task->context.uc_stack.ss_sp = task->stack;
     task->context.uc_stack.ss_size = task->stack_size;
     task->context.uc_link = NULL;
+    task->owner = executor;
     task->future = future;
     task->state = TASK_RUNNABLE;
 
@@ -506,13 +544,14 @@ int vaca_task_spawn(VacaFuture *future) {
 }
 
 int vaca_task_ready(VacaFuture *future) {
-    return owner_is_current() && future != NULL &&
+    return owner_is_current() && future != NULL && future->owner == executor &&
            future->state == VACA_TASK_READY;
 }
 
 void vaca_task_await(VacaFuture *future) {
     Task *current = running_task;
-    if (!owner_is_current() || current == NULL || future == NULL) {
+    if (!owner_is_current() || current == NULL || future == NULL ||
+        future->owner != executor) {
         return;
     }
     if (future->state == VACA_TASK_READY) {
@@ -567,8 +606,13 @@ static void scheduler_leave_main(void) {
 
 static int has_finished_native_waiter_locked(void) {
     for (NativeJob *job = native_all_jobs; job != NULL; job = job->next_all) {
-        if (job->state == NATIVE_FINISHED && job->waiters != NULL) {
-            return 1;
+        if (job->state != NATIVE_FINISHED) {
+            continue;
+        }
+        for (Task *waiter = job->waiters; waiter; waiter = waiter->next_waiter) {
+            if (waiter->owner == executor) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -584,18 +628,29 @@ static int wake_finished_native_waiters(void) {
         }
         Task *waiter = job->waiters;
         job->waiters = NULL;
+        Task *remaining_head = NULL, *remaining_tail = NULL;
         while (waiter != NULL) {
             Task *next = waiter->next_waiter;
             waiter->next_waiter = NULL;
-            if (woken_tail != NULL) {
-                woken_tail->next_waiter = waiter;
+            if (waiter->owner == executor) {
+                if (woken_tail != NULL) {
+                    woken_tail->next_waiter = waiter;
+                } else {
+                    woken_head = waiter;
+                }
+                woken_tail = waiter;
+                --waiting_native_tasks;
             } else {
-                woken_head = waiter;
+                if (remaining_tail != NULL) {
+                    remaining_tail->next_waiter = waiter;
+                } else {
+                    remaining_head = waiter;
+                }
+                remaining_tail = waiter;
             }
-            woken_tail = waiter;
-            --waiting_native_tasks;
             waiter = next;
         }
+        job->waiters = remaining_head;
     }
     pthread_mutex_unlock(&native_lock);
     int woken = 0;
@@ -618,6 +673,10 @@ static int run_scheduler_until(VacaFuture *target, int require_target) {
         return 1;
     }
     if (require_target && target == NULL) {
+        return 1;
+    }
+    if (require_target && target->owner != NULL && target->owner != executor) {
+        fputs("vaca_task_block_on: future belongs to another executor\n", stderr);
         return 1;
     }
     if (require_target && target->state == VACA_TASK_COLD &&
@@ -684,11 +743,23 @@ static int run_scheduler_until(VacaFuture *target, int require_target) {
                 struct timespec until;
                 until.tv_sec = (time_t)(deadline / 1000);
                 until.tv_nsec = (long)(deadline % 1000) * 1000000L;
+                if (vaca_gc_blocked_enter) {
+                    vaca_gc_blocked_enter();
+                }
                 (void)pthread_cond_timedwait(&native_job_finished,
                                              &native_lock, &until);
+                if (vaca_gc_blocked_exit) {
+                    vaca_gc_blocked_exit();
+                }
             }
         } else {
+            if (vaca_gc_blocked_enter) {
+                vaca_gc_blocked_enter();
+            }
             (void)pthread_cond_wait(&native_job_finished, &native_lock);
+            if (vaca_gc_blocked_exit) {
+                vaca_gc_blocked_exit();
+            }
         }
         pthread_mutex_unlock(&native_lock);
     }
@@ -756,13 +827,25 @@ int vaca_task_shutdown(void) {
         fputs("vaca_task_shutdown: coroutines cannot be drained\n", stderr);
         return 1;
     }
+    Executor *finished = executor;
+    executor = NULL;
+    free(finished);
+    return 0;
+}
 
+int vaca_task_process_shutdown(void) {
     pthread_mutex_lock(&native_lock);
     native_accepting = 0;
     pthread_cond_broadcast(&native_work_available);
     pthread_mutex_unlock(&native_lock);
     for (int index = 0; index < native_workers_created; ++index) {
+        if (vaca_gc_blocked_enter) {
+            vaca_gc_blocked_enter();
+        }
         (void)pthread_join(native_workers[index], NULL);
+        if (vaca_gc_blocked_exit) {
+            vaca_gc_blocked_exit();
+        }
     }
 
     /* Workers drained every queue entry. Released-running jobs removed
@@ -783,7 +866,7 @@ int vaca_task_shutdown(void) {
     pthread_cond_destroy(&native_job_finished);
     pthread_cond_destroy(&native_work_available);
     pthread_mutex_destroy(&native_lock);
-    runtime_initialized = 0;
+    native_runtime_initialized = 0;
     return 0;
 }
 
@@ -869,6 +952,7 @@ void *vaca_native_job_submit(vaca_native_job_fn fn, const void *input,
         free(input_copy);
         return NULL;
     }
+    job->owner = executor;
     job->callback = fn;
     job->input = input_copy;
     job->input_size = size;
@@ -915,8 +999,9 @@ static NativeJob *valid_native_job(void *handle) {
     if (!owner_is_current() || handle == NULL) {
         return NULL;
     }
+    NativeJob *job = handle;
     /* Stable native allocation; use after release is excluded by the ABI. */
-    return handle;
+    return job->owner == executor ? job : NULL;
 }
 
 int vaca_native_job_ready(void *handle) {
@@ -1026,7 +1111,13 @@ void vaca_native_job_wait(void *handle) {
     }
     pthread_mutex_lock(&native_lock);
     while (job->state != NATIVE_FINISHED) {
+        if (vaca_gc_blocked_enter) {
+            vaca_gc_blocked_enter();
+        }
         pthread_cond_wait(&native_job_finished, &native_lock);
+        if (vaca_gc_blocked_exit) {
+            vaca_gc_blocked_exit();
+        }
     }
     pthread_mutex_unlock(&native_lock);
 }

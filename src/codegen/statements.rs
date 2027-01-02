@@ -108,6 +108,7 @@ impl<'ctx> Codegen<'ctx> {
             );
         }
 
+        self.emit_gc_safepoint()?;
         let (terminated, tail) =
             self.emit_block(&function.body, BlockTail::Expected(self.return_type))?;
         if !terminated {

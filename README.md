@@ -68,6 +68,8 @@ target/release/vacac examples/factorial.vca --gc=off -O3 -o factorial-legacy
 
 The precise collector uses a non-moving generational nursery and sliced major cycles while preserving pins and raw-pointer addresses; `VACA_GC_GENERATIONAL=0` and `VACA_GC_INCREMENTAL=0` select the legacy full-major fallback. See [Precise garbage collection](docs/usage.md#precise-garbage-collection) for thresholds, generation and slice controls, stress testing, `std::gc` statistics, and native pinning.
 
+`std::thread` runs Vaca closures on registered OS threads with managed join results, guarded shared-value operations, and stop-the-world multi-mutator collection. `std::sync::with_lock` protects compound updates, and each Vaca thread has an independent cooperative async executor. See [Vaca threads and synchronization](docs/language/threads.md).
+
 ## Documentation
 
 Start at the [documentation index](docs/README.md).
@@ -79,6 +81,7 @@ Start at the [documentation index](docs/README.md).
 - [Standard library](docs/stdlib.md) — prelude `Option`/`Result`, `std::*` modules, strings, vectors, math, I/O, files, environment, time, random, debug helpers, traits, maps, sets, and deques.
 - [C FFI](docs/c-ffi.md) — scalar, string, and raw-pointer `extern "C"` declarations and native linking.
 - [Language reference](docs/language/syntax.md) — Vaca types, values, and statements, with links to the rest of the language guide.
+- [Vaca threads and synchronization](docs/language/threads.md) — OS threads, managed joins, shared-state rules, mutexes, and per-thread async executors.
 
 ## Examples
 

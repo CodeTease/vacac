@@ -3,8 +3,8 @@
  *
  * This Linux/POSIX runtime has two distinct facilities:
  *
- *   - vaca_task_* implements stackful coroutines with ucontext. There is one
- *     executor and every coroutine runs on the single Vaca owner thread. A
+ *   - vaca_task_* implements stackful coroutines with ucontext. Every Vaca
+ *     thread owns an independent executor and its coroutines never migrate. A
  *     private 256 KiB native stack with a PROT_NONE guard region preserves
  *     generated Vaca frames at yields. Single stack frames larger than the
  *     guard region can still jump over it and are a known stack-size limit.
@@ -12,10 +12,12 @@
  *     whose workers are created lazily by the first submission.
  *     Workers transport only copied native bytes and malloc-owned results.
  *
- * All task and native-job handle operations are owner-thread-only, including
- * submission, polling, result access, release, and shutdown. Workers must not
- * call back into Vaca or use any managed pointer, GC API, task API, or native
- * job API. vaca_task_now_millis() is the sole any-thread public function.
+ * Task and native-job handle operations are executor-local, including
+ * submission, polling, result access, release, and per-executor shutdown.
+ * Workers must not call back into Vaca or use any managed pointer, GC API, task
+ * API, or native job API. vaca_task_now_millis() is the sole any-thread public
+ * function. vaca_task_process_shutdown releases the shared native pool after
+ * all Vaca executors have stopped.
  * The executor is cooperative: generated native awaits park until a job
  * completes; vaca_native_job_wait() is only a blocking fallback for native
  * owner code.
@@ -43,12 +45,14 @@ typedef struct VacaFuture {
     void (*entry)(void *environment, void *future);
     void *environment;
     void *native_task;
+    void *owner;
     int64_t state;
 } VacaFuture;
 
 /* Public future states. State 1 covers queued, running, and waiting native
  * coroutine states; their detailed state lives in the private native task.
- * Generated code and native callers must not modify native_task or state. */
+ * Generated code and native callers must not modify native_task, owner, or
+ * state. */
 enum {
     VACA_TASK_COLD = 0,
     VACA_TASK_ACTIVE = 1,
@@ -61,18 +65,23 @@ enum {
  * Returns zero on success and nonzero on failure. Setup failures emit a
  * deterministic single-line diagnostic on stderr and never exit the process. A
  * same-owner repeated call is a successful no-op; after shutdown, initialization
- * may be performed again on any one owner thread.
+ * may be performed again on any Vaca thread.
  *
- * The native pool has one to four workers, bounded by the online CPU count, and
- * creates them lazily on the first vaca_native_job_submit(). Coroutine stacks
- * are allocated lazily by vaca_task_spawn(). Initialize and shut down this
- * runtime around main, before collector finalization.
+ * The process-wide native pool has one to four workers, bounded by the online
+ * CPU count, and creates them lazily on the first vaca_native_job_submit().
+ * Coroutine stacks are allocated lazily by vaca_task_spawn(). Initialize each
+ * Vaca thread before generated code, drain each executor before detaching it,
+ * and call vaca_task_process_shutdown before collector finalization.
  */
 int vaca_task_init(pthread_t owner);
 
 /* Initialize the executor for the calling thread without exposing pthread_t to
  * generated code. Equivalent to vaca_task_init(pthread_self()). */
 int vaca_task_init_current(void);
+
+/* Opaque identity of the calling executor, used to reject cross-thread Future
+ * scheduling and result access. NULL outside an initialized Vaca thread. */
+void *vaca_task_owner(void);
 
 /*
  * Allocate a 256 KiB stack with an mmap guard region and ucontext for a Cold
@@ -145,21 +154,24 @@ void vaca_task_await_native(void *handle);
 void vaca_task_sleep_millis(int64_t milliseconds);
 
 /*
- * Drain and reap all coroutines, then drain queued native callbacks, join all
- * workers, and free every remaining native job/input/untaken result. Shutdown
- * invalidates all outstanding native-job handles, including unreleased ones;
- * taken results remain caller-owned. All coroutine handles must be considered
- * invalid as well, although completed VacaFuture storage itself is not freed.
+ * Drain and reap the current executor's coroutines and release its executor
+ * record. Outstanding native-job handles and all coroutine handles owned by
+ * this executor must be considered invalid; completed VacaFuture storage itself
+ * is not freed. Native jobs remain valid for their other executors until the
+ * final vaca_task_process_shutdown, which drains callbacks, joins workers, and
+ * frees remaining native buffers.
  *
- * Owner-main-context-only and a no-op after a failed/already completed
- * shutdown. Returns nonzero if draining coroutines failed and leaves the
- * runtime initialized for diagnosis/retry; zero after a successful shutdown
- * (including no-op calls). A native callback that never returns prevents
- * shutdown. If a coroutine wait cycle cannot be drained, shutdown reports a
- * diagnostic and leaves the runtime initialized rather than freeing live
- * stacks. No worker or coroutine remains after a successful shutdown.
+ * Executor-main-context-only and a no-op for an uninitialized/already shut down
+ * executor. Returns nonzero if draining coroutines failed and leaves the
+ * executor initialized for diagnosis/retry. A native callback that never
+ * returns prevents process shutdown. If a coroutine wait cycle cannot be
+ * drained, shutdown reports a diagnostic rather than freeing live stacks.
  */
 int vaca_task_shutdown(void);
+
+/* Shut down the process-wide native worker pool after every Vaca executor has
+ * been drained. Called by the generated entry wrapper before GC finalization. */
+int vaca_task_process_shutdown(void);
 
 /* Native callback failure/sentinel values. A callback may itself return any
  * nonzero status, including these values; native_job_ready distinguishes a

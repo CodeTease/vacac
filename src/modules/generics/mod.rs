@@ -100,6 +100,7 @@ pub(super) fn monomorphize(
         if RESERVED_FUNCTIONS.contains(&function.name.as_str())
             || is_std_intrinsic(&function.name)
             || function.name.starts_with("vaca_gc_")
+            || function.name.starts_with("vaca_thread_")
             || function.name.starts_with("vaca_std_")
             || function.name.starts_with("vaca_task_")
             || function.name.starts_with("vaca_native_job_")
