@@ -38,7 +38,8 @@ static void release_entry(void *environment, void *future) {
         if (vaca_task_now_millis() >= deadline) {
             return;
         }
-        vaca_task_yield_now();
+        /* Polling must not re-enter the scheduler: the waiter has to remain
+         * parked until release below. */
     }
 
     context->ready_before_release = 1;

@@ -1170,11 +1170,10 @@ impl Checker {
             }
         }
         let value_has_references = self.type_has_references(target_type)?
-            || value_origin
-                .as_ref()
-                .is_some_and(|origin| !origin.retained_vector_sites().is_empty())
             || (value_origin.as_ref().is_some_and(|origin| {
-                !origin.sources.is_empty() || origin.capture_effect.is_some()
+                !origin.sources.is_empty()
+                    || !origin.retained_vector_sites().is_empty()
+                    || origin.capture_effect.is_some()
             }) && (self.type_contains_function(target_type)?
                 || self.type_contains_future(target_type)?
                 || matches!(target_type, ValueType::Weak(_))));

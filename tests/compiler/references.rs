@@ -2458,6 +2458,26 @@ fn vector_places_through_parameters_reject_reference_stores() {
 }
 
 #[test]
+fn vector_places_through_parameters_allow_reference_free_allocations() {
+    let result = compile_and_run(
+        r#"
+        fn store(target: Vec<Vec<i64>>) -> unit {
+            target[0] = vec_new();
+        }
+        fn main() -> i64 {
+            const target: Vec<Vec<i64>> = vec_new();
+            const initial: Vec<i64> = vec_new();
+            vec_push(target, initial);
+            store(target);
+            0
+        }
+    "#,
+        "references-vector-parameter-scalar-allocation",
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
 fn short_circuit_operands_merge_skipped_right_origins() {
     assert_compile_error(
         r#"

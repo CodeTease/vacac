@@ -543,6 +543,13 @@ impl Checker {
             Expr::Call {
                 name, args, span, ..
             } if name == "vec_new" && args.is_empty() => Some((span.file, span.line, span.column)),
+            Expr::Call { name, args, .. }
+                if name == "weak_new"
+                    && args.len() == 1
+                    && Self::fallback_lookup_binding(scopes, name).is_none() =>
+            {
+                Self::fallback_expr_vector_site(&args[0], scopes)
+            }
             Expr::Variable(name, ..) => {
                 Self::fallback_lookup_binding(scopes, name).and_then(|binding| binding.vector_site)
             }
@@ -707,6 +714,7 @@ impl Checker {
                             .cloned()
                             .unwrap_or_default();
                         if !self.collecting_effects
+                            && Self::scheduling_type_can_carry(*ty)
                             && reference_origin.is_some_and(Self::provenance_borrows_local)
                         {
                             sources.push(LOOP_LOCAL_SCHEDULING_SOURCE);
@@ -773,7 +781,7 @@ impl Checker {
     }
 
     fn fallback_expr_type(
-        &self,
+        &mut self,
         expr: &Expr,
         scopes: &[HashMap<String, FallbackBinding>],
     ) -> Option<ValueType> {
@@ -814,8 +822,19 @@ impl Checker {
                 ValueType::Future(id) => self.future_types.get(id).copied(),
                 _ => None,
             },
-            Expr::Unary { value, .. } | Expr::Field { value, .. } => {
-                self.fallback_expr_type(value, scopes)
+            Expr::Unary { value, .. } => self.fallback_expr_type(value, scopes),
+            Expr::Field { value, name, .. } => {
+                let ValueType::Struct(struct_id) = self.fallback_expr_type(value, scopes)? else {
+                    return None;
+                };
+                let (field_type, field_span) = self
+                    .structs
+                    .get(struct_id)?
+                    .fields
+                    .iter()
+                    .find(|field| field.name == *name)
+                    .map(|field| (field.ty.clone(), field.span))?;
+                self.resolve_type(&field_type, field_span).ok()
             }
             Expr::Index { array, .. } => match self.fallback_expr_type(array, scopes)? {
                 ValueType::Array(id) => self
@@ -1109,6 +1128,16 @@ impl Checker {
                     Self::extend_scheduling_evaluation_sources(out, &sources);
                     arguments.push(sources);
                 }
+                // Weak handles and upgrades retain their target/fallback
+                // sources, unlike sources used only to evaluate an argument.
+                if local_binding.is_none()
+                    && ((name == "weak_new" && args.len() == 1)
+                        || (name == "weak_get" && args.len() == 2))
+                {
+                    for sources in &arguments {
+                        Self::extend_scheduling_sources(out, sources.iter().copied());
+                    }
+                }
                 if local_binding.is_none()
                     && name == "vec_push"
                     && args.len() == 2
@@ -1191,7 +1220,25 @@ impl Checker {
                 }
                 self.record_fallback_call_arguments(shape.as_ref(), &arguments);
             }
-            Expr::Lambda { params, body, .. } => {
+            Expr::Lambda {
+                params, body, span, ..
+            } => {
+                // A lambda value retains captured bindings, not its body's
+                // result. Traverse the body separately to recover call edges.
+                let captures = self
+                    .lambda_captures
+                    .get(&LambdaKey::new(&self.current_function_owner, *span))
+                    .cloned();
+                if let Some(captures) = &captures {
+                    for capture in captures {
+                        if let Some(binding) = scopes
+                            .get(capture.scope_index)
+                            .and_then(|scope| scope.get(&capture.name))
+                        {
+                            Self::extend_scheduling_sources(out, binding.sources.iter().copied());
+                        }
+                    }
+                }
                 let mut lambda_scope = HashMap::default();
                 for param in params {
                     let ty = self.resolve_type(&param.ty, param.span).ok();
@@ -1205,8 +1252,12 @@ impl Checker {
                     );
                 }
                 scopes.push(lambda_scope);
-                self.collect_fallback_block(body, scopes, out);
+                let mut body_sources = Vec::new();
+                self.collect_fallback_block(body, scopes, &mut body_sources);
                 scopes.pop();
+                if captures.is_none() {
+                    Self::extend_scheduling_sources(out, body_sources);
+                }
             }
             Expr::If {
                 condition,

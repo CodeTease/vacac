@@ -926,6 +926,169 @@ fn async_loop_scheduling_rejects_local_borrows_from_back_edges() {
 }
 
 #[test]
+fn async_loop_scheduling_tracks_weak_recovered_callbacks() {
+    let source = |distinct_fallback: bool| {
+        let fallback = if distinct_fallback {
+            "const fallback: Vec<fn() -> i64> = vec_new();"
+        } else {
+            "const fallback = target;"
+        };
+        format!(
+            r#"
+        use std::task;
+        async fn run_first(items: Vec<fn() -> i64>) -> i64 {{
+            await task::yield_now();
+            items[0]()
+        }}
+        async fn clean() -> i64 {{ 0 }}
+        fn bad() -> i64 {{
+            const x = 5;
+            const r = &x;
+            const cb = fn() -> i64 {{ *r }};
+            let target: Vec<fn() -> i64> = vec_new();
+            const weak = weak_new(target);
+            {fallback}
+            let queued = clean();
+            for i in 0..2 {{
+                task::spawn(queued);
+                const recovered = weak_get(weak, fallback);
+                queued = run_first(recovered);
+                vec_push(target, cb);
+            }}
+            0
+        }}
+        fn main() -> i64 {{ 0 }}
+        "#
+        )
+    };
+    for (source, name) in [
+        (source(false), "async_loop_weak_recovered_callback"),
+        (
+            source(true),
+            "async_loop_weak_recovered_callback_distinct_fallback",
+        ),
+    ] {
+        assert_compile_error(
+            &source,
+            name,
+            "cannot schedule a future that borrows a local binding",
+        );
+    }
+    assert_success(
+        r#"
+        use std::task;
+        async fn clean() -> i64 { 0 }
+        fn ignore(alive: bool) -> Future<i64> { clean() }
+        fn good() -> i64 {
+            const x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            let target: Vec<fn() -> i64> = vec_new();
+            const weak = weak_new(target);
+            let queued = clean();
+            for i in 0..2 {
+                task::spawn(queued);
+                queued = ignore(weak_is_alive(weak));
+                vec_push(target, cb);
+            }
+            0
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_loop_weak_liveness_is_reference_free",
+        "",
+    );
+}
+
+#[test]
+fn async_loop_scheduling_separates_lambda_captures_from_body_results() {
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn run(callback: fn() -> i64) -> i64 {
+            await task::yield_now();
+            callback()
+        }
+        async fn clean() -> i64 { 0 }
+        fn bad() -> i64 {
+            const x = 5;
+            const r = &x;
+            const callback = fn() -> i64 { *r };
+            let queued = clean();
+            for i in 0..2 {
+                task::spawn(queued);
+                queued = run(fn() -> i64 {
+                    const nested = fn() -> i64 { callback() };
+                    nested()
+                });
+            }
+            0
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_loop_nested_lambda_captures_borrowing_callback",
+        "cannot schedule a future that borrows a local binding",
+    );
+    assert_success(
+        r#"
+        use std::task;
+        async fn run(callback: fn() -> i64) -> i64 {
+            await task::yield_now();
+            callback()
+        }
+        async fn clean() -> i64 { 0 }
+        fn good() -> i64 {
+            let queued = clean();
+            for i in 0..2 {
+                task::spawn(queued);
+                queued = run(fn() -> i64 {
+                    const x = 5;
+                    const r = &x;
+                    const nested = fn() -> i64 { *r };
+                    nested()
+                });
+            }
+            0
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_loop_nested_lambda_local_borrow_does_not_escape",
+        "",
+    );
+}
+
+#[test]
+fn async_fallback_reconstructs_indirect_calls_through_struct_fields() {
+    assert_compile_error(
+        r#"
+        use std::task;
+        struct Spawner { run: fn(Future<fn() -> i64>) -> i64 }
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn spawner(f: Future<fn() -> i64>) -> i64 {
+            task::spawn(f);
+            0
+        }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            const spawner_value = Spawner { run: spawner };
+            forward(spawner_value, bad);
+            0
+        }
+        fn forward(spawner_value: Spawner, f: Future<fn() -> i64>) -> i64 {
+            const broken = 1 + true;
+            spawner_value.run(f);
+            0
+        }
+    "#,
+        "async_fallback_struct_field_indirect_call",
+        "cannot schedule a future that borrows a local binding",
+    );
+}
+
+#[test]
 fn async_loop_scheduling_accepts_non_borrowing_reassignment() {
     assert_success(
         r#"
