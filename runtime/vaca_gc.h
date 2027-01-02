@@ -65,6 +65,16 @@ void vaca_gc_unpin(const void *address);
 void vaca_gc_collect(void);
 int64_t vaca_gc_stat(int64_t field);
 
+/* Runtime mutator registration and cooperative collection protocol. The main
+ * thread is attached by vaca_gc_init; spawned Vaca threads attach before any
+ * generated code and detach with empty root stacks. Blocking runtime waits use
+ * blocked_enter/exit so another mutator can collect while they are suspended. */
+void vaca_gc_mutator_attach(void);
+void vaca_gc_mutator_detach(void);
+void vaca_gc_safepoint(void);
+void vaca_gc_blocked_enter(void);
+void vaca_gc_blocked_exit(void);
+
 /* Register a C-owned aggregate as a GC root. The address and scanner must stay
  * valid until vaca_gc_root_unregister() is called, and the scanner must mark the
  * aggregate's managed fields with vaca_gc_mark_address(). Returns a handle used

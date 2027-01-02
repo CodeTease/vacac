@@ -1,4 +1,6 @@
-use super::common::{run_compiler_with_args, run_compiler_without_gc_override};
+use super::common::{
+    output_with_timeout, run_compiler_with_args, run_compiler_without_gc_override,
+};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -116,7 +118,7 @@ fn build_runtime_probe(
     let probe = directory.join("probe");
 
     let compile_runtime = Command::new("cc")
-        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread"])
         .arg("-I")
         .arg(&runtime)
         .args(runtime_defines)
@@ -151,6 +153,7 @@ fn build_runtime_probe(
     let link = Command::new("cc")
         .arg(&probe_object)
         .arg(&runtime_object)
+        .arg("-pthread")
         .arg("-o")
         .arg(&probe)
         .output()
@@ -1702,6 +1705,31 @@ fn precise_gc_recycles_small_objects_within_a_size_class() {
         let stats = String::from_utf8(run.stderr).unwrap();
         assert!(stats.contains("objects_at_exit=64"), "{stats}");
         assert!(!stats.contains(" collections=0 "), "{stats}");
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn precise_gc_coordinates_multiple_native_mutators() {
+    let (directory, probe) = build_runtime_probe(
+        "multi-mutator",
+        include_str!("gc/multi_mutator_probe.c"),
+        &[],
+    );
+    for stress in [false, true] {
+        let mut command = Command::new(&probe);
+        clear_gc_environment(&mut command);
+        command.env("VACA_GC_STATS", "1");
+        if stress {
+            command.env("VACA_GC_STRESS", "1");
+        }
+        let run = output_with_timeout(&mut command);
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "multi-mutator probe failed (stress={stress}): {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
     }
     fs::remove_dir_all(directory).unwrap();
 }

@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <inttypes.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,6 +29,33 @@ typedef struct Frame {
     uint64_t count;
 } Frame;
 
+/* Growable native buffers and managed values returned by the allocator must
+ * remain visible while another mutator stops this thread. */
+typedef struct RootScope {
+    struct RootScope *previous;
+    const void **slot;
+} RootScope;
+
+typedef enum {
+    MUTATOR_RUNNING,
+    MUTATOR_SAFEPOINT,
+    MUTATOR_BLOCKED,
+    MUTATOR_EXITING
+} MutatorState;
+
+typedef struct Object Object;
+
+typedef struct Mutator {
+    pthread_t thread;
+    struct Mutator *next;
+    Frame **frames_slot;
+    RootScope **root_scopes_slot;
+    MutatorState state;
+    unsigned heap_depth, barrier_depth, world_depth;
+    Object *allocation_result;
+    Object *protected[2];
+} Mutator;
+
 /* Native code may register C-owned aggregates whose fields point into the
  * managed heap. The scanner callback marks each managed field. */
 struct vaca_gc_root {
@@ -40,13 +68,13 @@ struct vaca_gc_root {
  * scanner, payload size, element count (inline-vector pin metadata for vector
  * headers), element stride or native finalizer for finalizable objects, and
  * pins/flags. */
-typedef struct Object {
+struct Object {
     struct Object *next;
     Scanner scan;
     size_t size, count, stride;
     size_t pins_and_flags;
     _Alignas(max_align_t) unsigned char data[];
-} Object;
+};
 
 _Static_assert(offsetof(Object, data) % _Alignof(max_align_t) == 0,
                "GC object payload must preserve maximum alignment");
@@ -195,7 +223,19 @@ _Static_assert(sizeof(Slab) % _Alignof(max_align_t) == 0,
  * start of an allocation, so exact lookups avoid the interior-address index. */
 #define BASE_TOMBSTONE ((Object *)(uintptr_t)1)
 
-static Frame *frames;
+static _Thread_local Frame *frames;
+static _Thread_local RootScope *root_scopes;
+static _Thread_local Mutator *current_mutator;
+static Mutator main_mutator;
+static int main_mutator_in_use;
+static Mutator *mutators;
+static pthread_mutex_t mutator_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t mutator_changed = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t mutator_resumed = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t collection_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t heap_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t barrier_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int stop_requested;
 static vaca_gc_root *native_roots;
 static Scanner scan_globals;
 static Object *young_objects, *old_objects, *sweep_old;
@@ -297,13 +337,8 @@ static size_t dirty_count, dirty_capacity;
 
 /* Growable standard-library buffers live only in native stack slots. A root
  * scope keeps such a slot visible for the whole helper call, including any
- * incremental major cycle that runs between two growths. */
-typedef struct RootScope {
-    struct RootScope *previous;
-    const void **slot;
-} RootScope;
-
-static RootScope *root_scopes;
+ * incremental major cycle that runs between two growths. Each mutator owns
+ * its root-scope stack. */
 
 static uint64_t now_nanoseconds(void) {
     struct timespec timestamp;
@@ -343,6 +378,199 @@ static _Noreturn void gc_alloc_fatal(const char *site, const char *message,
                     " live_bytes=%zu objects=%zu\n",
             message, site, requested, live_bytes, object_count);
     vaca_gc_exit(1);
+}
+
+void vaca_gc_mutator_attach(void) {
+    if (current_mutator) {
+        return;
+    }
+    if (finished) {
+        gc_fatal("mutator_attach", "cannot attach a mutator after finalization");
+    }
+    Mutator *mutator;
+    if (!main_mutator_in_use) {
+        mutator = &main_mutator;
+        memset(mutator, 0, sizeof(*mutator));
+        main_mutator_in_use = 1;
+    } else {
+        mutator = calloc(1, sizeof(*mutator));
+        if (!mutator) {
+            gc_alloc_fatal("mutator_attach", "cannot allocate a mutator record",
+                           sizeof(*mutator));
+        }
+    }
+    mutator->thread = pthread_self();
+    mutator->frames_slot = &frames;
+    mutator->root_scopes_slot = &root_scopes;
+    mutator->state = MUTATOR_RUNNING;
+    pthread_mutex_lock(&mutator_lock);
+    while (stop_requested) {
+        pthread_cond_wait(&mutator_resumed, &mutator_lock);
+    }
+    mutator->next = mutators;
+    mutators = mutator;
+    current_mutator = mutator;
+    pthread_cond_broadcast(&mutator_changed);
+    pthread_mutex_unlock(&mutator_lock);
+}
+
+static void ensure_mutator(void) {
+    if (!current_mutator) {
+        vaca_gc_mutator_attach();
+    }
+}
+
+void vaca_gc_mutator_detach(void) {
+    Mutator *mutator = current_mutator;
+    if (!mutator) {
+        return;
+    }
+    assert(!frames && !root_scopes);
+    /* Fatal process exits may abandon metadata critical sections. Orderly
+     * thread shutdown has zero depths, but detaching here must not recurse into
+     * another fatal diagnostic while process termination is already underway. */
+    frames = NULL;
+    root_scopes = NULL;
+    mutator->allocation_result = NULL;
+    mutator->protected[0] = NULL;
+    mutator->protected[1] = NULL;
+    pthread_mutex_lock(&mutator_lock);
+    mutator->state = MUTATOR_EXITING;
+    pthread_cond_broadcast(&mutator_changed);
+    while (stop_requested) {
+        pthread_cond_wait(&mutator_resumed, &mutator_lock);
+    }
+    Mutator **link = &mutators;
+    while (*link && *link != mutator) {
+        link = &(*link)->next;
+    }
+    assert(*link == mutator);
+    *link = mutator->next;
+    current_mutator = NULL;
+    pthread_cond_broadcast(&mutator_changed);
+    pthread_mutex_unlock(&mutator_lock);
+    if (mutator == &main_mutator) {
+        main_mutator_in_use = 0;
+    } else {
+        free(mutator);
+    }
+}
+
+void vaca_gc_safepoint(void) {
+    Mutator *mutator = current_mutator;
+    if (!mutator) {
+        return;
+    }
+    pthread_mutex_lock(&mutator_lock);
+    if (stop_requested && mutator->state == MUTATOR_RUNNING) {
+        mutator->state = MUTATOR_SAFEPOINT;
+        pthread_cond_broadcast(&mutator_changed);
+        while (stop_requested) {
+            pthread_cond_wait(&mutator_resumed, &mutator_lock);
+        }
+        mutator->state = MUTATOR_RUNNING;
+    }
+    pthread_mutex_unlock(&mutator_lock);
+}
+
+void vaca_gc_blocked_enter(void) {
+    ensure_mutator();
+    pthread_mutex_lock(&mutator_lock);
+    assert(current_mutator->state == MUTATOR_RUNNING);
+    current_mutator->state = MUTATOR_BLOCKED;
+    pthread_cond_broadcast(&mutator_changed);
+    pthread_mutex_unlock(&mutator_lock);
+}
+
+void vaca_gc_blocked_exit(void) {
+    ensure_mutator();
+    pthread_mutex_lock(&mutator_lock);
+    assert(current_mutator->state == MUTATOR_BLOCKED);
+    current_mutator->state = MUTATOR_RUNNING;
+    pthread_mutex_unlock(&mutator_lock);
+    vaca_gc_safepoint();
+}
+
+static void native_lock(pthread_mutex_t *mutex) {
+    vaca_gc_blocked_enter();
+    pthread_mutex_lock(mutex);
+    vaca_gc_blocked_exit();
+}
+
+static void heap_acquire(void) {
+    ensure_mutator();
+    if (current_mutator->heap_depth) {
+        ++current_mutator->heap_depth;
+        return;
+    }
+    native_lock(&heap_mutex);
+    current_mutator->heap_depth = 1;
+}
+
+static void heap_release(void) {
+    assert(current_mutator && current_mutator->heap_depth);
+    if (--current_mutator->heap_depth == 0) {
+        pthread_mutex_unlock(&heap_mutex);
+    }
+}
+
+static void barrier_acquire(void) {
+    ensure_mutator();
+    if (current_mutator->barrier_depth) {
+        ++current_mutator->barrier_depth;
+        return;
+    }
+    native_lock(&barrier_mutex);
+    current_mutator->barrier_depth = 1;
+}
+
+static void barrier_release(void) {
+    assert(current_mutator && current_mutator->barrier_depth);
+    if (--current_mutator->barrier_depth == 0) {
+        pthread_mutex_unlock(&barrier_mutex);
+    }
+}
+
+static void stop_world(void) {
+    ensure_mutator();
+    Mutator *mutator = current_mutator;
+    if (mutator->world_depth++) {
+        return;
+    }
+    native_lock(&collection_lock);
+    pthread_mutex_lock(&mutator_lock);
+    stop_requested = 1;
+    assert(mutator->state == MUTATOR_RUNNING);
+    mutator->state = MUTATOR_SAFEPOINT;
+    for (;;) {
+        int waiting = 0;
+        for (Mutator *other = mutators; other; other = other->next) {
+            if (other != mutator && other->state == MUTATOR_RUNNING) {
+                waiting = 1;
+                break;
+            }
+        }
+        if (!waiting) {
+            break;
+        }
+        pthread_cond_wait(&mutator_changed, &mutator_lock);
+    }
+    pthread_mutex_unlock(&mutator_lock);
+}
+
+static void resume_world(void) {
+    Mutator *mutator = current_mutator;
+    assert(mutator && mutator->world_depth);
+    if (--mutator->world_depth) {
+        return;
+    }
+    pthread_mutex_lock(&mutator_lock);
+    stop_requested = 0;
+    mutator->state = MUTATOR_RUNNING;
+    pthread_cond_broadcast(&mutator_resumed);
+    pthread_cond_broadcast(&mutator_changed);
+    pthread_mutex_unlock(&mutator_lock);
+    pthread_mutex_unlock(&collection_lock);
 }
 
 static _Noreturn void invalid_setting(const char *name, const char *value, const char *expected) {
@@ -809,6 +1037,8 @@ void vaca_gc_coroutine_unregister(vaca_gc_root *root) {
  * Registration itself does not pin the contents; the callback keeps them
  * reachable while the root remains registered. */
 vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan) {
+    ensure_mutator();
+    heap_acquire();
     if (finished) {
         gc_fatal("root_register",
                  "cannot register a native GC root after finalization");
@@ -830,11 +1060,15 @@ vaca_gc_root *vaca_gc_root_register(const void *address, vaca_gc_scan_fn scan) {
     root->scan = scan;
     root->next = native_roots;
     native_roots = root;
+    heap_release();
     return root;
 }
 
 void vaca_gc_root_unregister(vaca_gc_root *root) {
+    ensure_mutator();
+    heap_acquire();
     if (!root || finished) {
+        heap_release();
         return;
     }
     if (collecting) {
@@ -850,6 +1084,7 @@ void vaca_gc_root_unregister(vaca_gc_root *root) {
     }
     *link = root->next;
     free(root);
+    heap_release();
 }
 
 void vaca_gc_push_root(const void **slot) {
@@ -948,6 +1183,9 @@ static void finish_list(Object **list) {
 
 void vaca_gc_finish(void) {
     assert(!frames);
+    ensure_mutator();
+    assert(mutators == current_mutator && current_mutator->next == NULL);
+    heap_acquire();
     finished = 1;
     collecting = 0;
     /* The OS reclaims the heap when the process terminates. Diagnostics still
@@ -955,6 +1193,9 @@ void vaca_gc_finish(void) {
     if (!finalize_on_exit
         && !stats && !trace && !trace_slices
         && !stress && !stress_minor && !stress_slice && !verify) {
+        heap_release();
+        root_scopes = NULL;
+        vaca_gc_mutator_detach();
         return;
     }
     uint64_t pre_exit_reclaimed = reclaimed;
@@ -1029,6 +1270,9 @@ void vaca_gc_finish(void) {
                 minor_collections, major_collections, promoted_objects,
                 remembered_count, young_bytes, old_bytes, incremental_slices);
     }
+    heap_release();
+    root_scopes = NULL;
+    vaca_gc_mutator_detach();
 }
 
 _Noreturn void vaca_gc_exit(int status) {
@@ -1129,6 +1373,7 @@ void vaca_gc_init(Scanner globals, int finalize) {
     }
     budget = heap_budget(0);
     update_soft_arming();
+    vaca_gc_mutator_attach();
 }
 
 static void ensure_mark_capacity(size_t capacity) {
@@ -1419,6 +1664,8 @@ static void vector_clear_inline(InlineVector *vector, uint64_t stride,
 }
 
 void vaca_gc_pin(const void *pointer) {
+    ensure_mutator();
+    heap_acquire();
     Object *object = find_owner(pointer);
     if (object) {
         if (object_pin_count(object) == OBJECT_PIN_MAX) {
@@ -1441,9 +1688,12 @@ void vaca_gc_pin(const void *pointer) {
             }
         }
     }
+    heap_release();
 }
 
 void vaca_gc_unpin(const void *pointer) {
+    ensure_mutator();
+    heap_acquire();
     Object *object = find_owner(pointer);
     if (object) {
         assert(object_pin_count(object));
@@ -1468,6 +1718,7 @@ void vaca_gc_unpin(const void *pointer) {
         }
         object->pins_and_flags -= OBJECT_PIN_UNIT;
     }
+    heap_release();
 }
 
 static size_t remembered_slot_hash(const void *slot) {
@@ -1507,6 +1758,7 @@ static void remember_slot(const void *slot, Scanner scan) {
     if (!slot || !scan) {
         return;
     }
+    barrier_acquire();
     if (!remembered_capacity
         || (remembered_count + 1) * 3 >= remembered_capacity * 2) {
         size_t capacity = remembered_capacity ? remembered_capacity * 2 : 64;
@@ -1525,6 +1777,7 @@ static void remember_slot(const void *slot, Scanner scan) {
     }
     remembered[index].slot = slot;
     remembered[index].scan = scan;
+    barrier_release();
 }
 
 static void remembered_clear(void) {
@@ -1568,6 +1821,7 @@ static void barrier_owner(Object *owner, const void *slot, Scanner scan) {
     if (!owner || !scan) {
         return;
     }
+    barrier_acquire();
     if (phase == GC_MARK) {
         if (owner->pins_and_flags & OBJECT_MARKED) {
             /* Black owners need insertion shading. Gray owners may have
@@ -1577,22 +1831,28 @@ static void barrier_owner(Object *owner, const void *slot, Scanner scan) {
             scan(slot);
             barrier_marking = 0;
         }
+        barrier_release();
         return;
     }
     if (phase != GC_IDLE) {
+        barrier_release();
         return;
     }
     if (generational && !collecting
         && (owner->pins_and_flags & OBJECT_OLD)) {
         remember_slot(slot, scan);
     }
+    barrier_release();
 }
 
 void vaca_gc_slot_barrier(const void *slot, Scanner scan) {
     if (finished || (!generational && !incremental && phase == GC_IDLE)) {
         return;
     }
+    ensure_mutator();
+    heap_acquire();
     barrier_owner(find_owner(slot), slot, scan);
+    heap_release();
 }
 
 /* Fast paths for stores whose containing object is already known. Generated
@@ -1625,24 +1885,23 @@ void vaca_gc_write_barrier(const void *address) {
     if (finished || (!generational && !incremental && phase == GC_IDLE)) {
         return;
     }
+    ensure_mutator();
+    heap_acquire();
+    barrier_acquire();
     if (collecting) {
         gc_fatal("write_barrier",
                  "vaca_gc_write_barrier called during collection");
     }
     Object *owner = find_owner(address);
-    if (!owner) {
-        return;
+    if (owner) {
+        if (phase == GC_MARK) {
+            remark(owner);
+        } else if (phase == GC_IDLE && (owner->pins_and_flags & OBJECT_OLD)) {
+            dirty_add(owner);
+        }
     }
-    if (phase == GC_MARK) {
-        remark(owner);
-        return;
-    }
-    if (phase != GC_IDLE) {
-        return;
-    }
-    if (owner->pins_and_flags & OBJECT_OLD) {
-        dirty_add(owner);
-    }
+    barrier_release();
+    heap_release();
 }
 
 static const char *reason_name(CollectionReason reason) {
@@ -1720,18 +1979,25 @@ static void scan_roots(void) {
         ++roots_scanned;
         root->scan(root->address);
     }
-    for (RootScope *scope = root_scopes; scope; scope = scope->previous) {
-        if (scope->slot && *scope->slot) {
-            Object *object = find_indexed(*scope->slot);
-            if (object) {
-                mark(object);
+    for (Mutator *mutator = mutators; mutator; mutator = mutator->next) {
+        mark(mutator->allocation_result);
+        mark(mutator->protected[0]);
+        mark(mutator->protected[1]);
+        for (RootScope *scope = *mutator->root_scopes_slot; scope;
+             scope = scope->previous) {
+            if (scope->slot && *scope->slot) {
+                Object *object = find_indexed(*scope->slot);
+                if (object) {
+                    mark(object);
+                }
             }
         }
-    }
-    for (const Frame *frame = frames; frame; frame = frame->previous) {
-        roots_scanned += frame->count;
-        for (uint64_t i = 0; i < frame->count; ++i) {
-            frame->roots[i].scan(frame->roots[i].address);
+        for (const Frame *frame = *mutator->frames_slot; frame;
+             frame = frame->previous) {
+            roots_scanned += frame->count;
+            for (uint64_t i = 0; i < frame->count; ++i) {
+                frame->roots[i].scan(frame->roots[i].address);
+            }
         }
     }
 }
@@ -2024,8 +2290,8 @@ static void major_sweep_slice(size_t budget, int complete) {
 
 /* Finish an active major synchronously. Explicit collection attributes the
  * completed cycle to `reason`; automatic limits do the same. */
-static void collect_major_complete(CollectionReason reason, Object *protected,
-                                   Object *protected_second) {
+static void collect_major_complete_stopped(CollectionReason reason, Object *protected,
+                                           Object *protected_second) {
     if (phase != GC_IDLE) {
         int restart = reason == GC_REASON_EXPLICIT
             || reason == GC_REASON_LIMIT || reason == GC_REASON_STRESS;
@@ -2058,16 +2324,30 @@ static void collect_major_complete(CollectionReason reason, Object *protected,
     }
 }
 
-static void collect_major_start(CollectionReason reason, Object *protected,
-                                Object *protected_second) {
+static void collect_major_complete(CollectionReason reason, Object *protected,
+                                   Object *protected_second) {
+    stop_world();
+    collect_major_complete_stopped(reason, protected, protected_second);
+    resume_world();
+}
+
+static void collect_major_start_stopped(CollectionReason reason, Object *protected,
+                                        Object *protected_second) {
     if (phase != GC_IDLE) {
-        collect_major_complete(reason, protected, protected_second);
+        collect_major_complete_stopped(reason, protected, protected_second);
         return;
     }
     begin_major(reason, protected, protected_second);
     major_mark_slice(slice_objects, 0);
     size_t trigger = slice_objects / 4;
     slice_countdown = trigger ? trigger : 1;
+}
+
+static void collect_major_start(CollectionReason reason, Object *protected,
+                                Object *protected_second) {
+    stop_world();
+    collect_major_start_stopped(reason, protected, protected_second);
+    resume_world();
 }
 
 static void request_major(CollectionReason reason, Object *protected,
@@ -2079,7 +2359,7 @@ static void request_major(CollectionReason reason, Object *protected,
     }
 }
 
-static void major_slice_if_due(int force) {
+static void major_slice_if_due_stopped(int force) {
     if (phase == GC_IDLE) {
         return;
     }
@@ -2096,10 +2376,24 @@ static void major_slice_if_due(int force) {
     slice_countdown = trigger ? trigger : 1;
 }
 
+static void major_slice_if_due(int force) {
+    if (phase == GC_IDLE || (!force && slice_countdown <= 1)) {
+        /* The stopped body owns the exact countdown transition. Avoid a world
+         * stop for countdown-only calls, including the final zero decrement. */
+        if (phase != GC_IDLE && !force && slice_countdown) {
+            --slice_countdown;
+        }
+        return;
+    }
+    stop_world();
+    major_slice_if_due_stopped(force);
+    resume_world();
+}
+
 /* A minor traces the nursery plus remembered old-to-young slots. Every
  * surviving young object is promoted in place; no old object is swept. */
-static void collect_minor(CollectionReason reason, Object *protected,
-                          Object *protected_second) {
+static void collect_minor_stopped(CollectionReason reason, Object *protected,
+                                  Object *protected_second) {
     if (!young_objects) {
         return;
     }
@@ -2196,6 +2490,16 @@ static void collect_minor(CollectionReason reason, Object *protected,
     }
 }
 
+static void collect_minor(CollectionReason reason, Object *protected,
+                          Object *protected_second) {
+    if (!young_objects) {
+        return;
+    }
+    stop_world();
+    collect_minor_stopped(reason, protected, protected_second);
+    resume_world();
+}
+
 static size_t minor_generation_work(void) {
     return young_count + remembered_count + dirty_count;
 }
@@ -2239,10 +2543,16 @@ static void minor_work_jump_collect(size_t jump, Object *protected,
 /* Explicit collection is safe from generated code and native code that runs
  * on the single mutator thread while a root frame is active. */
 void vaca_gc_collect(void) {
+    ensure_mutator();
+    current_mutator->allocation_result = NULL;
+    current_mutator->protected[0] = NULL;
+    current_mutator->protected[1] = NULL;
+    heap_acquire();
     collect_major_complete(GC_REASON_EXPLICIT, NULL, NULL);
+    heap_release();
 }
 
-int64_t vaca_gc_stat(int64_t field) {
+static int64_t stat_unlocked(int64_t field) {
     switch (field) {
     case VACA_GC_STAT_LIVE_BYTES:
         return (int64_t)live_bytes;
@@ -2285,12 +2595,30 @@ int64_t vaca_gc_stat(int64_t field) {
     }
 }
 
+int64_t vaca_gc_stat(int64_t field) {
+    if (finished && !current_mutator) {
+        return stat_unlocked(field);
+    }
+    ensure_mutator();
+    heap_acquire();
+    int64_t result = stat_unlocked(field);
+    heap_release();
+    return result;
+}
+
 /* `protected` objects are held only in native storage while this allocation
  * may collect. Generated Vaca callers root their arguments in a frame; C
  * runtime helpers use these hooks when growing a buffer that is not otherwise
  * reachable. Vector growth supplies both the handle and the old buffer. */
 static Object *allocate(uint64_t size, Scanner scan, Object *protected,
                         Object *protected_second, size_t flags) {
+    ensure_mutator();
+    /* A previous result live across this allocation is already in a generated
+     * root. Native callers supply their unrooted inputs explicitly below. */
+    current_mutator->allocation_result = NULL;
+    current_mutator->protected[0] = protected;
+    current_mutator->protected[1] = protected_second;
+    heap_acquire();
     if (collecting) {
         gc_fatal("allocate", "managed allocation during collection");
     }
@@ -2431,6 +2759,8 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
     if (address_ready) {
         address_root = address_insert(address_root, address_node_acquire(object));
     }
+    current_mutator->allocation_result = object;
+    heap_release();
     return object;
 }
 
@@ -2446,22 +2776,29 @@ void vaca_gc_set_finalizer(void *data, Finalizer finalize) {
     if (!data || !finalize) {
         return;
     }
+    ensure_mutator();
+    heap_acquire();
     Object *object = header(data);
     if (object->pins_and_flags & OBJECT_VECTOR) {
         gc_fatal("set_finalizer", "vector objects cannot register finalizers");
     }
     object->stride = (size_t)(uintptr_t)finalize;
     object->pins_and_flags |= OBJECT_FINALIZER;
+    heap_release();
 }
 
 /* Create a non-owning weak handle for the managed allocation containing
  * `pointer`. Stack, literal, and native addresses have no weak referent. */
 void *vaca_gc_weak_new(const void *pointer) {
+    ensure_mutator();
+    heap_acquire();
     if (finished || collecting) {
+        heap_release();
         return NULL;
     }
     Object *target = find_indexed(pointer);
     if (!target) {
+        heap_release();
         return NULL;
     }
     /* An unmarked target still on the sweep list can be reclaimed while the
@@ -2489,24 +2826,33 @@ void *vaca_gc_weak_new(const void *pointer) {
     /* Only mark the object as a registered weak slot once its payload and
      * list links are initialized. */
     object->pins_and_flags |= OBJECT_WEAK_SLOT;
+    heap_release();
     return slot;
 }
 
 void *vaca_gc_weak_get(void *slot_address, void *fallback) {
+    ensure_mutator();
+    heap_acquire();
     WeakSlot *slot = slot_address;
+    void *result = fallback;
     if (slot && slot->target) {
         Object *target = slot->target;
         /* Slots are cleared before each sweep, so a surviving target is either
          * marked in the pending sweep list or already back on the live list.
          * weak_new rescues targets that become reachable during a sweep. */
-        return (unsigned char *)target->data + slot->offset;
+        result = (unsigned char *)target->data + slot->offset;
     }
-    return fallback;
+    heap_release();
+    return result;
 }
 
 int64_t vaca_gc_weak_is_alive(void *slot_address) {
+    ensure_mutator();
+    heap_acquire();
     WeakSlot *slot = slot_address;
-    return slot && slot->target ? 1 : 0;
+    int64_t result = slot && slot->target ? 1 : 0;
+    heap_release();
+    return result;
 }
 
 /* Grow a byte buffer. `previous` is the managed allocation being replaced; the
