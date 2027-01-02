@@ -525,3 +525,202 @@ fn async_rejects_invalid_await_and_reference_boundaries() {
         "only allowed",
     );
 }
+
+#[test]
+fn async_factory_result_does_not_reuse_argument_component_layout() {
+    assert_compile_error(
+        r#"
+        use std::task;
+        struct Input { tag: i64, callback: fn() -> i64 }
+        async fn hold(f: fn() -> i64) -> i64 { f() }
+        fn make(input: Input) -> (Future<i64>,) { (hold(input.callback),) }
+        fn bad() -> Future<i64> {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            const (result,) = make(Input { tag: 0, callback: cb });
+            result
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_factory_result_components",
+        "cannot return a value containing a reference to a local binding",
+    );
+}
+
+#[test]
+fn async_vector_writes_reach_retained_futures_and_queued_tasks() {
+    let scheduling_source = |spawn_before_write: bool| {
+        let write = "vec_push(items, f);";
+        let spawn = "const queued = task::spawn(fut);";
+        let body = if spawn_before_write {
+            format!("{spawn}\n        {write}\n        queued")
+        } else {
+            format!("{write}\n        {spawn}\n        queued")
+        };
+        format!(
+            r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 {{ f }}
+        async fn run_all(items: Vec<Future<fn() -> i64>>) -> i64 {{
+            await task::yield_now();
+            task::spawn(items[0]);
+            0
+        }}
+        fn forward(f: Future<fn() -> i64>) -> i64 {{
+            const items: Vec<Future<fn() -> i64>> = vec_new();
+            const fut = run_all(items);
+            {body};
+            0
+        }}
+        fn main() -> i64 {{
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 {{ *s }};
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }}
+        "#
+        )
+    };
+    for (source, name) in [
+        (scheduling_source(false), "async_vector_write_before_spawn"),
+        (scheduling_source(true), "async_vector_write_after_spawn"),
+    ] {
+        assert_compile_error(
+            &source,
+            name,
+            "cannot schedule a future that borrows a local binding",
+        );
+    }
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn run_first(items: Vec<fn() -> i64>) -> i64 {
+            await task::yield_now();
+            items[0]()
+        }
+        fn bad() -> Future<i64> {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            let items: Vec<fn() -> i64> = vec_new();
+            const fut = run_first(items);
+            vec_push(items, cb);
+            fut
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_vector_write_return_future",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn run_first(items: Vec<fn() -> i64>) -> i64 {
+            await task::yield_now();
+            items[0]()
+        }
+        fn bad() -> i64 {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            let items: Vec<fn() -> i64> = vec_new();
+            const fut = run_first(items);
+            task::spawn(fut);
+            vec_push(items, cb);
+            0
+        }
+        fn main() -> i64 { bad() }
+    "#,
+        "async_vector_write_after_spawn_local",
+        "cannot schedule a future that borrows a local binding",
+    );
+}
+
+#[test]
+fn async_future_parameter_origins_preserve_borrowed_futures() {
+    assert_compile_error(
+        r#"
+        struct Holder { fut: Future<i64> }
+        async fn hold(f: fn() -> i64) -> i64 { f() }
+        fn pick(h: &Holder) -> Future<i64> { (*h).fut }
+        fn bad() -> Future<i64> {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            const h = Holder { fut: hold(cb) };
+            pick(&h)
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_future_parameter_borrowed",
+        "cannot return a value containing a reference to a local binding",
+    );
+    assert_success(
+        r#"
+        struct Holder { fut: Future<i64> }
+        async fn clean() -> i64 { 1 }
+        fn pick(h: &Holder) -> Future<i64> { (*h).fut }
+        fn main() -> i64 {
+            const h = Holder { fut: clean() };
+            const copied = pick(&h);
+            0
+        }
+    "#,
+        "async_future_parameter_reference_free",
+        "",
+    );
+}
+
+#[test]
+fn async_loop_scheduling_converges_to_fixed_point_for_all_loop_forms() {
+    let source = |loop_text: &str| {
+        format!(
+            r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 {{ f }}
+        async fn clean() -> fn() -> i64 {{ fn() -> i64 {{ 0 }} }}
+        fn launch(f: Future<fn() -> i64>) -> i64 {{ task::spawn(f); 0 }}
+        fn forward(f: Future<fn() -> i64>) -> i64 {{
+            let current = clean();
+            {loop_text}
+            0
+        }}
+        fn main() -> i64 {{
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 {{ *s }};
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }}
+        "#
+        )
+    };
+    for (loop_text, name) in [
+        (
+            "let i = 0; while i < 2 { launch(current); current = f; i = i + 1; }",
+            "async_loop_schedule_while",
+        ),
+        (
+            "for i in 0..2 { launch(current); current = f; }",
+            "async_loop_schedule_for",
+        ),
+        (
+            "for i in [0, 1] { launch(current); current = f; }",
+            "async_loop_schedule_for_array",
+        ),
+        (
+            "let i = 0; const done = loop { launch(current); current = f; i = i + 1; if i == 2 { break 0; } }; done;",
+            "async_loop_schedule_loop_expr",
+        ),
+    ] {
+        assert_compile_error(
+            &source(loop_text),
+            name,
+            "cannot schedule a future that borrows a local binding",
+        );
+    }
+}

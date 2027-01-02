@@ -1103,6 +1103,8 @@ impl Checker {
         self.current_capture_effect = CaptureEffect::default();
         self.scheduling_origins.clear();
         self.expression_scheduling_origins.clear();
+        self.scheduling_prepass = false;
+        self.spawned_future_vectors.clear();
         self.lambda_scope_boundaries.clear();
         self.lambda_capture_scopes.clear();
         self.lambda_capture_borrow_snapshots.clear();

@@ -764,6 +764,7 @@ impl Checker {
             Stmt::While {
                 condition, body, ..
             } => {
+                self.converge_loop_scheduling(body);
                 let header = self.nll.current().expect("statement point exists");
                 let condition_type = self.check_expr(condition, false)?;
                 self.expect_type(
@@ -865,6 +866,7 @@ impl Checker {
                         continues: Vec::new(),
                     },
                 });
+                self.converge_loop_scheduling(body);
                 let body_result = self.check_block(body, return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
                 let body_reachable = self.nll.current().is_some();
@@ -961,6 +963,7 @@ impl Checker {
                         continues: Vec::new(),
                     },
                 });
+                self.converge_loop_scheduling(body);
                 let body_result = self.check_block(body, return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
                 let body_reachable = self.nll.current().is_some();
@@ -1213,7 +1216,7 @@ impl Checker {
         }
         let bound = self.bind_assignment_reference(provenance, span)?;
         if !through_pointer && matches!(root_type, ValueType::Vector(_)) {
-            self.record_vector_origin_aliases(scope, root, root_type, &bound)?;
+            self.record_vector_origin_aliases(scope, root, root_type, &bound, span)?;
         } else {
             if !through_pointer
                 && !matches!(root_type, ValueType::Vector(_))

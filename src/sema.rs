@@ -58,6 +58,9 @@ struct Signature {
 struct SchedulingCall {
     target: String,
     arguments: Vec<Vec<usize>>,
+    /// Vector allocation sites each argument may retain, so a later write
+    /// through one of those handles can update this already-recorded edge.
+    argument_retained_vectors: Vec<Vec<OriginSite>>,
 }
 
 type OriginSite = (Option<usize>, usize, usize);
@@ -127,6 +130,9 @@ struct ReferenceProvenance {
     // A definite allocation site for a vector handle. Copies preserve this
     // identity; merging different or opaque handles discards it.
     vector_site: Option<OriginSite>,
+    // Vector allocation sites whose storage this value may reach, even when its
+    // static type hides them behind a future environment or an aggregate.
+    retained_vectors: Vec<OriginSite>,
     // For a function value, which of its call arguments may contribute capture
     // origins to a returned function-bearing value. `None` means the value is
     // not a function or its effect was lost; call sites then use `All`.
@@ -149,6 +155,7 @@ impl Default for ReferenceProvenance {
             sources: Vec::new(),
             components: None,
             vector_site: None,
+            retained_vectors: Vec::new(),
             capture_effect: None,
             owned_capability: false,
             // Without type knowledge the value could still be a function, so a
@@ -321,6 +328,104 @@ impl ReferenceProvenance {
         self
     }
 
+    fn record_retained_vectors(&mut self, sites: impl IntoIterator<Item = OriginSite>) {
+        for site in sites {
+            if !self.retained_vectors.contains(&site) {
+                self.retained_vectors.push(site);
+            }
+        }
+    }
+
+    fn collect_retained_vector_sites(&self, out: &mut Vec<OriginSite>) {
+        if let Some(site) = self.vector_site
+            && !out.contains(&site)
+        {
+            out.push(site);
+        }
+        for site in &self.retained_vectors {
+            if !out.contains(site) {
+                out.push(*site);
+            }
+        }
+        if let Some(components) = &self.components {
+            for child in components.values() {
+                child.collect_retained_vector_sites(out);
+            }
+        }
+    }
+
+    fn retained_vector_sites(&self) -> Vec<OriginSite> {
+        let mut sites = Vec::new();
+        self.collect_retained_vector_sites(&mut sites);
+        sites
+    }
+
+    fn retains_any_vector_site(&self, sites: &[OriginSite]) -> bool {
+        self.vector_site.is_some_and(|site| sites.contains(&site))
+            || self
+                .retained_vectors
+                .iter()
+                .any(|site| sites.contains(site))
+            || self.components.as_ref().is_some_and(|components| {
+                components
+                    .values()
+                    .any(|child| child.retains_any_vector_site(sites))
+            })
+    }
+
+    fn merge_origin_metadata(&mut self, other: &Self) {
+        self.include_sources(other.sources.iter().cloned());
+        self.may_hold_function |= other.may_hold_function;
+        let mut effect = other.capture_effect.clone();
+        if let Some(current) = self.capture_effect.take() {
+            effect = Some(match effect {
+                Some(effect) => current.merge(effect),
+                None => current,
+            });
+        }
+        self.capture_effect = effect;
+        let sites = other.retained_vector_sites();
+        self.record_retained_vectors(sites);
+    }
+
+    /// Extend every flat origin node that reaches one of `sites` with the
+    /// provenance introduced by a vector write, rebuilding aggregate summaries
+    /// from their components afterwards.
+    fn extend_retained_vector_origins(&mut self, sites: &[OriginSite], bound: &Self) -> bool {
+        let direct = self.retains_any_vector_site(sites);
+        let mut child_changed = false;
+        if let Some(components) = &mut self.components {
+            for child in components.values_mut() {
+                child_changed |= child.extend_retained_vector_origins(sites, bound);
+            }
+            if child_changed {
+                let remaining: Vec<ReferenceSource> = components
+                    .values()
+                    .flat_map(|child| child.sources.iter().cloned())
+                    .collect();
+                let mut effect: Option<CaptureEffect> = None;
+                let mut may_hold_function = self.may_hold_function;
+                for child in components.values() {
+                    may_hold_function |= child.may_hold_function;
+                    if let Some(child_effect) = &child.capture_effect {
+                        effect = Some(match effect {
+                            Some(current) => current.merge(child_effect.clone()),
+                            None => child_effect.clone(),
+                        });
+                    }
+                }
+                self.capture_effect = effect;
+                self.may_hold_function = may_hold_function;
+                self.sources.clear();
+                self.include_sources(remaining);
+            }
+        }
+        if direct {
+            self.merge_origin_metadata(bound);
+        }
+        direct || child_changed
+    }
+
     fn set_capture_effect(&mut self, effect: CaptureEffect) {
         self.may_hold_function = true;
         self.capture_effect = Some(effect.clone());
@@ -359,9 +464,11 @@ impl ReferenceProvenance {
             ..Self::default()
         };
         let mut effect: Option<CaptureEffect> = None;
+        let mut retained_vectors = Vec::new();
         for child in components.values() {
             result.include_sources(child.sources.iter().cloned());
             result.may_hold_function |= child.may_hold_function;
+            child.collect_retained_vector_sites(&mut retained_vectors);
             if let Some(child_effect) = &child.capture_effect {
                 effect = Some(match effect {
                     Some(current) => current.merge(child_effect.clone()),
@@ -371,6 +478,7 @@ impl ReferenceProvenance {
         }
         result.capture_effect = effect;
         result.components = Some(components);
+        result.record_retained_vectors(retained_vectors);
         result
     }
 
@@ -388,6 +496,7 @@ impl ReferenceProvenance {
                 capture_effect: self.capture_effect.clone(),
                 owned_capability: self.owned_capability,
                 may_hold_function: self.may_hold_function,
+                retained_vectors: self.retained_vectors.clone(),
                 ..Self::default()
             },
         }
@@ -403,6 +512,7 @@ impl ReferenceProvenance {
                 capture_effect: self.capture_effect.clone(),
                 owned_capability: self.owned_capability,
                 may_hold_function: self.may_hold_function,
+                retained_vectors: self.retained_vectors.clone(),
                 ..Self::default()
             };
         };
@@ -416,6 +526,7 @@ impl ReferenceProvenance {
                 capture_effect: self.capture_effect.clone(),
                 owned_capability: self.owned_capability,
                 may_hold_function: self.may_hold_function,
+                retained_vectors: self.retained_vectors.clone(),
                 ..Self::default()
             };
         };
@@ -432,6 +543,8 @@ impl ReferenceProvenance {
             });
         }
         origin.owned_capability |= self.owned_capability;
+        let parent_sites = self.retained_vector_sites();
+        origin.record_retained_vectors(parent_sites);
         for child in elements {
             origin.extend(child.clone());
         }
@@ -513,6 +626,7 @@ impl ReferenceProvenance {
     }
 
     fn set_component_path(&mut self, path: &[OriginComponent], origin: Self) {
+        let origin_sites = origin.retained_vector_sites();
         let Some((first, rest)) = path.split_first() else {
             *self = origin;
             return;
@@ -526,6 +640,7 @@ impl ReferenceProvenance {
                     None => effect,
                 });
             }
+            self.record_retained_vectors(origin_sites);
             return;
         }
         let components = self.components.as_mut().unwrap();
@@ -554,6 +669,7 @@ impl ReferenceProvenance {
         self.may_hold_function = may_hold_function;
         self.sources.clear();
         self.include_sources(remaining);
+        self.record_retained_vectors(origin_sites);
     }
 
     fn referenced_loans(&self) -> Vec<usize> {
@@ -578,12 +694,14 @@ impl ReferenceProvenance {
     }
 
     fn extend(&mut self, other: Self) {
+        let other_retained = other.retained_vector_sites();
         let ReferenceProvenance {
             sources: other_sources,
             components: other_components,
             capture_effect: other_effect,
             owned_capability: other_owned,
             vector_site: other_vector_site,
+            retained_vectors: _,
             may_hold_function: other_may_hold_function,
         } = other;
         let merged_owned = if self.sources.is_empty() && self.components.is_none() {
@@ -591,6 +709,7 @@ impl ReferenceProvenance {
         } else {
             self.owned_capability && other_owned
         };
+        self.record_retained_vectors(other_retained);
         if self.vector_site != other_vector_site {
             self.vector_site = None;
         }
@@ -953,6 +1072,12 @@ struct Checker {
     /// summary passes check their bodies, so a match/if expression result can
     /// still forward those sources after the branch scope is popped.
     expression_scheduling_origins: HashMap<*const Expr, Vec<usize>>,
+    /// True during speculative scheduling-only body walks used to converge
+    /// loop-carried parameter sources before checking the loop normally.
+    scheduling_prepass: bool,
+    /// Vector sites retained by futures already passed to `task::spawn` in the
+    /// current function, so a later write cannot hide a new local borrow.
+    spawned_future_vectors: Vec<Vec<OriginSite>>,
     /// Accumulator for the function or lambda body currently being checked.
     /// Every checked return value that contains a function value contributes
     /// its parameter origins here.
@@ -1052,6 +1177,8 @@ impl Checker {
             function_scheduling_calls: HashMap::default(),
             scheduling_origins: HashMap::default(),
             expression_scheduling_origins: HashMap::default(),
+            scheduling_prepass: false,
+            spawned_future_vectors: Vec::new(),
             current_capture_effect: CaptureEffect::default(),
             collecting_effects: false,
             nll: nll::NllState::default(),

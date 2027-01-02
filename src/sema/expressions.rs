@@ -28,6 +28,16 @@ impl Checker {
         !(is_std_intrinsic(name) && is_std_module(&self.module_context) && is_std_module(module))
     }
 
+    fn record_spawned_future(&mut self, argument: &Expr) {
+        if self.collecting_effects {
+            return;
+        }
+        let sites = self.expression_retained_vector_sites(argument);
+        if !sites.is_empty() {
+            self.spawned_future_vectors.push(sites);
+        }
+    }
+
     fn reject_spawn_local_borrow(&mut self, argument: &Expr, span: Span) -> Result<(), Diagnostic> {
         // Capture and scheduling summaries are not final during effect
         // collection, so a provenance-based rejection here must not abort the
@@ -331,22 +341,42 @@ impl Checker {
             .iter()
             .map(|argument| self.scheduling_expr_sources(argument))
             .collect();
-        self.function_scheduling_calls
-            .entry(self.current_function_owner.clone())
-            .or_default()
-            .push(SchedulingCall {
-                target: target.to_owned(),
-                arguments,
-            });
+        let argument_retained_vectors = args
+            .iter()
+            .map(|argument| self.expression_retained_vector_sites(argument))
+            .collect();
+        self.push_scheduling_call_with_vectors(target, arguments, argument_retained_vectors);
+    }
+
+    fn expression_retained_vector_sites(&mut self, expr: &Expr) -> Vec<OriginSite> {
+        self.reference_origin(expr)
+            .ok()
+            .flatten()
+            .map(|origin| origin.retained_vector_sites())
+            .unwrap_or_default()
     }
 
     fn push_scheduling_call(&mut self, target: &str, arguments: Vec<Vec<usize>>) {
+        let argument_retained_vectors = vec![Vec::new(); arguments.len()];
+        self.push_scheduling_call_with_vectors(target, arguments, argument_retained_vectors);
+    }
+
+    fn push_scheduling_call_with_vectors(
+        &mut self,
+        target: &str,
+        arguments: Vec<Vec<usize>>,
+        argument_retained_vectors: Vec<Vec<OriginSite>>,
+    ) {
+        if self.scheduling_prepass {
+            return;
+        }
         self.function_scheduling_calls
             .entry(self.current_function_owner.clone())
             .or_default()
             .push(SchedulingCall {
                 target: target.to_owned(),
                 arguments,
+                argument_retained_vectors,
             });
     }
 
@@ -425,6 +455,105 @@ impl Checker {
         let previous = binding.sources.clone();
         Self::extend_scheduling_sources(&mut binding.sources, sources.iter().copied());
         Some(previous)
+    }
+
+    fn fallback_binding_keys(scopes: &[HashMap<String, FallbackBinding>]) -> Vec<(usize, String)> {
+        scopes
+            .iter()
+            .enumerate()
+            .flat_map(|(scope_index, scope)| {
+                scope.keys().map(move |name| (scope_index, name.clone()))
+            })
+            .collect()
+    }
+
+    /// Run a fallback loop body repeatedly without recording calls until the
+    /// scheduling sources of every enclosing binding stop growing.
+    fn converge_fallback_block_silent(
+        &mut self,
+        body: &Block,
+        scopes: &mut Vec<HashMap<String, FallbackBinding>>,
+    ) {
+        let keys = Self::fallback_binding_keys(scopes);
+        let saved_prepass = self.scheduling_prepass;
+        self.scheduling_prepass = true;
+        loop {
+            let before: Vec<Vec<usize>> = keys
+                .iter()
+                .map(|(scope_index, name)| {
+                    scopes
+                        .get(*scope_index)
+                        .and_then(|scope| scope.get(name))
+                        .map(|binding| binding.sources.clone())
+                        .unwrap_or_default()
+                })
+                .collect();
+            let mut ignored = Vec::new();
+            self.collect_fallback_block(body, scopes, &mut ignored);
+            let changed = keys.iter().enumerate().any(|(index, (scope_index, name))| {
+                scopes
+                    .get(*scope_index)
+                    .and_then(|scope| scope.get(name))
+                    .map(|binding| &binding.sources)
+                    != Some(&before[index])
+            });
+            if !changed {
+                break;
+            }
+        }
+        self.scheduling_prepass = saved_prepass;
+    }
+
+    /// Preseed enclosing bindings with the fixed point of assignments in a
+    /// loop body before the normal semantic check records its call edges.
+    pub(super) fn converge_loop_scheduling(&mut self, body: &Block) {
+        if !self.collecting_effects {
+            return;
+        }
+        let keys = self
+            .scopes
+            .iter()
+            .enumerate()
+            .flat_map(|(scope_index, scope)| {
+                scope.keys().map(move |name| (scope_index, name.clone()))
+            })
+            .collect::<Vec<_>>();
+        let mut scopes: Vec<HashMap<String, FallbackBinding>> = self
+            .scopes
+            .iter()
+            .enumerate()
+            .map(|(scope_index, scope)| {
+                scope
+                    .iter()
+                    .map(|(name, ty)| {
+                        let key = (scope_index, name.clone());
+                        (
+                            name.clone(),
+                            FallbackBinding {
+                                sources: self
+                                    .scheduling_origins
+                                    .get(&key)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                ty: Some(*ty),
+                                vector_site: self
+                                    .reference_origins
+                                    .get(&key)
+                                    .and_then(|origin| origin.vector_site),
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        self.converge_fallback_block_silent(body, &mut scopes);
+        for (scope_index, name) in keys {
+            let Some(binding) = scopes.get(scope_index).and_then(|scope| scope.get(&name)) else {
+                continue;
+            };
+            let sources = binding.sources.clone();
+            self.extend_scheduling_origins_at(scope_index, &name, &sources);
+        }
     }
 
     fn collect_fallback_pattern_bindings(pattern: &MatchPattern, out: &mut Vec<String>) {
@@ -671,6 +800,7 @@ impl Checker {
                     }
                 }
                 Stmt::While { condition, body } => {
+                    self.converge_fallback_block_silent(body, scopes);
                     self.collect_fallback_expr(condition, scopes, out);
                     self.collect_fallback_block(body, scopes, out);
                 }
@@ -692,6 +822,7 @@ impl Checker {
                         },
                     );
                     scopes.push(loop_scope);
+                    self.converge_fallback_block_silent(body, scopes);
                     self.collect_fallback_block(body, scopes, out);
                     scopes.pop();
                 }
@@ -722,6 +853,7 @@ impl Checker {
                         },
                     );
                     scopes.push(loop_scope);
+                    self.converge_fallback_block_silent(body, scopes);
                     self.collect_fallback_block(body, scopes, out);
                     scopes.pop();
                 }
@@ -890,7 +1022,10 @@ impl Checker {
                     scopes.pop();
                 }
             }
-            Expr::Loop { body, .. } => self.collect_fallback_block(body, scopes, out),
+            Expr::Loop { body, .. } => {
+                self.converge_fallback_block_silent(body, scopes);
+                self.collect_fallback_block(body, scopes, out);
+            }
             Expr::Variant { payload, .. } => {
                 for value in payload.iter().flatten() {
                     self.collect_fallback_expr(value, scopes, out);
@@ -1771,7 +1906,9 @@ impl Checker {
                     )?;
                     let origin = self.component_origin(&args[1])?;
                     let scheduling_sources = self.scheduling_expr_sources(&args[1]);
-                    if !origin.sources.is_empty() {
+                    let carries_origin =
+                        !origin.sources.is_empty() || !origin.retained_vector_sites().is_empty();
+                    if carries_origin {
                         self.record_vector_push_origin(
                             &args[0],
                             origin,
@@ -1865,6 +2002,7 @@ impl Checker {
                     if name == "__std_task_spawn" {
                         self.record_scheduling_call(name, args);
                         self.reject_spawn_local_borrow(&args[0], span_of_expr(&args[0]))?;
+                        self.record_spawned_future(&args[0]);
                     } else if let Some(origin) = self.reference_origin(&args[0])? {
                         self.expression_reference_origins
                             .insert((span.file, span.line, span.column), origin);
@@ -2088,6 +2226,7 @@ impl Checker {
                     || function_name.starts_with("std::task::spawn::<")
                 {
                     self.reject_spawn_local_borrow(&args[0], *span)?;
+                    self.record_spawned_future(&args[0]);
                 }
                 self.validate_scheduling_call(&function_name, args, *span)?;
                 if is_async_call {
@@ -2683,6 +2822,7 @@ impl Checker {
                         continues: Vec::new(),
                     },
                 });
+                self.converge_loop_scheduling(body);
                 let body_result = self.check_block(body, self.current_return_type, false);
                 let mut context = self.loop_contexts.pop().expect("loop context exists");
                 let body_reachable = self.nll.current().is_some();
@@ -2825,6 +2965,7 @@ impl Checker {
                     self.record_scheduling_call("__std_task_spawn", std::slice::from_ref(arg));
                 }
                 self.reject_spawn_local_borrow(arg, span_of_expr(arg))?;
+                self.record_spawned_future(arg);
             }
         }
         let callee_effect = callee_origin
@@ -2870,6 +3011,9 @@ impl Checker {
             self.widen_argument_origin(&mut argument_origin);
             origin.extend(argument_origin);
         }
+        // Like future result origins, a function-bearing aggregate result has no
+        // component mapping from its argument positions; keep all sources flat.
+        origin.components = None;
         origin.map_places(|place| place.projections.push(BorrowProjection::Unknown));
         origin.clear_owned_capability();
         origin.vector_site = None;
@@ -2907,6 +3051,11 @@ impl Checker {
                 origin.extend(argument_origin);
             }
         }
+        // Capture summaries map parameter positions, not result fields, so an
+        // argument's component layout must not be projected as the call's
+        // result layout. Flattening keeps every source while avoiding bogus
+        // component matches (and misses) after the call boundary.
+        origin.components = None;
         origin.set_capture_effect(CaptureEffect::all());
         Ok(origin)
     }
@@ -3052,8 +3201,11 @@ impl Checker {
             }
         }
         let bound = self.bind_assignment_reference(pushed, span)?;
+        let sites = self.vector_retained_sites(scope, root, &destinations);
         self.record_vector_origins(&destinations, &bound);
         self.extend_scheduling_destinations(&destinations, scheduling_sources);
+        self.propagate_vector_write_scheduling(&sites, scheduling_sources);
+        self.propagate_vector_write_provenance(&sites, &bound, span)?;
         Ok(())
     }
 
@@ -3078,8 +3230,10 @@ impl Checker {
             matches!(vector, Expr::Variable(..)).then_some((scope, root)),
             ty,
         )?;
+        let sites = self.vector_retained_sites(scope, root, &destinations);
         self.extend_scheduling_origins_at(scope, root, sources);
         self.extend_scheduling_destinations(&destinations, sources);
+        self.propagate_vector_write_scheduling(&sites, sources);
         Ok(())
     }
 
@@ -3090,9 +3244,12 @@ impl Checker {
         root: &str,
         ty: ValueType,
         origin: &ReferenceProvenance,
+        span: Span,
     ) -> Result<(), Diagnostic> {
         let destinations = self.vector_alias_destinations(Some((scope, root)), ty)?;
+        let sites = self.vector_retained_sites(scope, root, &destinations);
         self.record_vector_origins(&destinations, origin);
+        self.propagate_vector_write_provenance(&sites, origin, span)?;
         Ok(())
     }
 
@@ -3108,7 +3265,136 @@ impl Checker {
         }
         self.extend_scheduling_origins_at(scope, root, sources);
         let destinations = self.vector_alias_destinations(Some((scope, root)), ty)?;
+        let sites = self.vector_retained_sites(scope, root, &destinations);
         self.extend_scheduling_destinations(&destinations, sources);
+        self.propagate_vector_write_scheduling(&sites, sources);
+        Ok(())
+    }
+
+    fn vector_retained_sites(
+        &self,
+        scope: usize,
+        root: &str,
+        destinations: &[(usize, String)],
+    ) -> Vec<OriginSite> {
+        let mut sites = Vec::new();
+        let mut add = |scope: usize, name: &str| {
+            let Some(site) = self.vector_site(scope, name) else {
+                return;
+            };
+            if !sites.contains(&site) {
+                sites.push(site);
+            }
+        };
+        add(scope, root);
+        for (scope_index, name) in destinations {
+            add(*scope_index, name);
+        }
+        sites
+    }
+
+    fn propagate_vector_write_scheduling(&mut self, sites: &[OriginSite], sources: &[usize]) {
+        if sites.is_empty() || sources.is_empty() || !self.collecting_effects {
+            return;
+        }
+        let keys: Vec<(usize, String)> = self
+            .scopes
+            .iter()
+            .enumerate()
+            .flat_map(|(scope_index, scope)| {
+                scope.keys().map(move |name| (scope_index, name.clone()))
+            })
+            .collect();
+        for (scope_index, name) in keys {
+            let retains = self
+                .reference_origins
+                .get(&(scope_index, name.clone()))
+                .is_some_and(|origin| origin.retains_any_vector_site(sites));
+            if retains {
+                self.extend_scheduling_origins_at(scope_index, &name, sources);
+            }
+        }
+        let owner = self.current_function_owner.clone();
+        if let Some(calls) = self.function_scheduling_calls.get_mut(&owner) {
+            for call in calls {
+                for (index, vectors) in call.argument_retained_vectors.iter().enumerate() {
+                    if vectors.iter().any(|site| sites.contains(site))
+                        && let Some(argument_sources) = call.arguments.get_mut(index)
+                    {
+                        Self::extend_scheduling_sources(argument_sources, sources.iter().copied());
+                    }
+                }
+            }
+        }
+    }
+
+    fn propagate_vector_write_provenance(
+        &mut self,
+        sites: &[OriginSite],
+        bound: &ReferenceProvenance,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if sites.is_empty() {
+            return Ok(());
+        }
+        let local_escape = bound.sources.iter().any(|source| {
+            matches!(
+                source,
+                ReferenceSource::Borrowed {
+                    place: BorrowPlace {
+                        root: BorrowRoot::Local { .. },
+                        ..
+                    },
+                    ..
+                }
+            )
+        });
+        if local_escape
+            && self
+                .spawned_future_vectors
+                .iter()
+                .any(|vectors| vectors.iter().any(|site| sites.contains(site)))
+        {
+            return Err(at(
+                span,
+                "cannot schedule a future that borrows a local binding",
+            ));
+        }
+        let keys: Vec<(usize, String)> = self
+            .scopes
+            .iter()
+            .enumerate()
+            .flat_map(|(scope_index, scope)| {
+                scope.keys().map(move |name| (scope_index, name.clone()))
+            })
+            .collect();
+        for (scope_index, name) in keys {
+            let key = (scope_index, name.clone());
+            let Some(mut updated) = self.reference_origins.get(&key).cloned() else {
+                continue;
+            };
+            if !updated.retains_any_vector_site(sites) {
+                continue;
+            }
+            if updated.extend_retained_vector_origins(sites, bound) {
+                self.reference_origins.insert(key, updated.clone());
+                self.nll_record_reference_binding(scope_index, &name, &updated);
+            }
+        }
+        let expression_keys: Vec<(Option<usize>, usize, usize)> = self
+            .expression_reference_origins
+            .iter()
+            .filter(|(_, origin)| origin.retains_any_vector_site(sites))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in expression_keys {
+            let Some(mut updated) = self.expression_reference_origins.get(&key).cloned() else {
+                continue;
+            };
+            if updated.extend_retained_vector_origins(sites, bound) {
+                self.expression_reference_origins.insert(key, updated);
+            }
+        }
         Ok(())
     }
 
@@ -3170,6 +3456,8 @@ impl Checker {
                 .unwrap_or_default();
             combined.include_sources(origin.sources.iter().cloned());
             combined.may_hold_function |= origin.may_hold_function;
+            let retained = origin.retained_vector_sites();
+            combined.record_retained_vectors(retained);
             if let Some(effect) = origin.capture_effect.clone() {
                 combined.capture_effect = Some(match combined.capture_effect.take() {
                     Some(current) => current.merge(effect),

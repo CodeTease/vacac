@@ -669,7 +669,8 @@ impl Checker {
         let resolved = self.resolve_type(ty, span).ok()?;
         let has_references = self.type_has_references(resolved).ok()?;
         let may_yield_function = self.type_may_yield_function(resolved).ok()?;
-        if !has_references && !may_yield_function {
+        let contains_future = self.type_contains_future(resolved).ok()?;
+        if !has_references && !may_yield_function && !contains_future {
             return Some(ReferenceProvenance::function_free());
         }
         if *budget == 0 {
@@ -969,7 +970,8 @@ impl Checker {
         let resolved = self.resolve_type(ty, span).ok()?;
         let has_references = self.type_has_references(resolved).ok()?;
         let may_yield_function = self.type_may_yield_function(resolved).ok()?;
-        if !has_references && !may_yield_function {
+        let contains_future = self.type_contains_future(resolved).ok()?;
+        if !has_references && !may_yield_function && !contains_future {
             return Some(ReferenceProvenance::function_free());
         }
         let mut sources = Vec::new();
@@ -1015,7 +1017,8 @@ impl Checker {
         let resolved = self.resolve_type(ty, span).ok()?;
         let has_references = self.type_has_references(resolved).ok()?;
         let may_yield_function = self.type_may_yield_function(resolved).ok()?;
-        if !has_references && !may_yield_function {
+        let contains_future = self.type_contains_future(resolved).ok()?;
+        if !has_references && !may_yield_function && !contains_future {
             return Some(());
         }
         let mut push_source = |lifetime: Option<String>| {

@@ -989,12 +989,34 @@ void vaca_native_job_release(void *handle) {
     if (job == NULL) {
         return;
     }
+    Task *woken_head = NULL;
+    Task *woken_tail = NULL;
     pthread_mutex_lock(&native_lock);
     job->released = 1;
     if (job->state == NATIVE_FINISHED) {
+        Task *waiter = job->waiters;
+        job->waiters = NULL;
+        while (waiter != NULL) {
+            Task *next = waiter->next_waiter;
+            waiter->next_waiter = NULL;
+            if (woken_tail != NULL) {
+                woken_tail->next_waiter = waiter;
+            } else {
+                woken_head = waiter;
+            }
+            woken_tail = waiter;
+            --waiting_native_tasks;
+            waiter = next;
+        }
         free_native_job(job);
     }
     pthread_mutex_unlock(&native_lock);
+    while (woken_head != NULL) {
+        Task *next = woken_head->next_waiter;
+        woken_head->next_waiter = NULL;
+        enqueue_task(woken_head);
+        woken_head = next;
+    }
 }
 
 void vaca_native_job_wait(void *handle) {
