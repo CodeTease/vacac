@@ -463,6 +463,10 @@ impl<'ctx> Codegen<'ctx> {
         self.builder
             .build_call(thread_shutdown, &[], "")
             .map_err(|e| e.to_string())?;
+        let process_shutdown = self.task_runtime("vaca_task_process_shutdown")?;
+        self.builder
+            .build_call(process_shutdown, &[], "")
+            .map_err(|e| e.to_string())?;
         if self.precise_gc {
             self.builder
                 .build_call(self.gc_runtime("vaca_gc_finish"), &[], "")

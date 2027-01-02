@@ -1286,8 +1286,22 @@ void vaca_gc_finish(void) {
 }
 
 _Noreturn void vaca_gc_exit(int status) {
-    /* Process exit and traps abandon the generated stack. No scanner runs. */
+    /* Process exit and traps abandon the generated stack. No scanner runs. A
+     * worker cannot drain the shared heap while main or another mutator might
+     * still be joining or executing; the OS reclaims it after process exit. */
     frames = NULL;
+    pthread_mutex_lock(&mutator_lock);
+    int multiple_mutators = 0;
+    for (Mutator *mutator = mutators; mutator; mutator = mutator->next) {
+        if (mutator != current_mutator) {
+            multiple_mutators = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&mutator_lock);
+    if (multiple_mutators) {
+        exit(status);
+    }
     vaca_gc_finish();
     exit(status);
 }

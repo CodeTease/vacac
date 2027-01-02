@@ -2,6 +2,7 @@
  * Native async workers remain a separate, non-Vaca facility. */
 #define _POSIX_C_SOURCE 200809L
 #include "vaca_threads.h"
+#include "vaca_concurrency.h"
 
 #include <pthread.h>
 #include <sched.h>
@@ -122,7 +123,15 @@ static void *thread_trampoline(void *argument) {
     if (gc_api_complete()) {
         vaca_gc_mutator_attach();
     }
+    if (vaca_task_init_current() != 0) {
+        fputs("vaca_thread_start: cannot initialize the worker executor\n", stderr);
+        exit(1);
+    }
     control->entry(control->environment, control, control->result);
+    if (vaca_task_shutdown() != 0) {
+        fputs("vaca_thread_start: cannot drain the worker executor\n", stderr);
+        exit(1);
+    }
 
     state_lock(state);
     state->ready = 1;

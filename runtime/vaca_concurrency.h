@@ -43,6 +43,7 @@ typedef struct VacaFuture {
     void (*entry)(void *environment, void *future);
     void *environment;
     void *native_task;
+    void *owner;
     int64_t state;
 } VacaFuture;
 
@@ -73,6 +74,10 @@ int vaca_task_init(pthread_t owner);
 /* Initialize the executor for the calling thread without exposing pthread_t to
  * generated code. Equivalent to vaca_task_init(pthread_self()). */
 int vaca_task_init_current(void);
+
+/* Opaque identity of the calling executor, used to reject cross-thread Future
+ * scheduling and result access. NULL outside an initialized Vaca thread. */
+void *vaca_task_owner(void);
 
 /*
  * Allocate a 256 KiB stack with an mmap guard region and ucontext for a Cold
@@ -160,6 +165,10 @@ void vaca_task_sleep_millis(int64_t milliseconds);
  * stacks. No worker or coroutine remains after a successful shutdown.
  */
 int vaca_task_shutdown(void);
+
+/* Shut down the process-wide native worker pool after every Vaca executor has
+ * been drained. Called by the generated entry wrapper before GC finalization. */
+int vaca_task_process_shutdown(void);
 
 /* Native callback failure/sentinel values. A callback may itself return any
  * nonzero status, including these values; native_job_ready distinguishes a

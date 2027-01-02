@@ -140,6 +140,34 @@ fn vaca_threads_execute_in_parallel() {
 }
 
 #[test]
+fn spawned_threads_run_independent_async_executors() {
+    assert_success(
+        r#"
+        use std::thread;
+        use std::task;
+        use std::gc;
+
+        async fn answer() -> str {
+            const text = "async:" + "managed";
+            await task::yield_now();
+            gc::collect();
+            text
+        }
+
+        fn main() -> i64 {
+            const first = thread::spawn(fn() -> str { task::block_on(answer()) });
+            const second = thread::spawn(fn() -> str { task::block_on(answer()) });
+            println(thread::join(first));
+            println(thread::join(second));
+            0
+        }
+    "#,
+        "threads-async-executors",
+        "async:managed\nasync:managed\n",
+    );
+}
+
+#[test]
 fn threaded_allocation_churn_survives_gc_at_o0_and_o3() {
     let source = include_str!("gc/threads.vca");
     for optimization in ["-O0", "-O3"] {
@@ -153,6 +181,31 @@ fn threaded_allocation_churn_survives_gc_at_o0_and_o3() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "160\n160\n");
         let _ = fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn futures_cannot_migrate_between_vaca_threads() {
+    let (dir, output) = run_compiler_with_args(
+        r#"
+        use std::thread;
+        use std::task;
+        async fn answer() -> i64 { 42 }
+        fn main() -> i64 {
+            const future = answer();
+            const worker = thread::spawn(fn() -> i64 { task::block_on(future) });
+            thread::join(worker)
+        }
+    "#,
+        "threads-future-owner",
+        &["--run"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("another executor"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

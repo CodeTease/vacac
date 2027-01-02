@@ -62,8 +62,8 @@ int main(void) {
         return 2;
     }
 
-    VacaFuture waiter = {waiter_entry, &context, NULL, VACA_TASK_COLD};
-    VacaFuture releaser = {release_entry, &context, NULL, VACA_TASK_COLD};
+    VacaFuture waiter = {waiter_entry, &context, NULL, NULL, VACA_TASK_COLD};
+    VacaFuture releaser = {release_entry, &context, NULL, NULL, VACA_TASK_COLD};
     if (vaca_task_spawn(&waiter) != 0) {
         return 3;
     }
