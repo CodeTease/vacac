@@ -11,7 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    for path in ["runtime/gc.c", "runtime/stdlib.c", "runtime/vaca_gc.h"] {
+    for path in [
+        "runtime/gc.c",
+        "runtime/stdlib.c",
+        "runtime/concurrency.c",
+        "runtime/vaca_gc.h",
+        "runtime/vaca_concurrency.h",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
 
@@ -29,10 +35,12 @@ fn main() {
         .include("runtime")
         .file("runtime/gc.c")
         .file("runtime/stdlib.c")
+        .file("runtime/concurrency.c")
+        .flag_if_supported("-pthread")
         .compile_intermediates();
 
-    let [gc, stdlib] = objects.as_slice() else {
-        panic!("expected two C runtime objects, got {}", objects.len());
+    let [gc, stdlib, concurrency] = objects.as_slice() else {
+        panic!("expected three C runtime objects, got {}", objects.len());
     };
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"));
@@ -41,6 +49,8 @@ fn main() {
     fs::copy(stdlib, out_dir.join("vaca_stdlib.o")).unwrap_or_else(|error| {
         panic!("could not copy the standard-library runtime object: {error}")
     });
+    fs::copy(concurrency, out_dir.join("vaca_concurrency.o"))
+        .unwrap_or_else(|error| panic!("could not copy the concurrency runtime object: {error}"));
 
     // Generate build metadata for --version output.
     generate_build_info(&out_dir);

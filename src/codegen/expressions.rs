@@ -746,6 +746,23 @@ impl<'ctx> Codegen<'ctx> {
                 let callee = self.emit_expression(callee)?;
                 self.emit_indirect_call(callee, args, *span)
             }
+            Expr::Await { value, span } => {
+                let future = self.emit_expression(value)?;
+                match future.ty {
+                    ValueType::Future(index) => {
+                        let result = self.future_types[index];
+                        self.emit_await(&future, result)
+                    }
+                    ValueType::NativeTask(index) => {
+                        let result = self.native_task_types[index];
+                        self.emit_native_await(&future, result, *span)
+                    }
+                    _ => Err(Diagnostic::at(
+                        codegen_span_of_expr(value).into(),
+                        "await requires a Future<T> or NativeTask<T> value",
+                    )),
+                }
+            }
             Expr::Lambda {
                 params,
                 return_type,
@@ -756,6 +773,7 @@ impl<'ctx> Codegen<'ctx> {
                 self.next_lambda_id += 1;
                 let name = format!("vaca.lambda.{lambda_id}");
                 let synthetic = Function {
+                    is_async: false,
                     name: name.clone(),
                     generic_params: Vec::new(),
                     lifetime_params: Vec::new(),

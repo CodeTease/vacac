@@ -289,6 +289,83 @@ impl Specializer {
 
     pub(super) fn normalize_type(
         &mut self,
+        mut ty: Type,
+        substitutions: &Substitution,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        // Keep long linear wrapper chains off the Rust call stack. The
+        // specialization-limit test deliberately reaches a deep Vec<Vec<...>>
+        // chain, and debug frames for this large function otherwise overflow
+        // an 8 MiB main-thread stack before the 512-instance diagnostic.
+        #[derive(Clone)]
+        enum Wrapper {
+            Array(u32),
+            Vector,
+            Weak,
+            Future,
+            NativeTask,
+            Reference(Option<String>),
+            MutableReference(Option<String>),
+            RawPointer(bool),
+        }
+        let mut wrappers = Vec::new();
+        loop {
+            match ty {
+                Type::Array(element, length) => {
+                    wrappers.push(Wrapper::Array(length));
+                    ty = *element;
+                }
+                Type::Vector(element) => {
+                    wrappers.push(Wrapper::Vector);
+                    ty = *element;
+                }
+                Type::Weak(element) => {
+                    wrappers.push(Wrapper::Weak);
+                    ty = *element;
+                }
+                Type::Future(element) => {
+                    wrappers.push(Wrapper::Future);
+                    ty = *element;
+                }
+                Type::NativeTask(element) => {
+                    wrappers.push(Wrapper::NativeTask);
+                    ty = *element;
+                }
+                Type::Reference(element, lifetime) => {
+                    wrappers.push(Wrapper::Reference(lifetime));
+                    ty = *element;
+                }
+                Type::MutableReference(element, lifetime) => {
+                    wrappers.push(Wrapper::MutableReference(lifetime));
+                    ty = *element;
+                }
+                Type::RawPointer(element, mutable) => {
+                    wrappers.push(Wrapper::RawPointer(mutable));
+                    ty = *element;
+                }
+                _ => break,
+            }
+        }
+        let mut normalized = self.normalize_type_leaf(ty, substitutions, span)?;
+        for wrapper in wrappers.into_iter().rev() {
+            normalized = match wrapper {
+                Wrapper::Array(length) => Type::Array(Box::new(normalized), length),
+                Wrapper::Vector => Type::Vector(Box::new(normalized)),
+                Wrapper::Weak => Type::Weak(Box::new(normalized)),
+                Wrapper::Future => Type::Future(Box::new(normalized)),
+                Wrapper::NativeTask => Type::NativeTask(Box::new(normalized)),
+                Wrapper::Reference(lifetime) => Type::Reference(Box::new(normalized), lifetime),
+                Wrapper::MutableReference(lifetime) => {
+                    Type::MutableReference(Box::new(normalized), lifetime)
+                }
+                Wrapper::RawPointer(mutable) => Type::RawPointer(Box::new(normalized), mutable),
+            };
+        }
+        Ok(normalized)
+    }
+
+    fn normalize_type_leaf(
+        &mut self,
         ty: Type,
         substitutions: &Substitution,
         span: Span,
@@ -411,6 +488,16 @@ impl Specializer {
                 substitutions,
                 span,
             )?)),
+            Type::Future(element) => Type::Future(Box::new(self.normalize_type(
+                *element,
+                substitutions,
+                span,
+            )?)),
+            Type::NativeTask(element) => Type::NativeTask(Box::new(self.normalize_type(
+                *element,
+                substitutions,
+                span,
+            )?)),
             Type::Reference(element, lifetime) => Type::Reference(
                 Box::new(self.normalize_type(*element, substitutions, span)?),
                 lifetime,
@@ -466,6 +553,12 @@ impl Specializer {
                 self.substitute_known_type(element, substitutions)?,
             )),
             Type::Weak(element) => Type::Weak(Box::new(
+                self.substitute_known_type(element, substitutions)?,
+            )),
+            Type::Future(element) => Type::Future(Box::new(
+                self.substitute_known_type(element, substitutions)?,
+            )),
+            Type::NativeTask(element) => Type::NativeTask(Box::new(
                 self.substitute_known_type(element, substitutions)?,
             )),
             Type::Reference(element, lifetime) => Type::Reference(
@@ -657,7 +750,7 @@ impl Specializer {
                     .iter()
                     .map(|param| param.ty.clone())
                     .collect(),
-                concrete.return_type.clone(),
+                public_return_type(&concrete),
             ),
         );
         self.function_queue.push_back(PendingFunction {

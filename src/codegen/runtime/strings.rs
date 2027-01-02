@@ -365,6 +365,41 @@ impl<'ctx> Codegen<'ctx> {
                 )
                 .map_err(|e| e.to_string())?;
         }
+        let task_init = self.task_runtime("vaca_task_init_current")?;
+        let task_status = self
+            .builder
+            .build_call(task_init, &[], "task.init.status")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("task runtime initialization returned void")?
+            .into_int_value();
+        let init_failed = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::NE,
+                task_status,
+                self.context.i32_type().const_zero(),
+                "task.init.failed",
+            )
+            .map_err(|e| e.to_string())?;
+        let init_trap = self.context.append_basic_block(wrapper, "task.init.trap");
+        let init_ready = self.context.append_basic_block(wrapper, "task.init.ready");
+        self.builder
+            .build_conditional_branch(init_failed, init_trap, init_ready)
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(init_trap);
+        self.builder
+            .build_call(
+                self.runtime_exit_function(),
+                &[self.context.i32_type().const_int(1, false).into()],
+                "",
+            )
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(init_ready);
         let result = self
             .builder
             .build_call(vaca_main, &[], "vaca_result")
@@ -373,6 +408,45 @@ impl<'ctx> Codegen<'ctx> {
             .basic()
             .ok_or("internal error: Vaca main returned void")?
             .into_int_value();
+        let task_shutdown = self.task_runtime("vaca_task_shutdown")?;
+        let shutdown_status = self
+            .builder
+            .build_call(task_shutdown, &[], "task.shutdown.status")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("task runtime shutdown returned void")?
+            .into_int_value();
+        let shutdown_failed = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::NE,
+                shutdown_status,
+                self.context.i32_type().const_zero(),
+                "task.shutdown.failed",
+            )
+            .map_err(|e| e.to_string())?;
+        let shutdown_trap = self
+            .context
+            .append_basic_block(wrapper, "task.shutdown.trap");
+        let shutdown_ready = self
+            .context
+            .append_basic_block(wrapper, "task.shutdown.ready");
+        self.builder
+            .build_conditional_branch(shutdown_failed, shutdown_trap, shutdown_ready)
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(shutdown_trap);
+        self.builder
+            .build_call(
+                self.runtime_exit_function(),
+                &[self.context.i32_type().const_int(1, false).into()],
+                "",
+            )
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unreachable()
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(shutdown_ready);
         if self.precise_gc {
             self.builder
                 .build_call(self.gc_runtime("vaca_gc_finish"), &[], "")

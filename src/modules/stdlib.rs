@@ -25,6 +25,7 @@ pub(super) fn files() -> Vec<(PathBuf, &'static str)> {
         ("random.vca", include_str!("../../stdlib/std/random.vca")),
         ("debug.vca", include_str!("../../stdlib/std/debug.vca")),
         ("gc.vca", include_str!("../../stdlib/std/gc.vca")),
+        ("task.vca", include_str!("../../stdlib/std/task.vca")),
         ("mod.vca", include_str!("../../stdlib/std/mod.vca")),
     ]
     .into_iter()

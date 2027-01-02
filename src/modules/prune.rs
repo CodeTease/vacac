@@ -18,6 +18,8 @@ fn type_mentions_std(ty: &Type, names: &HashSet<&str>) -> bool {
         | Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::Weak(element)
+        | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::RawPointer(element, _) => type_mentions_std(element, names),
         Type::Tuple(elements) => elements
             .iter()
@@ -703,9 +705,10 @@ fn walk_expr(expression: &Expr, visit: &mut impl FnMut(NameRef<'_>)) {
             walk_expr(array, visit);
             walk_expr(index, visit);
         }
-        Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
-            walk_expr(value, visit)
-        }
+        Expr::Field { value, .. }
+        | Expr::Unary { value, .. }
+        | Expr::Await { value, .. }
+        | Expr::Try { value, .. } => walk_expr(value, visit),
         Expr::Struct { fields, .. } => {
             for (_, value, _) in fields {
                 walk_expr(value, visit);

@@ -44,6 +44,81 @@ Form pointers to local or global storage with `&raw const place` or `&raw mut pl
 
 Dereferencing a raw pointer, including one returned by C, has **no runtime validity, lifetime, or alignment check**. Vaca's struct, enum, vector, and closure layouts are not a promised C ABI. Pass scalar subplaces when C needs typed access, and use pointers to other Vaca values only as opaque handles.
 
+## Native async jobs
+
+Declare a worker callback with the explicit `async_native` modifier:
+
+```vaca
+use std::task;
+
+async_native extern "C" fn parallel_double(value: i64) -> i64;
+
+async fn run() -> i64 {
+    const first = parallel_double(20);
+    const second = parallel_double(21);
+    await first + await second - 82
+}
+
+fn main() -> i64 { task::block_on(run()) }
+```
+
+Calling an `async_native` declaration returns `NativeTask<T>` rather than invoking
+C synchronously. Awaiting it is valid only in an async function; the executor
+parks the task until the callback completes and wakes it through the native
+completion signal. Repeated awaits return a memoized result. A nonzero callback
+status, missing result, or wrong result size terminates the process with status
+1. Worker threads are created lazily on the first native job submission.
+
+Parameters may be `i64`, `f32`, `f64`, or `bool`; results may also be `unit`.
+There are at most eight parameters. Managed strings, vectors, aggregates,
+references, raw pointers, closures, futures, and weak handles cannot cross this
+boundary. The Vaca side packs arguments in declaration order into a packed C
+struct and the runtime copies those bytes before submission returns. The C
+symbol must have this worker-callback signature, **not** the ordinary scalar FFI
+signature:
+
+```c
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct __attribute__((packed)) {
+    int64_t value;
+} DoubleInput;
+
+void *parallel_double(const void *input, size_t input_size,
+                      size_t *output_size, int *status) {
+    if (input_size != sizeof(DoubleInput)) {
+        *status = 2;
+        return NULL;
+    }
+    DoubleInput *output = malloc(sizeof(*output));
+    if (output == NULL) {
+        *status = 3;
+        return NULL;
+    }
+    output->value = ((const DoubleInput *)input)->value * 2;
+    *output_size = sizeof(*output);
+    *status = 0;
+    return output;
+}
+```
+
+Multiple parameters form one `__attribute__((packed))` struct in declaration
+order. A non-unit result is a `malloc`-allocated buffer containing exactly the
+result scalar in its native representation (`int64_t`, `float`, `double`, or
+`bool`/`_Bool`), with the corresponding byte size. A unit result returns `NULL`.
+The runtime owns returned output after the callback returns and frees it unless
+Vaca first takes ownership while materializing the result. Set `*status` to zero
+on success and nonzero on failure.
+
+The callback executes on a native worker thread. It must eventually return and
+must not enter Vaca, call Vaca/GC/task APIs, access Vaca managed storage or
+globals, or retain its input pointer. Additional native shared state needs its
+own synchronization. `NativeTask<T>` handles are executor-local and are not a
+general `Send` type. Link callback objects normally with `--link-object`; the
+compiler supplies the worker runtime and pthread link flags.
+
 ## Precise GC
 
 With the default precise collector (also selectable with `--gc=precise`),

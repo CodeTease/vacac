@@ -71,8 +71,10 @@ impl Checker {
             origin.extend(other);
         }
         let has_references = self.type_has_references(ty)?;
+        let tracks_hidden_origin =
+            self.type_contains_function(ty)? || self.type_contains_future(ty)?;
         if !has_references
-            && (!self.type_contains_function(ty)?
+            && (!tracks_hidden_origin
                 || (origin.sources.is_empty() && origin.capture_effect.is_none()))
         {
             return Ok(());
@@ -114,13 +116,10 @@ impl Checker {
                 }
                 if let Some(function_name) = self.find_function_name(name)
                     && let Some(signature) = self.signatures.get(&function_name).cloned()
-                    && self.type_contains_function(signature.return_type)?
+                    && (self.type_contains_function(signature.return_type)?
+                        || self.type_contains_future(signature.return_type)?)
                 {
-                    let effect = self
-                        .function_capture_effects
-                        .get(&function_name)
-                        .cloned()
-                        .unwrap_or(CaptureEffect::all());
+                    let effect = self.function_reference_effect(&function_name, &signature);
                     return Ok(Some(
                         ReferenceProvenance::default().with_capture_effect(effect),
                     ));
@@ -233,6 +232,9 @@ impl Checker {
                     origin.extend(self.component_origin(&args[1])?);
                     return Ok(Some(origin));
                 }
+                if name == "__std_task_block_on" && args.len() == 1 {
+                    return self.reference_origin(&args[0]);
+                }
                 let Some(name) = self.find_function_name(name) else {
                     return Ok(None);
                 };
@@ -240,6 +242,12 @@ impl Checker {
                     return Ok(None);
                 };
                 if signature.return_lifetime.is_none() {
+                    if self.type_contains_future(signature.return_type)? {
+                        return Ok(self
+                            .expression_reference_origins
+                            .get(&(span.file, span.line, span.column))
+                            .cloned());
+                    }
                     if !self.type_has_references(signature.return_type)? {
                         if self.type_contains_function(signature.return_type)? {
                             let effect = self
@@ -317,6 +325,7 @@ impl Checker {
             }
             Expr::If { span, .. }
             | Expr::Match { span, .. }
+            | Expr::Await { span, .. }
             | Expr::Try { span, .. }
             | Expr::Lambda { span, .. }
             | Expr::CallValue { span, .. }
@@ -660,7 +669,8 @@ impl Checker {
         let resolved = self.resolve_type(ty, span).ok()?;
         let has_references = self.type_has_references(resolved).ok()?;
         let may_yield_function = self.type_may_yield_function(resolved).ok()?;
-        if !has_references && !may_yield_function {
+        let contains_future = self.type_contains_future(resolved).ok()?;
+        if !has_references && !may_yield_function && !contains_future {
             return Some(ReferenceProvenance::function_free());
         }
         if *budget == 0 {
@@ -927,7 +937,7 @@ impl Checker {
                     None
                 }
             }
-            Type::Function(_, _) | Type::Weak(_) | Type::Vector(_) => {
+            Type::Function(_, _) | Type::Weak(_) | Type::Future(_) | Type::Vector(_) => {
                 let mut origin = ReferenceProvenance {
                     sources: vec![ReferenceSource::Parameter {
                         index,
@@ -960,7 +970,8 @@ impl Checker {
         let resolved = self.resolve_type(ty, span).ok()?;
         let has_references = self.type_has_references(resolved).ok()?;
         let may_yield_function = self.type_may_yield_function(resolved).ok()?;
-        if !has_references && !may_yield_function {
+        let contains_future = self.type_contains_future(resolved).ok()?;
+        if !has_references && !may_yield_function && !contains_future {
             return Some(ReferenceProvenance::function_free());
         }
         let mut sources = Vec::new();
@@ -1006,7 +1017,8 @@ impl Checker {
         let resolved = self.resolve_type(ty, span).ok()?;
         let has_references = self.type_has_references(resolved).ok()?;
         let may_yield_function = self.type_may_yield_function(resolved).ok()?;
-        if !has_references && !may_yield_function {
+        let contains_future = self.type_contains_future(resolved).ok()?;
+        if !has_references && !may_yield_function && !contains_future {
             return Some(());
         }
         let mut push_source = |lifetime: Option<String>| {
@@ -1045,7 +1057,7 @@ impl Checker {
                 *may_hold_function |= may_yield_function;
                 Some(())
             }
-            Type::Function(_, _) | Type::Weak(_) | Type::Vector(_) => {
+            Type::Function(_, _) | Type::Weak(_) | Type::Future(_) | Type::Vector(_) => {
                 push_source(enclosing_lifetime.map(str::to_owned));
                 *may_hold_function |= may_yield_function;
                 Some(())
@@ -1421,7 +1433,8 @@ impl Checker {
         );
         let may_yield_function = self.type_may_yield_function(target_type)?;
         let has_references = self.type_has_references(target_type)?;
-        if !may_yield_function && !has_references {
+        let contains_future = self.type_contains_future(target_type)?;
+        if !may_yield_function && !has_references && !contains_future {
             self.expression_reference_origins
                 .remove(&(span.file, span.line, span.column));
             return Ok(());
@@ -1477,7 +1490,8 @@ impl Checker {
                 };
                 let has_references = self.type_has_references(target)?;
                 let may_yield_function = self.type_may_yield_function(target)?;
-                if !has_references && !may_yield_function {
+                let contains_future = self.type_contains_future(target)?;
+                if !contains_future && !has_references && !may_yield_function {
                     return Ok(ReferenceProvenance::function_free());
                 }
                 // A reference-bearing component that can never hand out a
@@ -1506,7 +1520,9 @@ impl Checker {
         expr: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        if self.type_contains_function(self.current_return_type)? {
+        if self.type_contains_function(self.current_return_type)?
+            || self.type_contains_future(self.current_return_type)?
+        {
             self.record_return_capture_effect(expr)?;
         }
         if self.collecting_effects {
@@ -1689,7 +1705,9 @@ impl Checker {
             let Some(origin) = origin else {
                 return Ok(());
             };
-            if origin.sources.is_empty() || !self.type_contains_function(ty)? {
+            if origin.sources.is_empty()
+                || (!self.type_contains_function(ty)? && !self.type_contains_future(ty)?)
+            {
                 return Ok(());
             }
         }
@@ -1731,7 +1749,7 @@ impl Checker {
         ty: ValueType,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        if self.type_contains_function(ty)?
+        if (self.type_contains_function(ty)? || self.type_contains_future(ty)?)
             && let Some(origin) = origin
         {
             self.record_capture_effect_origin(origin);
@@ -1873,6 +1891,14 @@ impl Checker {
                     ));
                 }
                 self.mutable_reference_type(element)
+            }
+            Type::Future(element) => {
+                let payload = self.resolve_type(element, span)?;
+                self.future_type(payload)
+            }
+            Type::NativeTask(element) => {
+                let payload = self.resolve_type(element, span)?;
+                self.native_task_type(payload)
             }
             Type::Weak(element) => {
                 let element = self.resolve_type(element, span)?;
@@ -2076,6 +2102,15 @@ impl Checker {
             ValueType::Weak(index) => {
                 format!("Weak<{}>", self.type_name(self.weak_types[index]))
             }
+            ValueType::Future(index) => {
+                format!("Future<{}>", self.type_name(self.future_types[index]))
+            }
+            ValueType::NativeTask(index) => {
+                format!(
+                    "NativeTask<{}>",
+                    self.type_name(self.native_task_types[index])
+                )
+            }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 format!(
@@ -2149,6 +2184,15 @@ impl Checker {
             }
             ArrayElementType::Weak(index) => {
                 format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
+            ArrayElementType::Future(index) => {
+                format!("Future<{}>", self.type_name(self.future_types[index]))
+            }
+            ArrayElementType::NativeTask(index) => {
+                format!(
+                    "NativeTask<{}>",
+                    self.type_name(self.native_task_types[index])
+                )
             }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
@@ -2272,6 +2316,18 @@ impl Checker {
                 };
                 ArrayElementType::Weak(index)
             }
+            Type::Future(_) => {
+                let ValueType::Future(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                ArrayElementType::Future(index)
+            }
+            Type::NativeTask(_) => {
+                let ValueType::NativeTask(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                ArrayElementType::NativeTask(index)
+            }
             Type::RawPointer(element, mutable) => {
                 let ValueType::RawPointer(index) =
                     self.resolve_type(&Type::RawPointer(element.clone(), *mutable), span)?
@@ -2322,6 +2378,7 @@ impl Checker {
         match ty {
             ValueType::Reference(_) => return Ok((true, false)),
             ValueType::MutableReference(_) => return Ok((false, true)),
+            ValueType::Future(index) => return self.type_reference_kinds(self.future_types[index]),
             ValueType::I64
             | ValueType::F32
             | ValueType::F64
@@ -2330,6 +2387,7 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Weak(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => return Ok((false, false)),
             ValueType::Array(_)
             | ValueType::Vector(_)
@@ -2358,6 +2416,82 @@ impl Checker {
         Ok(kinds.0 || kinds.1)
     }
 
+    pub(super) fn type_contains_future(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
+        let mut visited = crate::collections::HashSet::default();
+        self.type_contains_future_inner(ty, &mut visited)
+    }
+
+    fn type_contains_future_inner(
+        &mut self,
+        ty: ValueType,
+        visited: &mut crate::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        if matches!(ty, ValueType::Future(_)) {
+            return Ok(true);
+        }
+        if !matches!(
+            ty,
+            ValueType::Array(_)
+                | ValueType::Vector(_)
+                | ValueType::Tuple(_)
+                | ValueType::Struct(_)
+                | ValueType::Enum(_)
+        ) {
+            return Ok(false);
+        }
+        if !visited.insert(ty) {
+            return Ok(false);
+        }
+        match ty {
+            ValueType::Array(index) => {
+                self.element_contains_future(self.array_shapes[index].element, visited)
+            }
+            ValueType::Vector(index) => {
+                self.element_contains_future(self.vector_shapes[index].element, visited)
+            }
+            ValueType::Tuple(index) => {
+                for element in self.tuple_shapes[index].clone() {
+                    if self.type_contains_future_inner(element, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Struct(index) => {
+                for field in self.structs[index].fields.clone() {
+                    let field_type = self.resolve_type(&field.ty, field.span)?;
+                    if self.type_contains_future_inner(field_type, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            ValueType::Enum(index) => {
+                for variant in self.enums[index].variants.clone() {
+                    for payload in variant.payload {
+                        let payload_type = self.resolve_type(&payload, variant.span)?;
+                        if self.type_contains_future_inner(payload_type, visited)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn element_contains_future(
+        &mut self,
+        element: ArrayElementType,
+        visited: &mut crate::collections::HashSet<ValueType>,
+    ) -> Result<bool, Diagnostic> {
+        match element {
+            ArrayElementType::Future(_) => Ok(true),
+            _ => self.type_contains_future_inner(ValueType::from(element), visited),
+        }
+    }
+
     pub(super) fn type_has_mutable_references(
         &mut self,
         ty: ValueType,
@@ -2368,6 +2502,9 @@ impl Checker {
     pub(super) fn type_contains_function(&mut self, ty: ValueType) -> Result<bool, Diagnostic> {
         match ty {
             ValueType::Function(_) => return Ok(true),
+            ValueType::Future(index) => {
+                return self.type_contains_function(self.future_types[index]);
+            }
             ValueType::I64
             | ValueType::F32
             | ValueType::F64
@@ -2377,6 +2514,7 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => return Ok(false),
             ValueType::Array(_)
             | ValueType::Vector(_)
@@ -2494,6 +2632,8 @@ impl Checker {
             | ValueType::Str
             | ValueType::Unit
             | ValueType::Function(_)
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::RawPointer(_) => Ok(false),
@@ -2519,6 +2659,7 @@ impl Checker {
         }
         match ty {
             ValueType::Function(_) => Ok(true),
+            ValueType::Future(index) => self.type_function_flags(self.future_types[index], visited),
             ValueType::Array(index) => {
                 self.element_contains_function(self.array_shapes[index].element, visited)
             }
@@ -2562,6 +2703,7 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
     }
@@ -2588,6 +2730,9 @@ impl Checker {
         match ty {
             ValueType::Reference(_) => Ok((true, false)),
             ValueType::MutableReference(_) => Ok((false, true)),
+            ValueType::Future(index) => {
+                self.type_reference_flags(self.future_types[index], visited)
+            }
             ValueType::Array(index) => {
                 self.element_reference_flags(self.array_shapes[index].element, visited)
             }
@@ -2631,6 +2776,7 @@ impl Checker {
             | ValueType::Unit
             | ValueType::Function(_)
             | ValueType::Weak(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok((false, false)),
         }
     }
@@ -2656,9 +2802,11 @@ impl Checker {
                 }
                 flags
             }
-            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
-                self.type_reference_flags_in_type(element, visited)
-            }
+            Type::Array(element, _)
+            | Type::Vector(element)
+            | Type::Weak(element)
+            | Type::Future(element)
+            | Type::NativeTask(element) => self.type_reference_flags_in_type(element, visited),
             Type::Named(name) | Type::Applied(name, _) => {
                 let aggregate = self
                     .struct_ids
@@ -2788,6 +2936,8 @@ impl Checker {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok(true),
         }
     }
@@ -2871,6 +3021,30 @@ impl Checker {
         ValueType::Weak(index)
     }
 
+    pub(super) fn future_type(&mut self, payload: ValueType) -> ValueType {
+        let index = if let Some(index) = self.future_type_ids.get(&payload) {
+            *index
+        } else {
+            let index = self.future_types.len();
+            self.future_types.push(payload);
+            self.future_type_ids.insert(payload, index);
+            index
+        };
+        ValueType::Future(index)
+    }
+
+    pub(super) fn native_task_type(&mut self, payload: ValueType) -> ValueType {
+        let index = if let Some(index) = self.native_task_type_ids.get(&payload) {
+            *index
+        } else {
+            let index = self.native_task_types.len();
+            self.native_task_types.push(payload);
+            self.native_task_type_ids.insert(payload, index);
+            index
+        };
+        ValueType::NativeTask(index)
+    }
+
     pub(super) fn raw_pointer_type(&mut self, element: ValueType, mutable: bool) -> ValueType {
         let key = (element, mutable);
         let index = if let Some(index) = self.raw_pointer_type_ids.get(&key) {
@@ -2929,7 +3103,8 @@ impl Checker {
             };
             if !self.collecting_effects
                 && (has_references
-                    || (!origin.sources.is_empty() && self.type_contains_function(ty)?))
+                    || (!origin.sources.is_empty()
+                        && (self.type_contains_function(ty)? || self.type_contains_future(ty)?)))
                 && origin.sources.iter().any(|source| match source {
                     ReferenceSource::Borrowed { place, .. } => {
                         matches!(
@@ -2963,6 +3138,8 @@ impl Checker {
         self.loop_scopes.pop();
         self.pop_loan_scope();
         self.reference_origins
+            .retain(|(index, _), _| *index < exited_scope);
+        self.scheduling_origins
             .retain(|(index, _), _| *index < exited_scope);
         result
     }
@@ -3353,7 +3530,9 @@ impl Checker {
             | ValueType::Function(_)
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
-            | ValueType::Weak(_) => Ok(false),
+            | ValueType::Weak(_)
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_) => Ok(false),
         }
     }
 
@@ -3386,6 +3565,12 @@ impl Checker {
             ValueType::Weak(index) => {
                 Type::Weak(Box::new(self.type_from_value(self.weak_types[index])))
             }
+            ValueType::Future(index) => {
+                Type::Future(Box::new(self.type_from_value(self.future_types[index])))
+            }
+            ValueType::NativeTask(index) => Type::NativeTask(Box::new(
+                self.type_from_value(self.native_task_types[index]),
+            )),
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -3430,6 +3615,10 @@ impl Checker {
                 self.type_from_value(ValueType::MutableReference(index))
             }
             ArrayElementType::Weak(index) => self.type_from_value(ValueType::Weak(index)),
+            ArrayElementType::Future(index) => self.type_from_value(ValueType::Future(index)),
+            ArrayElementType::NativeTask(index) => {
+                self.type_from_value(ValueType::NativeTask(index))
+            }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
                 Type::RawPointer(Box::new(self.type_from_value(target)), mutable)
@@ -3453,7 +3642,9 @@ impl Checker {
             | ValueType::Vector(_)
             | ValueType::Function(_)
             | ValueType::MutableReference(_)
-            | ValueType::Weak(_) => Ok(false),
+            | ValueType::Weak(_)
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_) => Ok(false),
             ValueType::RawPointer(_) => Ok(false),
             ValueType::Array(index) => {
                 self.global_element_is_static(self.array_shapes[index].element, visited)
@@ -3523,6 +3714,7 @@ pub(super) fn span_of_expr(expr: &Expr) -> Span {
         | Expr::Struct { span, .. }
         | Expr::If { span, .. }
         | Expr::Match { span, .. }
+        | Expr::Await { span, .. }
         | Expr::Try { span, .. }
         | Expr::Loop { span, .. }
         | Expr::Variant { span, .. } => *span,
@@ -3568,6 +3760,8 @@ impl From<ArrayElementType> for ValueType {
             ArrayElementType::Reference(index) => Self::Reference(index),
             ArrayElementType::MutableReference(index) => Self::MutableReference(index),
             ArrayElementType::Weak(index) => Self::Weak(index),
+            ArrayElementType::Future(index) => Self::Future(index),
+            ArrayElementType::NativeTask(index) => Self::NativeTask(index),
             ArrayElementType::RawPointer(index) => Self::RawPointer(index),
         }
     }

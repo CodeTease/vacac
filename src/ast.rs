@@ -41,6 +41,10 @@ pub enum Type {
     Lifetime(String),
     /// A non-owning managed weak reference to a vector or string handle.
     Weak(Box<Type>),
+    /// A compiler-managed future produced by an `async fn` and consumed by `await`.
+    Future(Box<Type>),
+    /// A copied-byte native worker job; never migrates a Vaca coroutine.
+    NativeTask(Box<Type>),
     RawPointer(Box<Type>, bool),
     Named(String),
     Applied(String, Vec<Type>),
@@ -78,6 +82,8 @@ pub enum ArrayElementType {
     Reference(usize),
     MutableReference(usize),
     Weak(usize),
+    Future(usize),
+    NativeTask(usize),
     RawPointer(usize),
 }
 
@@ -180,6 +186,7 @@ pub struct TraitDecl {
 #[derive(Debug, Clone)]
 pub struct TraitFunction {
     pub name: String,
+    pub is_async: bool,
     pub generic_params: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub return_type: Type,
@@ -242,6 +249,7 @@ pub struct EnumVariant {
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: String,
+    pub is_async: bool,
     pub generic_params: Vec<GenericParam>,
     pub lifetime_params: Vec<String>,
     pub params: Vec<Param>,
@@ -258,6 +266,8 @@ pub struct ExternFunction {
     pub name: String,
     /// C linker symbol, retained as written in the source declaration.
     pub link_name: String,
+    /// Submit the external C callback through the native worker pool.
+    pub is_async_native: bool,
     pub params: Vec<Param>,
     pub return_type: Type,
     pub span: Span,
@@ -413,6 +423,11 @@ pub enum Expr {
     Match {
         value: Box<Expr>,
         arms: Vec<MatchArm>,
+        span: Span,
+    },
+    /// Suspend on a future and yield its payload (`await expression`).
+    Await {
+        value: Box<Expr>,
         span: Span,
     },
     Try {

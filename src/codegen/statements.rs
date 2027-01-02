@@ -11,10 +11,17 @@ pub(super) enum BlockTail {
 impl<'ctx> Codegen<'ctx> {
     pub(super) fn emit_function(&mut self, function: &Function) -> Result<(), Diagnostic> {
         self.module_context = function.module.clone();
-        let function_value = *self
-            .functions
-            .get(&function.name)
-            .ok_or("internal error: function was not declared")?;
+        let function_value = if function.is_async {
+            *self
+                .async_functions
+                .get(&function.name)
+                .ok_or("internal error: async body was not declared")?
+        } else {
+            *self
+                .functions
+                .get(&function.name)
+                .ok_or("internal error: function was not declared")?
+        };
         let entry = self.context.append_basic_block(function_value, "entry");
         self.builder.position_at_end(entry);
         self.current_function = Some(function_value);

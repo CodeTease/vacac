@@ -3,6 +3,9 @@ use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+mod process;
+pub(crate) use process::output_with_timeout;
+
 pub(crate) fn compiler_bin() -> OsString {
     match std::env::var_os("VACAC_TEST_BIN") {
         Some(value) => {
@@ -81,12 +84,12 @@ pub(crate) fn run_compiler_with_args(
     fs::create_dir_all(&dir).unwrap();
     let source_path = dir.join("test.vca");
     fs::write(&source_path, source).unwrap();
-    let output = Command::new(compiler_bin())
-        .arg(&source_path)
-        .args(test_gc_args(args))
-        .current_dir(&dir)
-        .output()
-        .unwrap();
+    let output = output_with_timeout(
+        Command::new(compiler_bin())
+            .arg(&source_path)
+            .args(test_gc_args(args))
+            .current_dir(&dir),
+    );
     (dir, output)
 }
 
@@ -119,7 +122,7 @@ pub(crate) fn compile_and_run(source: &str, test_name: &str) -> std::process::Ou
         panic!("compiler failed:\n{error}");
     }
     let executable = dir.join("program");
-    let run = Command::new(&executable).output().unwrap();
+    let run = output_with_timeout(&mut Command::new(&executable));
     let _ = fs::remove_dir_all(dir);
     run
 }

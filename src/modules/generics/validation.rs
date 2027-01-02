@@ -169,6 +169,8 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
             ),
             Type::MutableReference(element, _)
             | Type::Weak(element)
+            | Type::Future(element)
+            | Type::NativeTask(element)
             | Type::RawPointer(element, _) => check_type(
                 element,
                 parameters,
@@ -338,6 +340,12 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                     "parameters cannot have type `unit`",
                 ));
             }
+            if function.is_async && type_mentions_reference(&param.ty) {
+                return Err(Diagnostic::at(
+                    param.span.into(),
+                    "async function parameters cannot contain safe references yet",
+                ));
+            }
             check_type(
                 &param.ty,
                 &parameters,
@@ -348,6 +356,12 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
                 &known_types,
                 param.span,
             )?;
+        }
+        if function.is_async && type_mentions_reference(&function.return_type) {
+            return Err(Diagnostic::at(
+                function.span.into(),
+                "async function results cannot contain safe references yet",
+            ));
         }
         check_type(
             &function.return_type,
@@ -361,4 +375,35 @@ pub(super) fn validate_templates(program: &Program) -> Result<(), Diagnostic> {
         )?;
     }
     Ok(())
+}
+
+/// Async declarations reject borrowed state before generic specialization.
+/// At this stage a type parameter is unresolved, so reference wrappers must be
+/// found syntactically rather than through sema's concrete `ValueType` graph.
+fn type_mentions_reference(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(_, _) | Type::MutableReference(_, _) => true,
+        Type::Array(element, _)
+        | Type::Vector(element)
+        | Type::Weak(element)
+        | Type::Future(element)
+        | Type::NativeTask(element)
+        | Type::RawPointer(element, _) => type_mentions_reference(element),
+        Type::Tuple(elements) | Type::Applied(_, elements) => {
+            elements.iter().any(type_mentions_reference)
+        }
+        Type::Function(params, result) => {
+            params.iter().any(type_mentions_reference) || type_mentions_reference(result)
+        }
+        Type::I64
+        | Type::F32
+        | Type::F64
+        | Type::Bool
+        | Type::Str
+        | Type::Unit
+        | Type::Lifetime(_)
+        | Type::Named(_)
+        | Type::Parameter(_)
+        | Type::SelfType => false,
+    }
 }

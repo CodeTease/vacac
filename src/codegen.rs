@@ -38,6 +38,8 @@ enum ValueType {
     Reference(usize),
     MutableReference(usize),
     Weak(usize),
+    Future(usize),
+    NativeTask(usize),
     RawPointer(usize),
 }
 
@@ -185,6 +187,12 @@ struct Codegen<'ctx> {
     mutable_reference_type_ids: HashMap<ValueType, usize>,
     weak_types: Vec<ValueType>,
     weak_type_ids: HashMap<ValueType, usize>,
+    future_types: Vec<ValueType>,
+    future_type_ids: HashMap<ValueType, usize>,
+    native_task_types: Vec<ValueType>,
+    native_task_type_ids: HashMap<ValueType, usize>,
+    async_functions: HashMap<String, FunctionValue<'ctx>>,
+    async_native_functions: HashMap<String, ExternFunction>,
     raw_pointer_types: Vec<(ValueType, bool)>,
     raw_pointer_type_ids: HashMap<(ValueType, bool), usize>,
     scopes: Vec<HashMap<String, Local<'ctx>>>,
@@ -318,7 +326,8 @@ fn codegen_span_of_expr(expr: &Expr) -> Span {
         | Expr::Match { span, .. }
         | Expr::Try { span, .. }
         | Expr::Loop { span, .. }
-        | Expr::Variant { span, .. } => *span,
+        | Expr::Variant { span, .. }
+        | Expr::Await { span, .. } => *span,
     }
 }
 
@@ -370,6 +379,15 @@ impl<'ctx> Codegen<'ctx> {
             }
             ValueType::Weak(index) => {
                 format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
+            ValueType::Future(index) => {
+                format!("Future<{}>", self.type_name(self.future_types[index]))
+            }
+            ValueType::NativeTask(index) => {
+                format!(
+                    "NativeTask<{}>",
+                    self.type_name(self.native_task_types[index])
+                )
             }
             ValueType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];
@@ -428,6 +446,15 @@ impl<'ctx> Codegen<'ctx> {
             }
             ArrayElementType::Weak(index) => {
                 format!("Weak<{}>", self.type_name(self.weak_types[index]))
+            }
+            ArrayElementType::Future(index) => {
+                format!("Future<{}>", self.type_name(self.future_types[index]))
+            }
+            ArrayElementType::NativeTask(index) => {
+                format!(
+                    "NativeTask<{}>",
+                    self.type_name(self.native_task_types[index])
+                )
             }
             ArrayElementType::RawPointer(index) => {
                 let (target, mutable) = self.raw_pointer_types[index];

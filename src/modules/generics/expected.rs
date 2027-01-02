@@ -1,7 +1,178 @@
 use super::inference::type_key;
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AwaitTaskKind {
+    Future,
+    NativeTask,
+}
+
+fn await_task_kind_of_type(ty: &Type) -> Option<AwaitTaskKind> {
+    match ty {
+        Type::Future(_) => Some(AwaitTaskKind::Future),
+        Type::NativeTask(_) => Some(AwaitTaskKind::NativeTask),
+        _ => None,
+    }
+}
+
+fn merge_await_task_kind(
+    current: Option<AwaitTaskKind>,
+    next: Option<AwaitTaskKind>,
+) -> Option<AwaitTaskKind> {
+    match (current, next) {
+        (Some(current), Some(next)) if current == next => Some(current),
+        (Some(_), Some(_)) => None,
+        (Some(kind), None) | (None, Some(kind)) => Some(kind),
+        (None, None) => None,
+    }
+}
+
 impl Specializer {
+    fn shadow_pattern_bindings(pattern: &MatchPattern, variables: &mut HashMap<String, Type>) {
+        match pattern {
+            MatchPattern::Wildcard
+            | MatchPattern::Bool(_)
+            | MatchPattern::I64(_)
+            | MatchPattern::F32(_)
+            | MatchPattern::F64(_) => {}
+            MatchPattern::Binding(name) => {
+                variables.insert(name.clone(), Type::Unit);
+            }
+            MatchPattern::Tuple(patterns) | MatchPattern::Array(patterns) => {
+                for pattern in patterns {
+                    Self::shadow_pattern_bindings(pattern, variables);
+                }
+            }
+            MatchPattern::Struct { fields, .. } => {
+                for (_, pattern, _) in fields {
+                    Self::shadow_pattern_bindings(pattern, variables);
+                }
+            }
+            MatchPattern::Variant { bindings, .. } => {
+                for pattern in bindings.iter().flatten() {
+                    Self::shadow_pattern_bindings(pattern, variables);
+                }
+            }
+            MatchPattern::ImportedVariant { bindings, .. } => {
+                for pattern in bindings {
+                    Self::shadow_pattern_bindings(pattern, variables);
+                }
+            }
+        }
+    }
+
+    fn await_block_task_kind(
+        &self,
+        block: &Block,
+        variables: &HashMap<String, Type>,
+    ) -> Option<AwaitTaskKind> {
+        let mut block_variables = variables.clone();
+        for statement in &block.statements {
+            match statement {
+                Stmt::Let {
+                    pattern, ty, value, ..
+                } => {
+                    let binding_type = ty
+                        .clone()
+                        .or_else(|| self.infer_expr_type(value, &block_variables));
+                    if let Some(binding_type) = binding_type {
+                        let mut pattern = pattern.clone();
+                        self.infer_pattern_bindings(
+                            &mut pattern,
+                            &binding_type,
+                            &mut block_variables,
+                        );
+                    } else {
+                        Self::shadow_pattern_bindings(pattern, &mut block_variables);
+                    }
+                }
+                Stmt::Assign { name, value, .. } => {
+                    if let Some(ty) = self.infer_expr_type(value, &block_variables) {
+                        block_variables.insert(name.clone(), ty);
+                    }
+                }
+                _ => {}
+            }
+        }
+        block
+            .tail
+            .as_ref()
+            .and_then(|tail| self.await_operand_task_kind(tail, &block_variables))
+    }
+
+    fn await_operand_task_kind(
+        &self,
+        value: &Expr,
+        variables: &HashMap<String, Type>,
+    ) -> Option<AwaitTaskKind> {
+        if let Expr::Call { name, .. } = value
+            && let Some(local_type) = variables.get(name)
+        {
+            return match local_type {
+                Type::Function(_, result) => await_task_kind_of_type(result),
+                _ => None,
+            };
+        }
+        if let Some(kind) = self
+            .infer_expr_type(value, variables)
+            .as_ref()
+            .and_then(await_task_kind_of_type)
+        {
+            return Some(kind);
+        }
+        match value {
+            Expr::Call { name, .. } => {
+                if variables.contains_key(name) {
+                    return None;
+                }
+                let lookup_name = name.strip_prefix("::").unwrap_or(name.as_str());
+                let template = self.generic_functions.get(lookup_name)?;
+                await_task_kind_of_type(&public_return_type(template))
+            }
+            Expr::TraitCall {
+                trait_name,
+                function_name,
+                ..
+            } => {
+                let trait_info = self.traits.trait_by_name(trait_name)?;
+                let function = trait_info
+                    .functions
+                    .iter()
+                    .find(|function| function.name == *function_name)?;
+                if function.is_async {
+                    Some(AwaitTaskKind::Future)
+                } else {
+                    await_task_kind_of_type(&function.return_type)
+                }
+            }
+            Expr::If {
+                then_block,
+                else_block,
+                ..
+            } => merge_await_task_kind(
+                self.await_block_task_kind(then_block, variables),
+                self.await_block_task_kind(else_block, variables),
+            ),
+            Expr::Match { value, arms, .. } => {
+                let matched = self.infer_expr_type(value, variables);
+                let mut kind = None;
+                for arm in arms {
+                    let mut arm_variables = variables.clone();
+                    if let Some(matched) = &matched {
+                        let mut pattern = arm.pattern.clone();
+                        self.infer_pattern_bindings(&mut pattern, matched, &mut arm_variables);
+                    }
+                    kind = merge_await_task_kind(
+                        kind,
+                        self.await_block_task_kind(&arm.body, &arm_variables),
+                    );
+                }
+                kind
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn process_expr_with_expected(
         &mut self,
         expr: &mut Expr,
@@ -11,6 +182,41 @@ impl Specializer {
         span: Span,
     ) -> Result<(), Diagnostic> {
         match expr {
+            Expr::Await { value, .. } => {
+                let payload = expected.clone();
+                match self.await_operand_task_kind(value, variables) {
+                    Some(AwaitTaskKind::Future) => {
+                        let task_expected = Type::Future(Box::new(payload));
+                        self.process_expr_with_expected(
+                            value,
+                            substitutions,
+                            variables,
+                            &task_expected,
+                            span,
+                        )
+                    }
+                    Some(AwaitTaskKind::NativeTask) => {
+                        let task_expected = Type::NativeTask(Box::new(payload));
+                        self.process_expr_with_expected(
+                            value,
+                            substitutions,
+                            variables,
+                            &task_expected,
+                            span,
+                        )
+                    }
+                    None => {
+                        // A generic pass-through may not reveal whether it
+                        // returns Future<T> or NativeTask<T> until its
+                        // arguments are specialized. Defer the expectation so
+                        // argument inference determines the task kind.
+                        let previous = self.expected_call_return.take();
+                        let result = self.process_expr(value, substitutions, variables);
+                        self.expected_call_return = previous;
+                        result
+                    }
+                }
+            }
             Expr::Array(values, _) if let Type::Array(element, length) = expected => {
                 if values.len() != *length as usize {
                     return self.process_expr(expr, substitutions, variables);
@@ -435,7 +641,7 @@ impl Specializer {
                 }
                 Ok(())
             }
-            Expr::Call { .. } => {
+            Expr::Call { .. } | Expr::TraitCall { .. } => {
                 let previous = self.expected_call_return.replace(expected.clone());
                 let result = self.process_expr(expr, substitutions, variables);
                 self.expected_call_return = previous;
@@ -474,6 +680,8 @@ fn type_has_static_function_return(ty: &Type) -> bool {
                     || visit(element, in_function_return)
             }
             Type::Weak(element)
+            | Type::Future(element)
+            | Type::NativeTask(element)
             | Type::Vector(element)
             | Type::Array(element, _)
             | Type::RawPointer(element, _) => visit(element, in_function_return),

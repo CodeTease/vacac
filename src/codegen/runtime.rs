@@ -1,6 +1,8 @@
 mod alloc;
 mod builtins;
+mod futures;
 mod input;
+mod native_tasks;
 mod printing;
 mod stdlib;
 mod strings;

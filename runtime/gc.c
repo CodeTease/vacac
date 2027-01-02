@@ -15,6 +15,7 @@
 #include "vaca_gc.h"
 
 typedef void (*Scanner)(const void *);
+typedef void (*Finalizer)(void *);
 
 typedef struct {
     const void *address;
@@ -37,7 +38,8 @@ struct vaca_gc_root {
 
 /* The mark bit shares the pin word so the header stays 48 bytes: list link,
  * scanner, payload size, element count (inline-vector pin metadata for vector
- * headers), element stride, and pins/flags. */
+ * headers), element stride or native finalizer for finalizable objects, and
+ * pins/flags. */
 typedef struct Object {
     struct Object *next;
     Scanner scan;
@@ -60,13 +62,14 @@ _Static_assert(offsetof(Object, data) % _Alignof(max_align_t) == 0,
  * it when detaching that list identifies pending objects in constant time. */
 #define OBJECT_SWEEP_EPOCH ((size_t)1 << 7)
 #define OBJECT_VECTOR ((size_t)1 << 8)
-#define OBJECT_PIN_UNIT ((size_t)1 << 9)
-#define OBJECT_PIN_SHIFT 9
+#define OBJECT_FINALIZER ((size_t)1 << 9)
+#define OBJECT_PIN_UNIT ((size_t)1 << 10)
+#define OBJECT_PIN_SHIFT 10
 #define OBJECT_PIN_MAX (SIZE_MAX / OBJECT_PIN_UNIT)
 #define OBJECT_FLAG_MASK \
     (OBJECT_MARKED | OBJECT_OLD | OBJECT_GRAY | OBJECT_ELEMENT_SCAN \
      | OBJECT_DIRTY | OBJECT_RESCAN | OBJECT_WEAK_SLOT | OBJECT_SWEEP_EPOCH \
-     | OBJECT_VECTOR)
+     | OBJECT_VECTOR | OBJECT_FINALIZER)
 
 static size_t object_pin_count(const Object *object) {
     return object->pins_and_flags >> OBJECT_PIN_SHIFT;
@@ -766,6 +769,41 @@ void vaca_gc_leave(Frame *frame) {
     frames = frame->previous;
 }
 
+/* Cooperative tasks never execute concurrently, but each suspended native stack
+ * has its own root-frame chain. Save that chain before switching stacks and
+ * restore the destination chain afterwards. The scheduler registers a stable
+ * slot for every suspended chain, so collection scans all task stacks. */
+void *vaca_gc_coroutine_suspend(void) {
+    assert(!root_scopes);
+    Frame *suspended = frames;
+    frames = NULL;
+    return suspended;
+}
+
+void vaca_gc_coroutine_resume(void *suspended) {
+    assert(!frames);
+    assert(!root_scopes);
+    frames = suspended;
+}
+
+static void scan_coroutine_frames(const void *address) {
+    const Frame *const *slot = address;
+    for (const Frame *frame = *slot; frame; frame = frame->previous) {
+        roots_scanned += frame->count;
+        for (uint64_t i = 0; i < frame->count; ++i) {
+            frame->roots[i].scan(frame->roots[i].address);
+        }
+    }
+}
+
+vaca_gc_root *vaca_gc_coroutine_register(void **frames_slot) {
+    return vaca_gc_root_register(frames_slot, scan_coroutine_frames);
+}
+
+void vaca_gc_coroutine_unregister(vaca_gc_root *root) {
+    vaca_gc_root_unregister(root);
+}
+
 /* Register a C-owned aggregate. The scanner runs at every collection with the
  * same address and must mark each managed field with vaca_gc_mark_address.
  * Registration itself does not pin the contents; the callback keeps them
@@ -873,6 +911,12 @@ static void weak_slots_clear_targets(int major) {
 }
 
 static void destroy(Object *object, ObjectLayout layout) {
+    if (object->pins_and_flags & OBJECT_FINALIZER) {
+        Finalizer finalize = (Finalizer)(uintptr_t)object->stride;
+        object->stride = 0;
+        object->pins_and_flags &= ~OBJECT_FINALIZER;
+        finalize(object->data);
+    }
     if (object->pins_and_flags & OBJECT_WEAK_SLOT) {
         /* The slot itself is unreachable. */
         weak_slot_remove((WeakSlot *)object->data);
@@ -2392,6 +2436,22 @@ static Object *allocate(uint64_t size, Scanner scan, Object *protected,
 
 void *vaca_gc_alloc(uint64_t size, Scanner scan) {
     return allocate(size, scan, NULL, NULL, 0)->data;
+}
+
+/* Internal compiler hook: invoke finalize(data) when a non-vector managed
+ * object is swept. Non-vector Object.stride is otherwise unused. The finalizer
+ * must not allocate, collect, or mutate roots; it is called on the owner
+ * thread from destroy(). */
+void vaca_gc_set_finalizer(void *data, Finalizer finalize) {
+    if (!data || !finalize) {
+        return;
+    }
+    Object *object = header(data);
+    if (object->pins_and_flags & OBJECT_VECTOR) {
+        gc_fatal("set_finalizer", "vector objects cannot register finalizers");
+    }
+    object->stride = (size_t)(uintptr_t)finalize;
+    object->pins_and_flags |= OBJECT_FINALIZER;
 }
 
 /* Create a non-owning weak handle for the managed allocation containing

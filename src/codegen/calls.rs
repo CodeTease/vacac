@@ -436,6 +436,56 @@ impl<'ctx> Codegen<'ctx> {
                 ty: ValueType::I64,
             });
         }
+        if matches!(name, "__std_task_spawn" | "__std_task_block_on") {
+            let future = self.emit_expression(&args[0])?;
+            let ValueType::Future(index) = future.ty else {
+                return Err(Diagnostic::at(
+                    span.into(),
+                    "task operation requires a Future<T>",
+                ));
+            };
+            let result = self.future_types[index];
+            let runtime = self.task_runtime(if name == "__std_task_spawn" {
+                "vaca_task_spawn"
+            } else {
+                "vaca_task_block_on"
+            })?;
+            let status = self
+                .builder
+                .build_call(runtime, &[future.value.unwrap().into()], "task.status")
+                .map_err(|e| e.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .unwrap()
+                .into_int_value();
+            self.emit_runtime_trap_unless_zero(status, span)?;
+            if name == "__std_task_spawn" {
+                return Ok(TypedValue {
+                    value: None,
+                    ty: ValueType::Unit,
+                });
+            }
+            return self.emit_await_result(&future, result);
+        }
+        if matches!(name, "__std_task_yield" | "__std_task_sleep") {
+            let runtime = self.task_runtime(if name == "__std_task_yield" {
+                "vaca_task_yield_now"
+            } else {
+                "vaca_task_sleep_millis"
+            })?;
+            let mut arguments = Vec::new();
+            if name == "__std_task_sleep" {
+                let duration = self.emit_expression(&args[0])?;
+                arguments.push(duration.value.unwrap().into());
+            }
+            self.builder
+                .build_call(runtime, &arguments, "")
+                .map_err(|e| e.to_string())?;
+            return Ok(TypedValue {
+                value: None,
+                ty: ValueType::Unit,
+            });
+        }
         self.ensure_builtin(name)?;
         let Some(function_name) = self.resolve_function_name(name) else {
             let callee =

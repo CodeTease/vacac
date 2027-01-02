@@ -329,7 +329,18 @@ impl Specializer {
             .map(|argument| self.normalize_type(argument, substitutions, call_span))
             .collect::<Result<Vec<_>, _>>()?;
 
+        let mut formal_substitutions = HashMap::default();
+        formal_substitutions.insert("Self".to_owned(), Type::Parameter("#Self".to_owned()));
         let mut inferred = Substitution::default();
+        if let Some(expected) = self.expected_call_return.take() {
+            let return_type = substitute_parameters(&function.return_type, &formal_substitutions);
+            let expected_return = if function.is_async {
+                Type::Future(Box::new(return_type))
+            } else {
+                return_type
+            };
+            self.unify(&expected_return, &expected, &mut inferred, call_span)?;
+        }
         if let Some(self_type) = &explicit_self {
             inferred.insert("#Self".to_owned(), self_type.clone());
         }
@@ -348,8 +359,6 @@ impl Specializer {
             inferred.insert(parameter.name.clone(), argument.clone());
         }
 
-        let mut formal_substitutions = HashMap::default();
-        formal_substitutions.insert("Self".to_owned(), Type::Parameter("#Self".to_owned()));
         let formals = function
             .params
             .iter()
@@ -843,6 +852,10 @@ fn instantiate_markers(ty: &Type, inferred: &Substitution) -> Option<Type> {
         }
         Type::Vector(element) => Type::Vector(Box::new(instantiate_markers(element, inferred)?)),
         Type::Weak(element) => Type::Weak(Box::new(instantiate_markers(element, inferred)?)),
+        Type::Future(element) => Type::Future(Box::new(instantiate_markers(element, inferred)?)),
+        Type::NativeTask(element) => {
+            Type::NativeTask(Box::new(instantiate_markers(element, inferred)?))
+        }
         Type::Reference(element, lifetime) => Type::Reference(
             Box::new(instantiate_markers(element, inferred)?),
             lifetime.clone(),
@@ -894,6 +907,8 @@ fn contains_unresolved_type(ty: &Type) -> bool {
         Type::Reference(element, _)
         | Type::MutableReference(element, _)
         | Type::Weak(element)
+        | Type::Future(element)
+        | Type::NativeTask(element)
         | Type::RawPointer(element, _) => contains_unresolved_type(element),
         Type::Tuple(elements) => elements.iter().any(contains_unresolved_type),
         Type::Function(params, result) => {

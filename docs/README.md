@@ -27,6 +27,7 @@ The repository [README](../README.md) is the short landing page. This index link
 - [Generics](language/generics.md) — generic structs, enums, functions, inference, turbofish, and specialization.
 - [Traits and static dispatch](language/traits.md) — trait declarations, generic traits and trait functions, default bodies, coherence, inference, and monomorphized dispatch.
 - [Function values and closures](language/functions-and-closures.md) — function types, lambdas, captures, and equality.
+- [Async functions and tasks](language/async-and-tasks.md) — cold futures, cooperative await, structured task execution, and native parallel jobs.
 - [References and raw pointers](language/references-and-pointers.md) — shared and mutable references, named lifetimes, and raw pointers.
 - [Recoverable errors](language/recoverable-errors.md) — `Result<T, E>` and the `?` operator.
 - [Global constants and variables](language/globals.md) — module-level values and constant initializers.

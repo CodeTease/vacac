@@ -193,7 +193,7 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Reference(_) => Err("references cannot be compared".into()),
             ValueType::MutableReference(_) => Err("references cannot be compared".into()),
             ValueType::Weak(_) => Err("weak references cannot be compared".into()),
-            ValueType::RawPointer(_) => Ok(self
+            ValueType::Future(_) | ValueType::NativeTask(_) | ValueType::RawPointer(_) => Ok(self
                 .builder
                 .build_int_compare(
                     IntPredicate::EQ,

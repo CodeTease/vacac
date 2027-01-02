@@ -237,6 +237,15 @@ impl Specializer {
             Expr::Field { value, .. } | Expr::Unary { value, .. } => {
                 self.process_expr(value, substitutions, variables)?;
             }
+            Expr::Await { value, .. } => {
+                // `expected_call_return` belongs to the call it wrapped, not
+                // to a nested awaited call. Payload expectations arrive through
+                // `process_expr_with_expected` instead.
+                let previous = self.expected_call_return.take();
+                let result = self.process_expr(value, substitutions, variables);
+                self.expected_call_return = previous;
+                result?;
+            }
             Expr::Try { value, .. } => {
                 self.process_expr(value, substitutions, variables)?;
             }
@@ -390,7 +399,12 @@ impl Specializer {
                     } else if let Some(expected) = expected_return.as_ref() {
                         let expected =
                             self.normalize_type(expected.clone(), substitutions, *span)?;
-                        self.unify(&template.return_type, &expected, &mut inferred, *span)?;
+                        self.unify(
+                            &public_return_type(template),
+                            &expected,
+                            &mut inferred,
+                            *span,
+                        )?;
                     }
                 }
                 let mut expected_substitutions = inferred.clone();

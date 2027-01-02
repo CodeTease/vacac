@@ -6,6 +6,16 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn declare_globals(&mut self, program: &Program) -> Result<(), Diagnostic> {
         for declaration in &program.globals {
             self.module_context = declaration.module.clone();
+            if declaration.name.starts_with("vaca_gc_")
+                || declaration.name.starts_with("vaca_std_")
+                || declaration.name.starts_with("vaca_task_")
+                || declaration.name.starts_with("vaca_native_job_")
+            {
+                return Err(Diagnostic::at(
+                    declaration.span.into(),
+                    format!("`{}` is a reserved compiler/runtime name", declaration.name),
+                ));
+            }
             let ty = declaration.ty.as_ref().ok_or_else(|| {
                 Diagnostic::at(
                     declaration.span.into(),
@@ -106,6 +116,8 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::RawPointer(_) => Ok(false),
         }
     }
@@ -171,6 +183,8 @@ impl<'ctx> Codegen<'ctx> {
             ValueType::Reference(index) => Some(ArrayElementType::Reference(index)),
             ValueType::MutableReference(index) => Some(ArrayElementType::MutableReference(index)),
             ValueType::Weak(index) => Some(ArrayElementType::Weak(index)),
+            ValueType::Future(index) => Some(ArrayElementType::Future(index)),
+            ValueType::NativeTask(index) => Some(ArrayElementType::NativeTask(index)),
             ValueType::Unit => None,
             ValueType::RawPointer(index) => Some(ArrayElementType::RawPointer(index)),
         }

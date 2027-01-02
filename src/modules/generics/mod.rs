@@ -12,6 +12,14 @@ struct PendingFunction {
     substitutions: Substitution,
 }
 
+fn public_return_type(function: &Function) -> Type {
+    if function.is_async {
+        Type::Future(Box::new(function.return_type.clone()))
+    } else {
+        function.return_type.clone()
+    }
+}
+
 struct Specializer {
     traits: crate::modules::traits::TraitRegistry,
     trait_selections: HashMap<(usize, String, Vec<String>), (usize, Substitution)>,
@@ -93,6 +101,8 @@ pub(super) fn monomorphize(
             || is_std_intrinsic(&function.name)
             || function.name.starts_with("vaca_gc_")
             || function.name.starts_with("vaca_std_")
+            || function.name.starts_with("vaca_task_")
+            || function.name.starts_with("vaca_native_job_")
         {
             return Err(Diagnostic::at(
                 function.span.into(),
@@ -245,7 +255,7 @@ pub(super) fn monomorphize(
                     .iter()
                     .map(|param| param.ty.clone())
                     .collect(),
-                function.return_type.clone(),
+                public_return_type(function),
             ),
         );
         specializer.function_queue.push_back(PendingFunction {
@@ -266,6 +276,11 @@ pub(super) fn monomorphize(
             &Substitution::default(),
             function.span,
         )?;
+        let return_type = if function.is_async_native {
+            Type::NativeTask(Box::new(function.return_type.clone()))
+        } else {
+            function.return_type.clone()
+        };
         specializer.signatures.insert(
             function.name.clone(),
             (
@@ -274,7 +289,7 @@ pub(super) fn monomorphize(
                     .iter()
                     .map(|param| param.ty.clone())
                     .collect(),
-                function.return_type.clone(),
+                return_type,
             ),
         );
     }

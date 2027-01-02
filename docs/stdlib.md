@@ -299,6 +299,22 @@ push/pop for a stack and back push/front pop for a queue. End operations do not
 shift the stored elements; clear releases the elements but retains ring
 capacity.
 
+## `std::task`
+
+`std::task` drives cooperative futures on the current Vaca executor thread.
+
+| Function | Behavior |
+|---|---|
+| `task::spawn<T>(future: Future<T>) -> Future<T>` | Schedule a cold future and return an alias to it. |
+| `task::block_on<T>(future: Future<T>) -> T` | Run the future and all spawned work to completion; intended for synchronous `main`. |
+| `task::yield_now() -> Future<unit>` | Await to requeue the current coroutine behind other ready tasks. |
+| `task::sleep_millis(milliseconds: i64) -> Future<unit>` | Await a monotonic timer without blocking other coroutines. |
+
+Each future body executes at most once and repeated awaits return its cached
+result. `block_on` uses structured shutdown, so spawned tasks finish before it
+returns and before collector finalization. See
+[Async functions and tasks](language/async-and-tasks.md).
+
 ## `std::gc`
 
 `std::gc` exposes the precise collector to Vaca code. These functions are safe
@@ -351,7 +367,10 @@ the standard library existed.
 `vacac` links an embedded object built from the small native support file
 `runtime/stdlib.c` into executable and `--run` builds that use directory, clock,
 sleeping, random, or simple path/environment helpers, in both GC modes. Precise
-builds also link the embedded object built from `runtime/gc.c`; the sources are
-precompiled by `build.rs` when `vacac` itself is built. When relinking an
-emitted object yourself, include the corresponding runtime sources; see
+builds also link the embedded object built from `runtime/gc.c`. Every executable
+links `runtime/concurrency.c` for task initialization/shutdown and pthread
+support; async programs additionally use its cooperative executor and native
+worker pool. The sources are precompiled by `build.rs` when `vacac` itself is
+built. When relinking an emitted object yourself, include the corresponding
+runtime sources; see
 [Linking](usage.md#linking-native-code).

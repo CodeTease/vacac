@@ -128,6 +128,8 @@ impl From<ArrayElementType> for ValueType {
             ArrayElementType::Reference(index) => Self::Reference(index),
             ArrayElementType::MutableReference(index) => Self::MutableReference(index),
             ArrayElementType::Weak(index) => Self::Weak(index),
+            ArrayElementType::Future(index) => Self::Future(index),
+            ArrayElementType::NativeTask(index) => Self::NativeTask(index),
             ArrayElementType::RawPointer(index) => Self::RawPointer(index),
         }
     }

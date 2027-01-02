@@ -74,6 +74,10 @@ impl<'ctx> Codegen<'ctx> {
             ("vaca_gc_stat", int.fn_type(&[int.into()], false)),
             ("vaca_gc_mark", void.fn_type(&[ptr.into()], false)),
             ("vaca_gc_mark_address", void.fn_type(&[ptr.into()], false)),
+            (
+                "vaca_gc_set_finalizer",
+                void.fn_type(&[ptr.into(), ptr.into()], false),
+            ),
             ("vaca_gc_weak_new", ptr.fn_type(&[ptr.into()], false)),
             (
                 "vaca_gc_weak_get",
@@ -491,7 +495,7 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    fn new_scanner(&mut self, kind: &str) -> FunctionValue<'ctx> {
+    pub(super) fn new_scanner(&mut self, kind: &str) -> FunctionValue<'ctx> {
         let label = format!("vaca.gc.{kind}.{}", self.next_gc_scanner_id);
         self.next_gc_scanner_id += 1;
         let ptr = self.context.ptr_type(AddressSpace::default());
@@ -554,6 +558,8 @@ impl<'ctx> Codegen<'ctx> {
             | ValueType::Reference(_)
             | ValueType::MutableReference(_)
             | ValueType::Weak(_)
+            | ValueType::Future(_)
+            | ValueType::NativeTask(_)
             | ValueType::Function(_) => {
                 let scan = self.new_scanner("scan");
                 builder.position_at_end(self.context.append_basic_block(scan, "entry"));

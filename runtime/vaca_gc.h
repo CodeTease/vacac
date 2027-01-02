@@ -90,6 +90,15 @@ void vaca_gc_pop_root(void);
  * C-owned storage that has a registered scanner do not need this call. */
 void vaca_gc_write_barrier(const void *address);
 
+/* Cooperative-task hooks used only by the bundled executor on the single Vaca
+ * thread. Suspended frame chains remain valid on their private coroutine stacks
+ * and are registered as roots until the task resumes or completes. Native root
+ * scopes must be empty at a context switch. */
+void *vaca_gc_coroutine_suspend(void);
+void vaca_gc_coroutine_resume(void *suspended);
+vaca_gc_root *vaca_gc_coroutine_register(void **frames_slot);
+void vaca_gc_coroutine_unregister(vaca_gc_root *root);
+
 #ifdef __cplusplus
 }
 #endif

@@ -16,13 +16,18 @@ The compiler emits a small C-ABI `main` wrapper that returns the low 8 bits of t
 `vacac app.vca --run -- alpha "two words"`. See the
 [standard library](../stdlib.md#stdio-stdfs-and-stdprocess).
 
-## Threading
+## Tasks and threading
 
-Vaca is currently single-threaded. There are no thread, task, or async/await
-language features, and the precise collector keeps its root frames, object
-lists, pins, registered roots, and statistics in process-global state without a
-collector lock. C callbacks must reenter Vaca on the same mutator thread and
-must not access managed storage from another thread. See
+Vaca async functions run cooperatively on one executor thread. `task::block_on`
+drives cold futures from synchronous `main`; `await`, yields, and timers suspend
+without blocking other coroutines. The collector switches generated root-frame
+chains at every suspension and scans all suspended coroutine stacks. See
+[Async functions and tasks](async-and-tasks.md).
+
+Vaca code still has one mutator thread. Native async jobs may execute C callbacks
+in parallel over copied native data, but workers cannot enter Vaca or access
+managed storage. General Vaca threads and multi-mutator GC are not implemented.
+C callbacks reentering Vaca synchronously must use the executor thread. See
 [Threading and root frames](../usage.md#threading-and-root-frames).
 
 ## Standard input

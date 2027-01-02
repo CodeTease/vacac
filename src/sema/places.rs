@@ -16,7 +16,9 @@ impl Checker {
         self.nll_record_local_use(root);
         let ty = self.check_place(expr, root_type)?;
         self.ensure_place_available(expr, span_of_expr(expr))?;
-        if (self.type_has_references(ty)? || self.type_contains_function(ty)?)
+        if (self.type_has_references(ty)?
+            || self.type_contains_function(ty)?
+            || self.type_contains_future(ty)?)
             && let Some(origin) = self.local_place_origin(expr)?
         {
             self.expression_reference_origins.insert(

@@ -35,6 +35,8 @@ impl Checker {
             ) || crate::ast::is_std_intrinsic(&global.name)
                 || global.name.starts_with("vaca_gc_")
                 || global.name.starts_with("vaca_std_")
+                || global.name.starts_with("vaca_task_")
+                || global.name.starts_with("vaca_native_job_")
             {
                 return Err(at(
                     global.span,
@@ -173,6 +175,8 @@ impl Checker {
             ) || crate::ast::is_std_intrinsic(&function.name)
                 || function.name.starts_with("vaca_gc_")
                 || function.name.starts_with("vaca_std_")
+                || function.name.starts_with("vaca_task_")
+                || function.name.starts_with("vaca_native_job_")
             {
                 return Err(at(
                     function.span,
@@ -204,9 +208,30 @@ impl Checker {
                 .iter()
                 .map(|param| self.resolve_type(&param.ty, param.span))
                 .collect::<Result<_, _>>()?;
-            let return_type = self.resolve_type(&function.return_type, function.span)?;
+            let body_return_type = self.resolve_type(&function.return_type, function.span)?;
+            if function.is_async {
+                for (param, ty) in function.params.iter().zip(&params) {
+                    if self.type_has_references(*ty)? {
+                        return Err(at(
+                            param.span,
+                            "async function parameters cannot contain safe references yet",
+                        ));
+                    }
+                }
+                if self.type_has_references(body_return_type)? {
+                    return Err(at(
+                        function.span,
+                        "async function results cannot contain safe references yet",
+                    ));
+                }
+            }
+            let return_type = if function.is_async {
+                self.future_type(body_return_type)
+            } else {
+                body_return_type
+            };
             let return_lifetime = declared_reference_lifetime(&function.return_type);
-            let return_kind = reference_kind(return_type);
+            let return_kind = reference_kind(body_return_type);
             let mut param_lifetimes = Vec::with_capacity(function.params.len());
             for (param, resolved) in function.params.iter().zip(&params) {
                 param_lifetimes.push(self.parameter_return_lifetimes(&param.ty, *resolved)?);
@@ -253,6 +278,7 @@ impl Checker {
                 Signature {
                     params,
                     return_type,
+                    is_async: function.is_async,
                     return_lifetime,
                     return_parameter_indices,
                 },
@@ -262,7 +288,10 @@ impl Checker {
                 (function.module.clone(), function.is_public),
             );
             if function.name == "main" {
-                if !function.params.is_empty() || return_type != ValueType::I64 {
+                if function.is_async
+                    || !function.params.is_empty()
+                    || body_return_type != ValueType::I64
+                {
                     return Err(at(
                         function.span,
                         "entry point must have signature `fn main() -> i64`",
@@ -325,6 +354,8 @@ impl Checker {
                 || crate::ast::is_std_intrinsic(&function.link_name)
                 || function.link_name.starts_with("vaca_gc_")
                 || function.link_name.starts_with("vaca_std_")
+                || function.link_name.starts_with("vaca_task_")
+                || function.link_name.starts_with("vaca_native_job_")
             {
                 return Err(at(
                     function.span,
@@ -343,34 +374,56 @@ impl Checker {
                     ),
                 ));
             }
-            if function.params.iter().any(|param| {
-                !matches!(
-                    param.ty,
-                    Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _)
-                )
-            }) {
-                let param = function
-                    .params
-                    .iter()
-                    .find(|param| {
-                        !matches!(
-                            param.ty,
-                            Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _)
-                        )
-                    })
-                    .unwrap();
-                return Err(at(
-                    param.span,
-                    "C extern parameters support only `i64`, `f32`, `f64`, `str`, and raw pointer types",
-                ));
-            }
-            if !matches!(
-                function.return_type,
-                Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _) | Type::Unit
-            ) {
+            if function.is_async_native && function.params.len() > 8 {
                 return Err(at(
                     function.span,
-                    "C extern return types support only `i64`, `f32`, `f64`, `str`, raw pointer types, and `unit`",
+                    "async_native functions support at most 8 parameters",
+                ));
+            }
+            let valid_param = |ty: &Type| {
+                if function.is_async_native {
+                    matches!(ty, Type::I64 | Type::F32 | Type::F64 | Type::Bool)
+                } else {
+                    matches!(
+                        ty,
+                        Type::I64 | Type::F32 | Type::F64 | Type::Str | Type::RawPointer(_, _)
+                    )
+                }
+            };
+            if let Some(param) = function.params.iter().find(|param| !valid_param(&param.ty)) {
+                return Err(at(
+                    param.span,
+                    if function.is_async_native {
+                        "async_native parameters support only `i64`, `f32`, `f64`, and `bool`"
+                    } else {
+                        "C extern parameters support only `i64`, `f32`, `f64`, `str`, and raw pointer types"
+                    },
+                ));
+            }
+            let valid_return = if function.is_async_native {
+                matches!(
+                    function.return_type,
+                    Type::I64 | Type::F32 | Type::F64 | Type::Bool | Type::Unit
+                )
+            } else {
+                matches!(
+                    function.return_type,
+                    Type::I64
+                        | Type::F32
+                        | Type::F64
+                        | Type::Str
+                        | Type::RawPointer(_, _)
+                        | Type::Unit
+                )
+            };
+            if !valid_return {
+                return Err(at(
+                    function.span,
+                    if function.is_async_native {
+                        "async_native return types support only `i64`, `f32`, `f64`, `bool`, and `unit`"
+                    } else {
+                        "C extern return types support only `i64`, `f32`, `f64`, `str`, raw pointer types, and `unit`"
+                    },
                 ));
             }
             if self.signatures.contains_key(&function.name) {
@@ -384,7 +437,12 @@ impl Checker {
                 .iter()
                 .map(|param| self.resolve_type(&param.ty, param.span))
                 .collect::<Result<_, _>>()?;
-            let return_type = self.resolve_type(&function.return_type, function.span)?;
+            let result_type = self.resolve_type(&function.return_type, function.span)?;
+            let return_type = if function.is_async_native {
+                self.native_task_type(result_type)
+            } else {
+                result_type
+            };
             if matches!(
                 return_type,
                 ValueType::Reference(_) | ValueType::MutableReference(_)
@@ -399,6 +457,7 @@ impl Checker {
                 Signature {
                     params,
                     return_type,
+                    is_async: false,
                     return_lifetime: None,
                     return_parameter_indices: Vec::new(),
                 },
@@ -440,6 +499,7 @@ impl Checker {
             Signature {
                 params: vec![ValueType::I64],
                 return_type: ValueType::Unit,
+                is_async: false,
                 return_lifetime: None,
                 return_parameter_indices: Vec::new(),
             },
@@ -449,6 +509,7 @@ impl Checker {
             Signature {
                 params: vec![ValueType::F64],
                 return_type: ValueType::Unit,
+                is_async: false,
                 return_lifetime: None,
                 return_parameter_indices: Vec::new(),
             },
@@ -458,6 +519,7 @@ impl Checker {
             Signature {
                 params: vec![ValueType::F32],
                 return_type: ValueType::Unit,
+                is_async: false,
                 return_lifetime: None,
                 return_parameter_indices: Vec::new(),
             },
@@ -468,6 +530,7 @@ impl Checker {
                 Signature {
                     params: vec![ValueType::Str],
                     return_type: ValueType::Unit,
+                    is_async: false,
                     return_lifetime: None,
                     return_parameter_indices: Vec::new(),
                 },
@@ -478,6 +541,7 @@ impl Checker {
             Signature {
                 params: vec![],
                 return_type: ValueType::I64,
+                is_async: false,
                 return_lifetime: None,
                 return_parameter_indices: Vec::new(),
             },
@@ -496,6 +560,7 @@ impl Checker {
                 Signature {
                     params,
                     return_type,
+                    is_async: false,
                     return_lifetime: None,
                     return_parameter_indices: Vec::new(),
                 },
@@ -678,7 +743,7 @@ impl Checker {
                 }
             }
             Expr::Unary { value, .. } => self.check_constant_initializer(value)?,
-            Expr::Try { span, .. } => {
+            Expr::Await { span, .. } | Expr::Try { span, .. } => {
                 return Err(at(
                     *span,
                     "global initializers must be compile-time constant expressions",
@@ -940,7 +1005,11 @@ impl Checker {
                     ));
                 }
             }
-            Type::Array(element, _) | Type::Vector(element) | Type::Weak(element) => {
+            Type::Array(element, _)
+            | Type::Vector(element)
+            | Type::Weak(element)
+            | Type::Future(element)
+            | Type::NativeTask(element) => {
                 result.extend(self.collect_type_reference_lifetimes(
                     element,
                     substitutions,
@@ -1018,6 +1087,10 @@ impl Checker {
 
     pub(super) fn check_function(&mut self, function: &Function) -> Result<(), Diagnostic> {
         self.current_function_owner = function.name.clone();
+        if self.collecting_effects {
+            self.function_scheduling_calls.remove(&function.name);
+        }
+        self.current_function_is_async = function.is_async;
         self.scopes.clear();
         self.immutable_scopes.clear();
         self.loans.clear();
@@ -1028,6 +1101,10 @@ impl Checker {
         self.expression_reference_origins.clear();
         self.checked_expression_types.clear();
         self.current_capture_effect = CaptureEffect::default();
+        self.scheduling_origins.clear();
+        self.expression_scheduling_origins.clear();
+        self.scheduling_prepass = false;
+        self.spawned_future_vectors.clear();
         self.lambda_scope_boundaries.clear();
         self.lambda_capture_scopes.clear();
         self.lambda_capture_borrow_snapshots.clear();
@@ -1060,8 +1137,11 @@ impl Checker {
         for (parameter_index, param) in function.params.iter().enumerate() {
             let ty = self.resolve_type(&param.ty, param.span)?;
             self.scopes[0].insert(param.name.clone(), ty);
+            self.scheduling_origins
+                .insert((0, param.name.clone()), vec![parameter_index]);
             self.initialize_move_binding(0, &param.name, ty)?;
             let contains_function = self.type_contains_function(ty)?;
+            let contains_future = self.type_contains_future(ty)?;
             let may_yield_function = self.type_may_yield_function(ty)?;
             if let Some(kind) = reference_kind(ty) {
                 let provenance = self.parameter_loan(
@@ -1132,17 +1212,40 @@ impl Checker {
                 // rather than lost.
                 origin.mark_function_free();
             }
+            if !matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_))
+                && contains_future
+                && !self
+                    .reference_origins
+                    .contains_key(&(0, param.name.clone()))
+            {
+                let mut provenance = self.parameter_loan(parameter_index, None, BorrowKind::Shared);
+                if !may_yield_function {
+                    provenance.mark_function_free();
+                }
+                self.reference_origins
+                    .insert((0, param.name.clone()), provenance);
+            }
             if matches!(ty, ValueType::Reference(_) | ValueType::MutableReference(_)) {
                 self.immutable_scopes[0].insert(param.name.clone());
             }
         }
+        // `return_type` remains the body's payload type for async functions.
+        // The signature collected above is the public `Future<T>` call type.
         let return_type = self.resolve_type(&function.return_type, function.span)?;
         self.return_lifetime = declared_signature.and_then(|signature| signature.return_lifetime);
         self.return_lifetime_elided = false;
         self.current_return_type = return_type;
         let checked = self.check_block(&function.body, return_type, true);
+        if self.collecting_effects && checked.is_err() {
+            // A body error must not truncate the scheduling summary: callers
+            // still need every edge declared later in this function, and the
+            // original error remains visible to the final checking pass.
+            self.recollect_scheduling_after_body_error(function);
+        }
+        let tracks_capture_effect =
+            self.type_contains_function(return_type)? || self.type_contains_future(return_type)?;
         if self.collecting_effects {
-            if self.type_contains_function(return_type)? {
+            if tracks_capture_effect {
                 let effect = if checked.is_ok() {
                     std::mem::take(&mut self.current_capture_effect)
                 } else {
@@ -1167,7 +1270,7 @@ impl Checker {
                 ),
             ));
         }
-        if self.type_contains_function(return_type)? {
+        if tracks_capture_effect {
             let effect = std::mem::take(&mut self.current_capture_effect);
             self.function_capture_effects
                 .insert(function.name.clone(), effect);

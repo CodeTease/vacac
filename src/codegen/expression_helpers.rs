@@ -126,18 +126,22 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     pub(super) fn resolve_function_name(&self, name: &str) -> Option<String> {
+        let callable = |candidate: &str| {
+            self.functions.contains_key(candidate)
+                || self.async_native_functions.contains_key(candidate)
+        };
         if let Some(root) = name.strip_prefix("::") {
-            return self.functions.contains_key(root).then(|| root.to_owned());
+            return callable(root).then(|| root.to_owned());
         }
         let qualified = if self.module_context.is_empty() {
             name.to_owned()
         } else {
             format!("{}::{name}", self.module_context)
         };
-        if self.functions.contains_key(&qualified) {
+        if callable(&qualified) {
             Some(qualified)
         } else {
-            self.functions.contains_key(name).then(|| name.to_owned())
+            callable(name).then(|| name.to_owned())
         }
     }
 

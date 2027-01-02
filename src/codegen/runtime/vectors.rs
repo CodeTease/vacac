@@ -963,6 +963,18 @@ impl<'ctx> Codegen<'ctx> {
                 };
                 Ok(ArrayElementType::MutableReference(index))
             }
+            Type::Future(_) => {
+                let ValueType::Future(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                Ok(ArrayElementType::Future(index))
+            }
+            Type::NativeTask(_) => {
+                let ValueType::NativeTask(index) = self.resolve_type(element, span)? else {
+                    unreachable!()
+                };
+                Ok(ArrayElementType::NativeTask(index))
+            }
             Type::Weak(_) => {
                 let ValueType::Weak(index) = self.resolve_type(element, span)? else {
                     unreachable!()

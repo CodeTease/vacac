@@ -61,7 +61,8 @@ impl Checker {
                     || (tail_origin
                         .as_ref()
                         .is_some_and(|origin| !origin.sources.is_empty())
-                        && self.type_contains_function(tail_type)?)
+                        && (self.type_contains_function(tail_type)?
+                            || self.type_contains_future(tail_type)?))
                 {
                     self.validate_return_provenance(tail, span_of_expr(tail))?;
                 }
@@ -82,6 +83,8 @@ impl Checker {
         self.loop_scopes.pop();
         self.pop_loan_scope();
         self.reference_origins
+            .retain(|(index, _), _| *index < exited_scope);
+        self.scheduling_origins
             .retain(|(index, _), _| *index < exited_scope);
         self.clear_move_scope(exited_scope);
         Ok(returns)
@@ -169,7 +172,9 @@ impl Checker {
     ) -> Result<(), Diagnostic> {
         let has_references = self.type_has_references(value_type)?;
         let tracks_origins = has_references
-            || (!origin.sources.is_empty() && self.type_contains_function(value_type)?);
+            || (!origin.sources.is_empty()
+                && (self.type_contains_function(value_type)?
+                    || self.type_contains_future(value_type)?));
         if self.collecting_effects || !tracks_origins {
             return Ok(());
         }
@@ -352,6 +357,7 @@ impl Checker {
                 let mut origins = HashMap::default();
                 let origin = self.component_origin(value)?;
                 Self::pattern_origins(pattern, &origin, &mut origins);
+                let scheduling_sources = self.scheduling_expr_sources(value);
                 if bindings.is_empty()
                     && let Some(kind) = reference_kind(binding_type)
                 {
@@ -359,10 +365,21 @@ impl Checker {
                 }
                 for (name, binding_type) in bindings {
                     self.nll_record_local_def(current_scope_index, &name);
+                    self.scheduling_origins.insert(
+                        (current_scope_index, name.clone()),
+                        scheduling_sources.clone(),
+                    );
                     let mut provenance = origins.remove(&name).unwrap_or_default();
                     provenance.strip_owned_capabilities();
                     if self.type_has_references(binding_type)?
-                        || matches!(binding_type, ValueType::Vector(_) | ValueType::Weak(_))
+                        || matches!(
+                            binding_type,
+                            ValueType::Vector(_)
+                                | ValueType::Weak(_)
+                                | ValueType::Future(_)
+                                | ValueType::NativeTask(_)
+                        )
+                        || self.type_contains_future(binding_type)?
                         || (self.type_contains_function(binding_type)?
                             && (!provenance.sources.is_empty()
                                 || provenance.capture_effect.is_some()))
@@ -443,6 +460,14 @@ impl Checker {
                     origin.vector_site = None;
                     origin
                 });
+                if let Some((scope, _)) = self.lookup_local_with_scope(name) {
+                    let scheduling_sources = self.scheduling_expr_sources(value);
+                    let origins = self
+                        .scheduling_origins
+                        .entry((scope, name.clone()))
+                        .or_default();
+                    Self::extend_scheduling_sources(origins, scheduling_sources);
+                }
                 let target = Expr::Variable(name.clone(), *span, Vec::new());
                 self.detach_assigned_place(&target);
                 self.restore_assigned_place(&target, *span)?;
@@ -450,9 +475,17 @@ impl Checker {
                     || (value_origin.as_ref().is_some_and(|origin| {
                         !origin.sources.is_empty() || origin.capture_effect.is_some()
                     }) && (self.type_contains_function(binding_type)?
-                        || matches!(binding_type, ValueType::Weak(_))));
+                        || self.type_contains_future(binding_type)?
+                        || matches!(binding_type, ValueType::Weak(_) | ValueType::NativeTask(_))));
                 if value_has_references
-                    || matches!(binding_type, ValueType::Vector(_) | ValueType::Weak(_))
+                    || matches!(
+                        binding_type,
+                        ValueType::Vector(_)
+                            | ValueType::Weak(_)
+                            | ValueType::Future(_)
+                            | ValueType::NativeTask(_)
+                    )
+                    || self.type_contains_future(binding_type)?
                 {
                     if let Some((scope, _)) = self.lookup_local_with_scope(name) {
                         self.nll_record_local_def(scope, name);
@@ -580,6 +613,7 @@ impl Checker {
                         "vector element assignment",
                     )?;
                     let value_origin = self.reference_origin(value)?;
+                    let scheduling_sources = self.scheduling_expr_sources(value);
                     self.record_place_assignment_origin(
                         root,
                         target,
@@ -588,6 +622,7 @@ impl Checker {
                         vector_place,
                         destination_origin.as_ref(),
                         value_origin,
+                        &scheduling_sources,
                         *span,
                     )?;
                     self.nll_record_target_uses(target);
@@ -629,6 +664,7 @@ impl Checker {
                     )?;
                 }
                 let value_origin = self.reference_origin(value)?;
+                let scheduling_sources = self.scheduling_expr_sources(value);
                 if !through_pointer {
                     self.detach_assigned_place(target);
                     self.restore_assigned_place(target, *span)?;
@@ -641,6 +677,7 @@ impl Checker {
                     vector_place,
                     destination_origin.as_ref(),
                     value_origin,
+                    &scheduling_sources,
                     *span,
                 )?;
                 self.nll_record_target_uses(target);
@@ -727,6 +764,7 @@ impl Checker {
             Stmt::While {
                 condition, body, ..
             } => {
+                self.converge_loop_scheduling(body);
                 let header = self.nll.current().expect("statement point exists");
                 let condition_type = self.check_expr(condition, false)?;
                 self.expect_type(
@@ -802,6 +840,8 @@ impl Checker {
                 self.loop_scopes
                     .push(crate::collections::set_from([name.clone()]));
                 let loop_scope = self.scopes.len() - 1;
+                self.scheduling_origins
+                    .insert((loop_scope, name.clone()), Vec::new());
                 self.nll.record_def(loop_scope, name);
                 let body_entry = self.nll.new_node();
                 let exit = self.nll.new_node();
@@ -826,6 +866,7 @@ impl Checker {
                         continues: Vec::new(),
                     },
                 });
+                self.converge_loop_scheduling(body);
                 let body_result = self.check_block(body, return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
                 let body_reachable = self.nll.current().is_some();
@@ -838,6 +879,8 @@ impl Checker {
                 self.immutable_scopes.pop();
                 self.loop_scopes.pop();
                 self.pop_loan_scope();
+                self.scheduling_origins
+                    .retain(|(scope, _), _| *scope < loop_scope);
                 self.finish_loop_moves(&context.moves, body_moves.as_ref(), span_of_expr(start))?;
                 self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)
@@ -870,6 +913,9 @@ impl Checker {
                 self.loop_scopes
                     .push(crate::collections::set_from([name.clone()]));
                 let loop_scope = self.scopes.len() - 1;
+                let element_scheduling = self.scheduling_expr_sources(array);
+                self.scheduling_origins
+                    .insert((loop_scope, name.clone()), element_scheduling);
                 self.nll.record_def(loop_scope, name);
                 let body_entry = self.nll.new_node();
                 let exit = self.nll.new_node();
@@ -881,7 +927,14 @@ impl Checker {
                 self.push_loan_scope();
                 let snapshot = self.reference_origins.clone();
                 if self.type_has_references(element_type)?
-                    || matches!(element_type, ValueType::Vector(_) | ValueType::Weak(_))
+                    || matches!(
+                        element_type,
+                        ValueType::Vector(_)
+                            | ValueType::Weak(_)
+                            | ValueType::Future(_)
+                            | ValueType::NativeTask(_)
+                    )
+                    || self.type_contains_future(element_type)?
                     || (self.type_contains_function(element_type)?
                         && (!element_origin.sources.is_empty()
                             || element_origin.capture_effect.is_some()))
@@ -910,6 +963,7 @@ impl Checker {
                         continues: Vec::new(),
                     },
                 });
+                self.converge_loop_scheduling(body);
                 let body_result = self.check_block(body, return_type, false);
                 let context = self.loop_contexts.pop().expect("loop context exists");
                 let body_reachable = self.nll.current().is_some();
@@ -924,6 +978,8 @@ impl Checker {
                 self.pop_loan_scope();
                 self.finish_loop_moves(&context.moves, body_moves.as_ref(), *span)?;
                 self.reference_origins
+                    .retain(|(scope, _), _| *scope < loop_scope);
+                self.scheduling_origins
                     .retain(|(scope, _), _| *scope < loop_scope);
                 self.merge_loop_origins(context, snapshot, body_reachable);
                 Ok(false)
@@ -1043,7 +1099,8 @@ impl Checker {
                         || (value_origin
                             .as_ref()
                             .is_some_and(|origin| !origin.sources.is_empty())
-                            && self.type_contains_function(value_type)?)
+                            && (self.type_contains_function(value_type)?
+                                || self.type_contains_future(value_type)?))
                     {
                         self.validate_return_provenance(value, *span)?;
                     }
@@ -1073,12 +1130,52 @@ impl Checker {
         crosses_vector: bool,
         destination: Option<&ReferenceProvenance>,
         value_origin: Option<ReferenceProvenance>,
+        scheduling_sources: &[usize],
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if !scheduling_sources.is_empty()
+            && let Some((scope, root_type)) = self.lookup_local_with_scope(root)
+        {
+            self.extend_scheduling_origins_at(scope, root, scheduling_sources);
+            if !through_pointer {
+                if matches!(root_type, ValueType::Vector(_)) {
+                    self.extend_vector_scheduling_aliases(
+                        scope,
+                        root,
+                        root_type,
+                        scheduling_sources,
+                    )?;
+                }
+            } else if let Some(destination) = destination {
+                let mut destinations = Vec::new();
+                for source in &destination.sources {
+                    let Some(place) = source.place() else {
+                        continue;
+                    };
+                    let BorrowRoot::Local { scope_index, name } = &place.root else {
+                        continue;
+                    };
+                    let key = (*scope_index, name.clone());
+                    if key != (scope, root.to_owned()) && !destinations.contains(&key) {
+                        destinations.push(key);
+                    }
+                }
+                for (destination_scope, destination_name) in destinations {
+                    self.extend_scheduling_origins_at(
+                        destination_scope,
+                        &destination_name,
+                        scheduling_sources,
+                    );
+                }
+            }
+        }
         let value_has_references = self.type_has_references(target_type)?
             || (value_origin.as_ref().is_some_and(|origin| {
-                !origin.sources.is_empty() || origin.capture_effect.is_some()
+                !origin.sources.is_empty()
+                    || !origin.retained_vector_sites().is_empty()
+                    || origin.capture_effect.is_some()
             }) && (self.type_contains_function(target_type)?
+                || self.type_contains_future(target_type)?
                 || matches!(target_type, ValueType::Weak(_))));
         if !value_has_references {
             return Ok(());
@@ -1121,7 +1218,7 @@ impl Checker {
         }
         let bound = self.bind_assignment_reference(provenance, span)?;
         if !through_pointer && matches!(root_type, ValueType::Vector(_)) {
-            self.record_vector_origin_aliases(scope, root, root_type, &bound)?;
+            self.record_vector_origin_aliases(scope, root, root_type, &bound, span)?;
         } else {
             if !through_pointer
                 && !matches!(root_type, ValueType::Vector(_))
@@ -1206,9 +1303,10 @@ impl Checker {
                     pending.push(array);
                     pending.push(index);
                 }
-                Expr::Field { value, .. } | Expr::Unary { value, .. } | Expr::Try { value, .. } => {
-                    pending.push(value)
-                }
+                Expr::Field { value, .. }
+                | Expr::Unary { value, .. }
+                | Expr::Await { value, .. }
+                | Expr::Try { value, .. } => pending.push(value),
                 Expr::Binary { left, right, .. } => {
                     pending.push(left);
                     pending.push(right);
