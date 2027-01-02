@@ -40,6 +40,7 @@ impl Checker {
     ) -> Result<ValueType, Diagnostic> {
         let value_type = self.check_expr(value, false)?;
         let value_origin = self.reference_origin(value)?;
+        let value_scheduling = self.scheduling_expr_sources(value);
         if !Self::is_matchable(value_type) {
             return Err(at(
                 span,
@@ -92,7 +93,7 @@ impl Checker {
             self.begin_conditional_branch(&conditional);
             self.restore_move_snapshot(&move_snapshot);
             let (actual, origin, moves_after_arm) =
-                self.check_match_arm_body(arm, bindings, value_origin.clone())?;
+                self.check_match_arm_body(arm, bindings, value_origin.clone(), &value_scheduling)?;
             let arm_reachable = self.nll.current().is_some();
             let loans_after_arm = self.end_conditional_branch(arm_reachable);
             let origins_after_arm = self.reference_origins.clone();
@@ -153,6 +154,7 @@ impl Checker {
         arm: &MatchArm,
         bindings: Vec<(String, ValueType)>,
         value_origin: Option<ReferenceProvenance>,
+        value_scheduling: &[usize],
     ) -> Result<(ValueType, ReferenceProvenance, ownership::MoveState), Diagnostic> {
         let arm_scope = self.scopes.len();
         for (name, _) in &bindings {
@@ -163,6 +165,8 @@ impl Checker {
         let arm_scope = self.scopes.len() - 1;
         let bound_types = self.scopes[arm_scope].clone();
         for (name, ty) in bound_types {
+            self.scheduling_origins
+                .insert((arm_scope, name.clone()), value_scheduling.to_vec());
             self.initialize_move_binding(arm_scope, &name, ty)?;
         }
         self.immutable_scopes
@@ -178,6 +182,7 @@ impl Checker {
                 if self.type_has_references(ty)?
                     || (self.type_contains_function(ty)?
                         && (!origin.sources.is_empty() || origin.capture_effect.is_some()))
+                    || self.type_contains_future(ty)?
                     || matches!(
                         ty,
                         ValueType::Vector(_) | ValueType::Future(_) | ValueType::NativeTask(_)
@@ -223,6 +228,8 @@ impl Checker {
         self.loop_scopes.pop();
         self.pop_loan_scope();
         self.reference_origins
+            .retain(|(scope, _), _| *scope < arm_scope);
+        self.scheduling_origins
             .retain(|(scope, _), _| *scope < arm_scope);
         self.clear_move_scope(arm_scope);
         result.map(|(ty, origin)| (ty, origin, moves_after_arm))

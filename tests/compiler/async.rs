@@ -341,6 +341,168 @@ fn async_scheduling_summaries_survive_body_errors_before_edges() {
 }
 
 #[test]
+fn async_rejects_borrowed_futures_in_future_aggregates() {
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> i64 { f() }
+        fn make(f: fn() -> i64) -> (Future<i64>,) { (hold(f),) }
+        fn bad() -> (Future<i64>,) {
+            const x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            make(cb)
+        }
+        fn main() -> i64 { 0 }
+    "#,
+        "async_return_borrowed_future_aggregate",
+        "cannot return a value containing a reference to a local binding",
+    );
+    for source in [
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> i64 { f() }
+        fn bad() -> i64 {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            const fut = hold(cb);
+            const stored = (fut,);
+            x = 6;
+            const again = stored;
+            0
+        }
+        fn main() -> i64 { 0 }
+        "#,
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> i64 { f() }
+        fn make(f: fn() -> i64) -> (Future<i64>,) { (hold(f),) }
+        fn bad() -> i64 {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            const stored = make(cb);
+            x = 6;
+            const again = stored;
+            0
+        }
+        fn main() -> i64 { 0 }
+        "#,
+    ] {
+        assert_compile_error(
+            source,
+            "async_local_borrowed_future_aggregate_mutation",
+            "cannot modify `x` while it is borrowed",
+        );
+    }
+    assert_success(
+        r#"
+        use std::task;
+        async fn clean() -> i64 { 1 }
+        fn ignore(f: fn() -> i64) -> (Future<i64>,) { (clean(),) }
+        fn main() -> i64 {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            const stored = ignore(cb);
+            x = 6;
+            const again = stored;
+            0
+        }
+    "#,
+        "async_future_aggregate_factory_ignores_callback",
+        "",
+    );
+}
+
+#[test]
+fn async_scheduling_propagates_through_forwarding_paths() {
+    for source in [
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn launch(f: Future<fn() -> i64>) -> i64 { task::spawn(f); 0 }
+        fn forward(f: Future<fn() -> i64>) -> i64 {
+            match (f,) { (g,) => { launch(g) }, }
+        }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }
+        "#,
+        r#"
+        use std::task;
+        struct Holder { fut: Future<fn() -> i64> }
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn launch(f: Future<fn() -> i64>) -> i64 { task::spawn(f); 0 }
+        fn forward(f: Future<fn() -> i64>) -> i64 {
+            let holder = Holder { fut: f };
+            holder.fut = f;
+            launch(holder.fut);
+            0
+        }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }
+        "#,
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn launch(f: Future<fn() -> i64>) -> i64 { task::spawn(f); 0 }
+        fn forward(f: Future<fn() -> i64>) -> i64 {
+            let v: Vec<Future<fn() -> i64>> = vec_new();
+            const alias = v;
+            vec_push(v, f);
+            launch(alias[0]);
+            0
+        }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }
+        "#,
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn launch(start: fn() -> Future<fn() -> i64>) -> i64 { task::spawn(start()); 0 }
+        fn forward(f: Future<fn() -> i64>) -> i64 {
+            const start = fn() -> Future<fn() -> i64> { f };
+            launch(start);
+            0
+        }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }
+        "#,
+    ] {
+        assert_compile_error(
+            source,
+            "async_scheduling_forwarding_path",
+            "cannot schedule a future that borrows a local binding",
+        );
+    }
+}
+
+#[test]
 fn async_rejects_invalid_await_and_reference_boundaries() {
     assert_compile_error(
         "fn main() -> i64 { await 1; 0 }",

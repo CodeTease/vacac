@@ -949,6 +949,10 @@ struct Checker {
     /// Current function parameter indices flowing into each local binding
     /// while scheduling effects are collected.
     scheduling_origins: HashMap<(usize, String), Vec<usize>>,
+    /// Scheduling sources recorded for scope-local variable uses while effect
+    /// summary passes check their bodies, so a match/if expression result can
+    /// still forward those sources after the branch scope is popped.
+    expression_scheduling_origins: HashMap<*const Expr, Vec<usize>>,
     /// Accumulator for the function or lambda body currently being checked.
     /// Every checked return value that contains a function value contributes
     /// its parameter origins here.
@@ -1047,6 +1051,7 @@ impl Checker {
             function_scheduling_effects: HashMap::default(),
             function_scheduling_calls: HashMap::default(),
             scheduling_origins: HashMap::default(),
+            expression_scheduling_origins: HashMap::default(),
             current_capture_effect: CaptureEffect::default(),
             collecting_effects: false,
             nll: nll::NllState::default(),

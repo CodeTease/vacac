@@ -8,6 +8,7 @@ use super::*;
 struct FallbackBinding {
     sources: Vec<usize>,
     ty: Option<ValueType>,
+    vector_site: Option<OriginSite>,
 }
 
 impl Checker {
@@ -68,6 +69,35 @@ impl Checker {
         }
     }
 
+    pub(super) fn extend_scheduling_origins_at(
+        &mut self,
+        scope: usize,
+        name: &str,
+        sources: &[usize],
+    ) {
+        if sources.is_empty() {
+            return;
+        }
+        let existing = self
+            .scheduling_origins
+            .entry((scope, name.to_owned()))
+            .or_default();
+        Self::extend_scheduling_sources(existing, sources.iter().copied());
+    }
+
+    fn extend_scheduling_destinations(
+        &mut self,
+        destinations: &[(usize, String)],
+        sources: &[usize],
+    ) {
+        if sources.is_empty() {
+            return;
+        }
+        for (scope, name) in destinations {
+            self.extend_scheduling_origins_at(*scope, name, sources);
+        }
+    }
+
     fn scheduling_local_sources(&self, name: &str) -> Vec<usize> {
         let Some((scope, _)) = self.lookup_local_with_scope(name) else {
             return Vec::new();
@@ -76,6 +106,25 @@ impl Checker {
             .get(&(scope, name.to_owned()))
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn record_expression_scheduling_origin(&mut self, expr: &Expr) {
+        if !self.collecting_effects {
+            return;
+        }
+        let local_sources = match expr {
+            Expr::Variable(name, ..) if self.lookup_local(name).is_some() => {
+                Some(self.scheduling_local_sources(name))
+            }
+            Expr::Call { name, .. } if self.lookup_local(name).is_some() => {
+                Some(self.scheduling_local_sources(name))
+            }
+            _ => None,
+        };
+        if let Some(sources) = local_sources {
+            self.expression_scheduling_origins
+                .insert(expr as *const Expr, sources);
+        }
     }
 
     fn scheduling_type_can_carry(ty: ValueType) -> bool {
@@ -120,7 +169,14 @@ impl Checker {
             | Expr::Null { .. }
             | Expr::Unit(..) => {}
             Expr::Variable(name, ..) => {
-                Self::extend_scheduling_sources(out, self.scheduling_local_sources(name));
+                if let Some(sources) = self
+                    .expression_scheduling_origins
+                    .get(&(expr as *const Expr))
+                {
+                    Self::extend_scheduling_sources(out, sources.iter().copied());
+                } else {
+                    Self::extend_scheduling_sources(out, self.scheduling_local_sources(name));
+                }
             }
             Expr::Tuple(values, _) | Expr::Array(values, _) => {
                 for value in values {
@@ -145,7 +201,12 @@ impl Checker {
                 self.collect_scheduling_expr_sources(right, out);
             }
             Expr::Call { name, args, .. } => {
-                Self::extend_scheduling_sources(out, self.scheduling_local_sources(name));
+                let local_sources = self
+                    .expression_scheduling_origins
+                    .get(&(expr as *const Expr))
+                    .cloned()
+                    .unwrap_or_else(|| self.scheduling_local_sources(name));
+                Self::extend_scheduling_sources(out, local_sources);
                 for argument in args {
                     self.collect_scheduling_expr_sources(argument, out);
                 }
@@ -161,7 +222,30 @@ impl Checker {
                     self.collect_scheduling_expr_sources(argument, out);
                 }
             }
-            Expr::Lambda { .. } => {}
+            Expr::Lambda { span, .. } => {
+                let Some(captures) = self
+                    .lambda_captures
+                    .get(&LambdaKey::new(&self.current_function_owner, *span))
+                else {
+                    return;
+                };
+                for capture in captures {
+                    let can_carry = self
+                        .scopes
+                        .get(capture.scope_index)
+                        .and_then(|scope| scope.get(&capture.name))
+                        .is_some_and(|ty| Self::scheduling_type_can_carry(*ty));
+                    if !can_carry {
+                        continue;
+                    }
+                    if let Some(sources) = self
+                        .scheduling_origins
+                        .get(&(capture.scope_index, capture.name.clone()))
+                    {
+                        Self::extend_scheduling_sources(out, sources.iter().copied());
+                    }
+                }
+            }
             Expr::If {
                 condition,
                 then_block,
@@ -274,6 +358,73 @@ impl Checker {
             .iter()
             .rev()
             .find_map(|scope| scope.get(name).cloned())
+    }
+
+    fn fallback_lookup_binding_index(
+        scopes: &[HashMap<String, FallbackBinding>],
+        name: &str,
+    ) -> Option<(usize, String)> {
+        scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, scope)| scope.contains_key(name).then(|| (index, name.to_owned())))
+    }
+
+    fn fallback_expr_vector_site(
+        expr: &Expr,
+        scopes: &[HashMap<String, FallbackBinding>],
+    ) -> Option<OriginSite> {
+        match expr {
+            Expr::Call {
+                name, args, span, ..
+            } if name == "vec_new" && args.is_empty() => Some((span.file, span.line, span.column)),
+            Expr::Variable(name, ..) => {
+                Self::fallback_lookup_binding(scopes, name).and_then(|binding| binding.vector_site)
+            }
+            _ => None,
+        }
+    }
+
+    fn fallback_extend_aliases(
+        scopes: &mut [HashMap<String, FallbackBinding>],
+        root: &str,
+        site: Option<OriginSite>,
+        root_type: Option<ValueType>,
+        sources: &[usize],
+    ) {
+        if sources.is_empty() {
+            return;
+        }
+        for scope in scopes.iter_mut() {
+            for (name, binding) in scope.iter_mut() {
+                if name == root {
+                    continue;
+                }
+                let shares_storage = match (site, binding.vector_site) {
+                    (Some(site), Some(other)) => site == other,
+                    (None, _) => {
+                        matches!(root_type, Some(ValueType::Vector(_))) && binding.ty == root_type
+                    }
+                    _ => false,
+                };
+                if shares_storage {
+                    Self::extend_scheduling_sources(&mut binding.sources, sources.iter().copied());
+                }
+            }
+        }
+    }
+
+    fn fallback_extend_binding(
+        scopes: &mut [HashMap<String, FallbackBinding>],
+        name: &str,
+        sources: &[usize],
+    ) -> Option<Vec<usize>> {
+        let (scope_index, binding_name) = Self::fallback_lookup_binding_index(scopes, name)?;
+        let binding = scopes[scope_index].get_mut(&binding_name)?;
+        let previous = binding.sources.clone();
+        Self::extend_scheduling_sources(&mut binding.sources, sources.iter().copied());
+        Some(previous)
     }
 
     fn collect_fallback_pattern_bindings(pattern: &MatchPattern, out: &mut Vec<String>) {
@@ -415,6 +566,7 @@ impl Checker {
                 FallbackBinding {
                     sources: vec![index],
                     ty,
+                    vector_site: None,
                 },
             );
         }
@@ -436,6 +588,7 @@ impl Checker {
                 } => {
                     let mut sources = Vec::new();
                     self.collect_fallback_expr(value, scopes, &mut sources);
+                    Self::extend_scheduling_sources(out, sources.iter().copied());
                     let binding_ty = match ty {
                         Some(ty) => self.resolve_type(ty, span_of_expr(value)).ok(),
                         None => self.fallback_expr_type(value, scopes),
@@ -447,12 +600,14 @@ impl Checker {
                     } else {
                         None
                     };
+                    let vector_site = Self::fallback_expr_vector_site(value, scopes);
                     for binding in bindings {
                         scopes.last_mut().unwrap().insert(
                             binding,
                             FallbackBinding {
                                 sources: sources.clone(),
                                 ty: binding_ty,
+                                vector_site,
                             },
                         );
                     }
@@ -461,14 +616,25 @@ impl Checker {
                     let mut sources = Vec::new();
                     self.collect_fallback_expr(value, scopes, &mut sources);
                     let value_ty = self.fallback_expr_type(value, scopes);
+                    let value_site = Self::fallback_expr_vector_site(value, scopes);
+                    let mut updated = None;
                     for scope in scopes.iter_mut().rev() {
                         if let Some(existing) = scope.get_mut(name) {
-                            Self::extend_scheduling_sources(&mut existing.sources, sources);
+                            let previous = existing.sources.clone();
+                            Self::extend_scheduling_sources(&mut existing.sources, sources.clone());
                             if existing.ty.is_none() {
                                 existing.ty = value_ty;
                             }
+                            if existing.vector_site.is_none() {
+                                existing.vector_site = value_site;
+                            }
+                            updated = Some((existing.vector_site, existing.ty, previous));
                             break;
                         }
+                    }
+                    if let Some((site, ty, previous)) = updated {
+                        Self::extend_scheduling_sources(out, previous.iter().copied());
+                        Self::fallback_extend_aliases(scopes, name, site, ty, &sources);
                     }
                 }
                 Stmt::AssignPlace { target, value, .. } => {
@@ -476,12 +642,17 @@ impl Checker {
                     self.collect_fallback_expr(target, scopes, &mut ignored);
                     let mut sources = Vec::new();
                     self.collect_fallback_expr(value, scopes, &mut sources);
-                    if let Expr::Variable(name, ..) = target {
-                        for scope in scopes.iter_mut().rev() {
-                            if let Some(existing) = scope.get_mut(name) {
-                                Self::extend_scheduling_sources(&mut existing.sources, sources);
-                                break;
-                            }
+                    if let Some(name) = assignment_root(target) {
+                        if let Some(previous) =
+                            Self::fallback_extend_binding(scopes, name, &sources)
+                        {
+                            Self::extend_scheduling_sources(out, previous.iter().copied());
+                        }
+                        if let Some(binding) = Self::fallback_lookup_binding(scopes, name) {
+                            let site = binding.vector_site;
+                            let ty = binding.ty;
+                            let root = name.to_owned();
+                            Self::fallback_extend_aliases(scopes, &root, site, ty, &sources);
                         }
                     } else {
                         Self::extend_scheduling_sources(out, sources);
@@ -517,6 +688,7 @@ impl Checker {
                         FallbackBinding {
                             sources: Vec::new(),
                             ty: Some(ValueType::I64),
+                            vector_site: None,
                         },
                     );
                     scopes.push(loop_scope);
@@ -546,6 +718,7 @@ impl Checker {
                         FallbackBinding {
                             sources,
                             ty: element_ty,
+                            vector_site: None,
                         },
                     );
                     scopes.push(loop_scope);
@@ -616,6 +789,23 @@ impl Checker {
                     Self::extend_scheduling_sources(out, sources.iter().copied());
                     arguments.push(sources);
                 }
+                if local_binding.is_none()
+                    && name == "vec_push"
+                    && args.len() == 2
+                    && let Some(root) = assignment_root(&args[0])
+                {
+                    if let Some(previous) =
+                        Self::fallback_extend_binding(scopes, root, &arguments[1])
+                    {
+                        Self::extend_scheduling_sources(out, previous.iter().copied());
+                    }
+                    if let Some(binding) = Self::fallback_lookup_binding(scopes, root) {
+                        let site = binding.vector_site;
+                        let ty = binding.ty;
+                        let root = root.to_owned();
+                        Self::fallback_extend_aliases(scopes, &root, site, ty, &arguments[1]);
+                    }
+                }
                 if let Some(binding) = local_binding {
                     Self::extend_scheduling_sources(out, binding.sources);
                     if let Some(shape) = binding.ty.and_then(|ty| self.fallback_shape_for_type(ty))
@@ -658,12 +848,12 @@ impl Checker {
                         FallbackBinding {
                             sources: Vec::new(),
                             ty,
+                            vector_site: None,
                         },
                     );
                 }
                 scopes.push(lambda_scope);
-                let mut ignored = Vec::new();
-                self.collect_fallback_block(body, scopes, &mut ignored);
+                self.collect_fallback_block(body, scopes, out);
                 scopes.pop();
             }
             Expr::If {
@@ -677,7 +867,10 @@ impl Checker {
                 self.collect_fallback_block(else_block, scopes, out);
             }
             Expr::Match { value, arms, .. } => {
-                self.collect_fallback_expr(value, scopes, out);
+                let mut value_sources = Vec::new();
+                self.collect_fallback_expr(value, scopes, &mut value_sources);
+                Self::extend_scheduling_sources(out, value_sources.iter().copied());
+                let value_site = Self::fallback_expr_vector_site(value, scopes);
                 for arm in arms {
                     let mut arm_scope = HashMap::default();
                     let mut bindings = Vec::new();
@@ -686,8 +879,9 @@ impl Checker {
                         arm_scope.insert(
                             binding,
                             FallbackBinding {
-                                sources: Vec::new(),
+                                sources: value_sources.clone(),
                                 ty: None,
+                                vector_site: value_site,
                             },
                         );
                     }
@@ -775,6 +969,7 @@ impl Checker {
             self.consume_place_value(expr, ty, span_of_expr(expr))?;
         }
         self.checked_expression_types.insert(expr, ty);
+        self.record_expression_scheduling_origin(expr);
         Ok(ty)
     }
 
@@ -788,6 +983,7 @@ impl Checker {
     ) -> Result<ValueType, Diagnostic> {
         let ty = self.check_expr_inner(expr, allow_min_magnitude)?;
         self.checked_expression_types.insert(expr, ty);
+        self.record_expression_scheduling_origin(expr);
         Ok(ty)
     }
 
@@ -1049,7 +1245,9 @@ impl Checker {
                 let field_type = field.ty.clone();
                 let field_span = field.span;
                 let resolved = self.resolve_type(&field_type, field_span)?;
-                if (self.type_has_references(resolved)? || self.type_contains_function(resolved)?)
+                if (self.type_has_references(resolved)?
+                    || self.type_contains_function(resolved)?
+                    || self.type_contains_future(resolved)?)
                     && let Some(origin) = self.reference_origin(value)?
                 {
                     self.expression_reference_origins.insert(
@@ -1572,8 +1770,16 @@ impl Checker {
                         "vector element",
                     )?;
                     let origin = self.component_origin(&args[1])?;
+                    let scheduling_sources = self.scheduling_expr_sources(&args[1]);
                     if !origin.sources.is_empty() {
-                        self.record_vector_push_origin(&args[0], origin, *span)?;
+                        self.record_vector_push_origin(
+                            &args[0],
+                            origin,
+                            &scheduling_sources,
+                            *span,
+                        )?;
+                    } else if !scheduling_sources.is_empty() {
+                        self.record_vector_push_scheduling_sources(&args[0], &scheduling_sources)?;
                     }
                     return Ok(ValueType::Unit);
                 }
@@ -1857,11 +2063,21 @@ impl Checker {
                     }
                     self.reject_overlapping_reference_arguments(args, &actuals, &origins)?;
                     self.record_reference_argument_uses(&actuals, &origins);
-                    if name == "vec_push"
-                        && args.len() == 2
-                        && let Some(origin) = origins.get(1).cloned().flatten()
-                    {
-                        self.record_vector_push_origin(&args[0], origin, *span)?;
+                    if name == "vec_push" && args.len() == 2 {
+                        let scheduling_sources = self.scheduling_expr_sources(&args[1]);
+                        if let Some(origin) = origins.get(1).cloned().flatten() {
+                            self.record_vector_push_origin(
+                                &args[0],
+                                origin,
+                                &scheduling_sources,
+                                *span,
+                            )?;
+                        } else if !scheduling_sources.is_empty() {
+                            self.record_vector_push_scheduling_sources(
+                                &args[0],
+                                &scheduling_sources,
+                            )?;
+                        }
                     }
                     Ok(())
                 })();
@@ -1880,7 +2096,7 @@ impl Checker {
                     let origin = self.future_call_origin(&CaptureEffect::all(), None, args)?;
                     self.expression_reference_origins
                         .insert((span.file, span.line, span.column), origin);
-                } else if matches!(return_type, ValueType::Future(_)) {
+                } else if self.type_contains_future(return_type)? {
                     // Synchronous factories return a retained result rather
                     // than capturing every input as an async entry point does.
                     let effect = self.function_reference_effect(&function_name, &signature);
@@ -2506,7 +2722,8 @@ impl Checker {
         // hands out function values through a dereference, so it must not be
         // treated as function-free.
         let may_yield_function = self.type_may_yield_function(payload_type)?;
-        if !has_references && !may_yield_function {
+        let contains_future = self.type_contains_future(payload_type)?;
+        if !has_references && !may_yield_function && !contains_future {
             return Ok(None);
         }
         let Some(origin) = self.reference_origin(value)? else {
@@ -2739,7 +2956,7 @@ impl Checker {
             origin.clear_owned_capability();
             return Ok(Some(origin.into_derived()));
         }
-        if matches!(shape.return_type, ValueType::Future(_)) {
+        if self.type_contains_future(shape.return_type)? {
             let origin = self.future_call_origin(callee_effect, callee_origin, args)?;
             return Ok(Some(origin));
         }
@@ -2787,6 +3004,7 @@ impl Checker {
         &mut self,
         vector: &Expr,
         pushed: ReferenceProvenance,
+        scheduling_sources: &[usize],
         span: Span,
     ) -> Result<(), Diagnostic> {
         let Some(root) = Self::direct_local_place_root(vector) else {
@@ -2835,6 +3053,33 @@ impl Checker {
         }
         let bound = self.bind_assignment_reference(pushed, span)?;
         self.record_vector_origins(&destinations, &bound);
+        self.extend_scheduling_destinations(&destinations, scheduling_sources);
+        Ok(())
+    }
+
+    fn record_vector_push_scheduling_sources(
+        &mut self,
+        vector: &Expr,
+        sources: &[usize],
+    ) -> Result<(), Diagnostic> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let Some(root) = Self::direct_local_place_root(vector) else {
+            return Ok(());
+        };
+        let Some((scope, ty)) = self.lookup_local_with_scope(root) else {
+            return Ok(());
+        };
+        if !matches!(ty, ValueType::Vector(_)) {
+            return Ok(());
+        }
+        let destinations = self.vector_alias_destinations(
+            matches!(vector, Expr::Variable(..)).then_some((scope, root)),
+            ty,
+        )?;
+        self.extend_scheduling_origins_at(scope, root, sources);
+        self.extend_scheduling_destinations(&destinations, sources);
         Ok(())
     }
 
@@ -2848,6 +3093,22 @@ impl Checker {
     ) -> Result<(), Diagnostic> {
         let destinations = self.vector_alias_destinations(Some((scope, root)), ty)?;
         self.record_vector_origins(&destinations, origin);
+        Ok(())
+    }
+
+    pub(super) fn extend_vector_scheduling_aliases(
+        &mut self,
+        scope: usize,
+        root: &str,
+        ty: ValueType,
+        sources: &[usize],
+    ) -> Result<(), Diagnostic> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        self.extend_scheduling_origins_at(scope, root, sources);
+        let destinations = self.vector_alias_destinations(Some((scope, root)), ty)?;
+        self.extend_scheduling_destinations(&destinations, sources);
         Ok(())
     }
 
@@ -2932,6 +3193,7 @@ impl Checker {
         for (origin, actual) in origins.iter().zip(actuals) {
             if !self.type_has_references(*actual).unwrap_or(false)
                 && !self.type_contains_function(*actual).unwrap_or(false)
+                && !self.type_contains_future(*actual).unwrap_or(false)
             {
                 continue;
             }

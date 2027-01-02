@@ -172,7 +172,9 @@ impl Checker {
     ) -> Result<(), Diagnostic> {
         let has_references = self.type_has_references(value_type)?;
         let tracks_origins = has_references
-            || (!origin.sources.is_empty() && self.type_contains_function(value_type)?);
+            || (!origin.sources.is_empty()
+                && (self.type_contains_function(value_type)?
+                    || self.type_contains_future(value_type)?));
         if self.collecting_effects || !tracks_origins {
             return Ok(());
         }
@@ -377,6 +379,7 @@ impl Checker {
                                 | ValueType::Future(_)
                                 | ValueType::NativeTask(_)
                         )
+                        || self.type_contains_future(binding_type)?
                         || (self.type_contains_function(binding_type)?
                             && (!provenance.sources.is_empty()
                                 || provenance.capture_effect.is_some()))
@@ -472,10 +475,8 @@ impl Checker {
                     || (value_origin.as_ref().is_some_and(|origin| {
                         !origin.sources.is_empty() || origin.capture_effect.is_some()
                     }) && (self.type_contains_function(binding_type)?
-                        || matches!(
-                            binding_type,
-                            ValueType::Weak(_) | ValueType::Future(_) | ValueType::NativeTask(_)
-                        )));
+                        || self.type_contains_future(binding_type)?
+                        || matches!(binding_type, ValueType::Weak(_) | ValueType::NativeTask(_))));
                 if value_has_references
                     || matches!(
                         binding_type,
@@ -484,6 +485,7 @@ impl Checker {
                             | ValueType::Future(_)
                             | ValueType::NativeTask(_)
                     )
+                    || self.type_contains_future(binding_type)?
                 {
                     if let Some((scope, _)) = self.lookup_local_with_scope(name) {
                         self.nll_record_local_def(scope, name);
@@ -611,6 +613,7 @@ impl Checker {
                         "vector element assignment",
                     )?;
                     let value_origin = self.reference_origin(value)?;
+                    let scheduling_sources = self.scheduling_expr_sources(value);
                     self.record_place_assignment_origin(
                         root,
                         target,
@@ -619,6 +622,7 @@ impl Checker {
                         vector_place,
                         destination_origin.as_ref(),
                         value_origin,
+                        &scheduling_sources,
                         *span,
                     )?;
                     self.nll_record_target_uses(target);
@@ -660,6 +664,7 @@ impl Checker {
                     )?;
                 }
                 let value_origin = self.reference_origin(value)?;
+                let scheduling_sources = self.scheduling_expr_sources(value);
                 if !through_pointer {
                     self.detach_assigned_place(target);
                     self.restore_assigned_place(target, *span)?;
@@ -672,6 +677,7 @@ impl Checker {
                     vector_place,
                     destination_origin.as_ref(),
                     value_origin,
+                    &scheduling_sources,
                     *span,
                 )?;
                 self.nll_record_target_uses(target);
@@ -926,6 +932,7 @@ impl Checker {
                             | ValueType::Future(_)
                             | ValueType::NativeTask(_)
                     )
+                    || self.type_contains_future(element_type)?
                     || (self.type_contains_function(element_type)?
                         && (!element_origin.sources.is_empty()
                             || element_origin.capture_effect.is_some()))
@@ -1120,12 +1127,50 @@ impl Checker {
         crosses_vector: bool,
         destination: Option<&ReferenceProvenance>,
         value_origin: Option<ReferenceProvenance>,
+        scheduling_sources: &[usize],
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if !scheduling_sources.is_empty()
+            && let Some((scope, root_type)) = self.lookup_local_with_scope(root)
+        {
+            self.extend_scheduling_origins_at(scope, root, scheduling_sources);
+            if !through_pointer {
+                if matches!(root_type, ValueType::Vector(_)) {
+                    self.extend_vector_scheduling_aliases(
+                        scope,
+                        root,
+                        root_type,
+                        scheduling_sources,
+                    )?;
+                }
+            } else if let Some(destination) = destination {
+                let mut destinations = Vec::new();
+                for source in &destination.sources {
+                    let Some(place) = source.place() else {
+                        continue;
+                    };
+                    let BorrowRoot::Local { scope_index, name } = &place.root else {
+                        continue;
+                    };
+                    let key = (*scope_index, name.clone());
+                    if key != (scope, root.to_owned()) && !destinations.contains(&key) {
+                        destinations.push(key);
+                    }
+                }
+                for (destination_scope, destination_name) in destinations {
+                    self.extend_scheduling_origins_at(
+                        destination_scope,
+                        &destination_name,
+                        scheduling_sources,
+                    );
+                }
+            }
+        }
         let value_has_references = self.type_has_references(target_type)?
             || (value_origin.as_ref().is_some_and(|origin| {
                 !origin.sources.is_empty() || origin.capture_effect.is_some()
             }) && (self.type_contains_function(target_type)?
+                || self.type_contains_future(target_type)?
                 || matches!(target_type, ValueType::Weak(_))));
         if !value_has_references {
             return Ok(());

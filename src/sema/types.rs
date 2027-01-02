@@ -242,7 +242,7 @@ impl Checker {
                     return Ok(None);
                 };
                 if signature.return_lifetime.is_none() {
-                    if matches!(signature.return_type, ValueType::Future(_)) {
+                    if self.type_contains_future(signature.return_type)? {
                         return Ok(self
                             .expression_reference_origins
                             .get(&(span.file, span.line, span.column))
@@ -1430,7 +1430,8 @@ impl Checker {
         );
         let may_yield_function = self.type_may_yield_function(target_type)?;
         let has_references = self.type_has_references(target_type)?;
-        if !may_yield_function && !has_references {
+        let contains_future = self.type_contains_future(target_type)?;
+        if !may_yield_function && !has_references && !contains_future {
             self.expression_reference_origins
                 .remove(&(span.file, span.line, span.column));
             return Ok(());
@@ -1486,7 +1487,8 @@ impl Checker {
                 };
                 let has_references = self.type_has_references(target)?;
                 let may_yield_function = self.type_may_yield_function(target)?;
-                if !matches!(ty, ValueType::Future(_)) && !has_references && !may_yield_function {
+                let contains_future = self.type_contains_future(target)?;
+                if !contains_future && !has_references && !may_yield_function {
                     return Ok(ReferenceProvenance::function_free());
                 }
                 // A reference-bearing component that can never hand out a
@@ -1744,7 +1746,7 @@ impl Checker {
         ty: ValueType,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        if self.type_contains_function(ty)?
+        if (self.type_contains_function(ty)? || self.type_contains_future(ty)?)
             && let Some(origin) = origin
         {
             self.record_capture_effect_origin(origin);
@@ -3133,6 +3135,8 @@ impl Checker {
         self.loop_scopes.pop();
         self.pop_loan_scope();
         self.reference_origins
+            .retain(|(index, _), _| *index < exited_scope);
+        self.scheduling_origins
             .retain(|(index, _), _| *index < exited_scope);
         result
     }
