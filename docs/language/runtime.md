@@ -18,16 +18,19 @@ The compiler emits a small C-ABI `main` wrapper that returns the low 8 bits of t
 
 ## Tasks and threading
 
-Vaca async functions run cooperatively on one executor thread. `task::block_on`
-drives cold futures from synchronous `main`; `await`, yields, and timers suspend
-without blocking other coroutines. The collector switches generated root-frame
-chains at every suspension and scans all suspended coroutine stacks. See
+Vaca async functions run cooperatively on each Vaca thread's independent
+executor. `task::block_on` drives cold futures from synchronous code; `await`,
+yields, and timers suspend without blocking other coroutines on that executor.
+The collector switches generated root-frame chains at every suspension and scans
+all suspended coroutine stacks on every mutator. See
 [Async functions and tasks](async-and-tasks.md).
 
-Vaca code still has one mutator thread. Native async jobs may execute C callbacks
-in parallel over copied native data, but workers cannot enter Vaca or access
-managed storage. General Vaca threads and multi-mutator GC are not implemented.
-C callbacks reentering Vaca synchronously must use the executor thread. See
+`std::thread::spawn` runs a closure on a new registered Vaca OS thread with a
+shared non-moving managed heap and a stop-the-world multi-mutator collector.
+`std::sync::with_lock` protects compound application-level updates. Native async
+jobs remain separate: their C callbacks run in parallel over copied native data
+and cannot enter Vaca or access managed storage. See
+[Vaca threads and synchronization](threads.md) and
 [Threading and root frames](../usage.md#threading-and-root-frames).
 
 ## Standard input

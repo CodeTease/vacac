@@ -50,8 +50,9 @@ without Valgrind, `p codspeed` without the CodSpeed CLI.
 ## Architecture
 
 Pipeline stages, all entered through `src/main.rs`. Before the compiler is
-built, **build.rs** compiles `runtime/gc.c` and `runtime/stdlib.c` into objects
-under `OUT_DIR` that `src/main.rs` embeds with `include_bytes!`:
+built, **build.rs** compiles `runtime/gc.c`, `runtime/stdlib.c`,
+`runtime/concurrency.c`, and `runtime/threads.c` into objects under `OUT_DIR`
+that `src/main.rs` embeds with `include_bytes!`:
 
 1. **lexer.rs** - tokens with line/column tracking
 2. **parser.rs** - Pratt parser producing `Program`; split under `parser/`
@@ -97,6 +98,15 @@ may-collect, and GC-inert compiler helpers must not allocate managed memory,
 collect, or invoke generated/arbitrary native callbacks. `runtime/vaca_gc.h`
 exposes pins, native root scopes, and the native barrier. Std growable byte
 buffers push a root slot across the whole helper call.
+
+`runtime/threads.c` registers each Vaca OS thread as a mutator. Root-frame and
+native-root-scope stacks are thread-local, while object metadata, barriers,
+pins, weak slots, and statistics are synchronized process-wide. Every minor,
+complete major, and incremental slice stops all mutators; runtime
+join/mutex/scheduler waits use the blocked state, and thread-using programs emit entry and
+loop-back-edge safepoints plus managed-data guards for vectors, closure
+environments, and mutable globals. `runtime/concurrency.c` keeps one cooperative
+executor per Vaca thread and a separate process-wide native worker pool.
 
 `runtime/stdlib.c` is the small native support layer for std directory, clock,
 sleep, random, path, environment, and stderr/flush helpers; linked in both GC
@@ -183,10 +193,10 @@ developer-facing rules most likely to be broken or forgotten.
 - Reserved names: built-ins above, `weak_new`, `weak_get`, `weak_is_alive`,
   `printf`, `strcmp`, `vaca_main`, `getchar`, `exit`, `strlen`, `malloc`,
   `realloc`, `memcpy`, `vaca_alloc`, `vaca_str_concat`, `vaca_vec_new`,
-  `vaca_vec_push`, all `vaca_gc_*`, `vaca_std_*`, and `__std_*` intrinsics; the
+  `vaca_vec_push`, all `vaca_gc_*`, `vaca_thread_*`, `vaca_std_*`, and `__std_*` intrinsics; the
   type `Weak`; `Self`; the top-level `std` namespace; and extern C symbols may
-  not collide with these or `main`. `vaca_gc_*`/`vaca_std_*` stay reserved even
-  with `--gc=off`.
+  not collide with these or `main`. `vaca_gc_*`/`vaca_thread_*`/`vaca_std_*`
+  stay reserved even with `--gc=off`.
 - Prelude defines `Option<T>` and `Result<T, E>` in `std::prelude`; user
   declarations can shadow short names. `std` sources under `stdlib/std/` are
   embedded with `include_str!` and pruned as described in Architecture.

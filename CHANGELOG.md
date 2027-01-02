@@ -6,6 +6,19 @@ file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- General Vaca threads with managed `Thread<T>` handles, idempotent joins,
+  dropped-handle process draining, result/borrow boundary checks, and a
+  stop-the-world multi-mutator precise collector. Vectors, closure environments,
+  and mutable globals have guarded operations in thread-using programs, while
+  `std::sync::with_lock` supports compound invariants. Each Vaca thread also has
+  an independent cooperative executor with future ownership enforcement.
+- Native multi-mutator probes, shared-state and parallel barrier tests, threaded
+  GC fixtures, and non-allocating loop-safepoint coverage.
+
 ## [0.15.2] - 2026-12-29
 
 This release fixes parser close tracking and raw-borrow parsing, `str` module

@@ -144,26 +144,36 @@ the same reference scanner; static addresses are ignored by the collector.
 
 ### Threading and root frames
 
-Vaca programs and the precise collector have one mutator thread. Async
-coroutines cooperate on that thread and each suspended native stack has its own
-generated root-frame chain. The bundled executor switches these chains at every
-context switch and registers suspended chains with the collector, so allocations
-in one task preserve managed locals in every other task. `block_on` drains
-spawned work before final collector shutdown.
+Every Vaca OS thread is a registered mutator with its own generated root-frame
+chain, native temporary-root stack, cooperative executor, and suspended
+coroutine chains. Executors switch coroutine root chains at every context switch
+and register suspended chains with the collector. Collections scan every
+registered mutator's active and suspended roots, allocation-protection slots,
+pins, native roots, globals, and weak slots.
 
-The young and old object lists, active root frames, pin and registered-root
-state, and collection statistics remain process-global without a multi-mutator
-collector lock or stop-the-world handshake. Native worker threads used for
-parallel jobs execute only native callbacks over copied data; they cannot enter
-Vaca or touch managed objects.
+The object lists, size-class free lists, indexes, pin and registered-root state,
+write-barrier metadata, and collection statistics are process-global and
+synchronized. Minor collections, complete majors, and every incremental
+mark/sweep slice stop all Vaca mutators; threads resume between incremental
+slices. Allocation paths, function entry, and source-loop back-edges provide
+cooperative safepoints in thread-using programs. Runtime-managed join, mutex,
+and scheduler waits mark their threads blocked so another mutator can collect.
+Arbitrary extern-C calls remain running and may delay a collection until they
+return, which preserves synchronous same-thread re-entry.
 
-A C callback may reenter Vaca only synchronously on the Vaca executor thread.
-Starting any other native thread that accesses managed storage, allocates, grows
-a vector, pins or unpins, registers or unregisters a root, calls
-`vaca_gc_collect`, or enters Vaca is unsupported and can corrupt the heap or
-root state. Finish native callbacks and release pins and roots before the
-process exits. General Vaca threads still require thread-local root frames plus
-per-thread locking or a stop-the-world protocol across multiple mutators.
+A C callback may reenter Vaca only synchronously on the same registered Vaca
+thread that called it. Native worker threads used for `async_native` jobs execute
+only native callbacks over copied data and cannot enter Vaca, allocate managed
+objects, pin, register roots, or call collector APIs. Starting an independent
+native thread to perform any of those actions is unsupported. Finish native
+callbacks and release pins and roots before process shutdown.
+
+Normal process shutdown drains every Vaca executor and running thread before
+final collector cleanup. A fatal fault on a worker skips the shared final drain
+when other mutators remain, because it cannot safely wait for main while main
+may be joining that worker; the OS reclaims the heap after process exit.
+See [Vaca threads and synchronization](language/threads.md) for the public API,
+managed-data guarantees, and compound-invariant rules.
 
 With `--gc=off`, allocations are retained until process exit. The
 `std::gc::is_precise` query distinguishes the two modes, and `std::gc::collect`
@@ -263,15 +273,17 @@ itself is built and links them into executables and `--run` builds. Builds that
 use native standard-library helpers link the object built from
 [`runtime/stdlib.c`](../runtime/stdlib.c) for directory, clock, random, path,
 environment, and stderr/flush operations. Precise builds also link the object
-built from [`runtime/gc.c`](../runtime/gc.c). The C sources remain available for
-manual relinking; include the runtime sources the retained object needs, for
+built from [`runtime/gc.c`](../runtime/gc.c). Every executable also links the
+cooperative-task runtime from `runtime/concurrency.c` and the Vaca
+thread/synchronization runtime from `runtime/threads.c`. The C sources remain
+available for manual relinking; include the runtime sources the retained object needs, for
 example:
 
 ```sh
-cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c runtime/concurrency.c -lm -pthread -o app
-cc -std=c11 -O2 app.o runtime/gc.c runtime/concurrency.c -lm -pthread -o app          # no native stdlib helpers
-cc -std=c11 -O2 app.o runtime/stdlib.c runtime/concurrency.c -lm -pthread -o app     # --gc=off
-cc -std=c11 -O2 app.o runtime/concurrency.c -lm -pthread -o app                      # --gc=off, no helpers
+cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c runtime/concurrency.c runtime/threads.c -lm -pthread -o app
+cc -std=c11 -O2 app.o runtime/gc.c runtime/concurrency.c runtime/threads.c -lm -pthread -o app          # no native stdlib helpers
+cc -std=c11 -O2 app.o runtime/stdlib.c runtime/concurrency.c runtime/threads.c -lm -pthread -o app     # --gc=off
+cc -std=c11 -O2 app.o runtime/concurrency.c runtime/threads.c -lm -pthread -o app                      # --gc=off, no helpers
 ```
 
 Emitted LLVM IR declares the same runtime ABI and needs the same support when

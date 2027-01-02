@@ -1,7 +1,7 @@
-/* Single-mutator tracing. Allocation, growth, and explicit collection can
- * collect. The LLVM backend emits the typed scanners and links this file in
- * --gc=precise mode. The heap is non-moving: generational promotion only
- * relabels objects. */
+/* Multi-mutator tracing with cooperative stop-the-world collections. Allocation,
+ * growth, and explicit collection can collect. The LLVM backend emits typed
+ * scanners and links this file in --gc=precise mode. The heap is non-moving:
+ * generational promotion only relabels objects. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <inttypes.h>
@@ -2564,8 +2564,8 @@ static void minor_work_jump_collect(size_t jump, Object *protected,
     }
 }
 
-/* Explicit collection is safe from generated code and native code that runs
- * on the single mutator thread while a root frame is active. */
+/* Explicit collection is safe from generated code and native code running on a
+ * registered mutator thread while its root frames are active. */
 void vaca_gc_collect(void) {
     ensure_mutator();
     current_mutator->allocation_result = NULL;

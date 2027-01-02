@@ -179,20 +179,36 @@ the same reference scanner; static addresses are ignored by the collector.
 
 ### Threading and root frames
 
-Vaca programs and the precise collector are single-threaded. Active root
-frames, the young and old object lists, pin and registered-root state, and
-collection statistics are process-global statics rather than thread-local
-state. The runtime has no mutex, collector lock, or stop-the-world handshake,
-and Vaca has no thread or async/await APIs today.
+Every Vaca OS thread is a registered mutator with its own generated root-frame
+chain, native temporary-root stack, cooperative executor, and suspended
+coroutine chains. Executors switch coroutine root chains at every context switch
+and register suspended chains with the collector. Collections scan every
+registered mutator's active and suspended roots, allocation-protection slots,
+pins, native roots, globals, and weak slots.
 
-A C callback may reenter Vaca only synchronously on the Vaca mutator thread.
-Starting a native thread that accesses managed storage, allocates, grows a
-vector, pins or unpins, registers or unregisters a root, calls
-`vaca_gc_collect`, or enters Vaca is unsupported and can corrupt the heap or
-root state. Finish native callbacks and release pins and roots before the
-process exits. Full support requires thread-local root frames plus per-thread
-locking or a stop-the-world protocol across multiple mutators, and should land
-with the broader concurrency model. **Requires async/await and concurrency.**
+The object lists, size-class free lists, indexes, pin and registered-root state,
+write-barrier metadata, and collection statistics are process-global and
+synchronized. Minor collections, complete majors, and every incremental
+mark/sweep slice stop all Vaca mutators; threads resume between incremental
+slices. Allocation paths, function entry, and source-loop back-edges provide
+cooperative safepoints in thread-using programs. Runtime-managed join, mutex,
+and scheduler waits mark their threads blocked so another mutator can collect.
+Arbitrary extern-C calls remain running and may delay a collection until they
+return, which preserves synchronous same-thread re-entry.
+
+A C callback may reenter Vaca only synchronously on the same registered Vaca
+thread that called it. Native worker threads used for `async_native` jobs execute
+only native callbacks over copied data and cannot enter Vaca, allocate managed
+objects, pin, register roots, or call collector APIs. Starting an independent
+native thread to perform any of those actions is unsupported. Finish native
+callbacks and release pins and roots before process shutdown.
+
+Normal process shutdown drains every Vaca executor and running thread before
+final collector cleanup. A fatal fault on a worker skips the shared final drain
+when other mutators remain, because it cannot safely wait for main while main
+may be joining that worker; the OS reclaims the heap after process exit.
+See [Vaca threads and synchronization](language/threads.md) for the public API,
+managed-data guarantees, and compound-invariant rules.
 
 With `--gc=off`, allocations are retained until process exit. The
 `std::gc::is_precise` query distinguishes the two modes, and `std::gc::collect`
@@ -292,15 +308,17 @@ itself is built and links them into executables and `--run` builds. Builds that
 use native standard-library helpers link the object built from
 [`runtime/stdlib.c`](../runtime/stdlib.c) for directory, clock, random, path,
 environment, and stderr/flush operations. Precise builds also link the object
-built from [`runtime/gc.c`](../runtime/gc.c). The C sources remain available for
-manual relinking; include the runtime sources the retained object needs, for
+built from [`runtime/gc.c`](../runtime/gc.c). Every executable also links the
+cooperative-task runtime from `runtime/concurrency.c` and the Vaca
+thread/synchronization runtime from `runtime/threads.c`. The C sources remain
+available for manual relinking; include the runtime sources the retained object needs, for
 example:
 
 ```sh
-cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c -lm -o app
-cc -std=c11 -O2 app.o runtime/gc.c -lm -o app          # no native stdlib helpers
-cc -std=c11 -O2 app.o runtime/stdlib.c -lm -o app     # --gc=off
-cc -std=c11 -O2 app.o -lm -o app                      # --gc=off, no helpers
+cc -std=c11 -O2 app.o runtime/gc.c runtime/stdlib.c runtime/concurrency.c runtime/threads.c -lm -pthread -o app
+cc -std=c11 -O2 app.o runtime/gc.c runtime/concurrency.c runtime/threads.c -lm -pthread -o app          # no native stdlib helpers
+cc -std=c11 -O2 app.o runtime/stdlib.c runtime/concurrency.c runtime/threads.c -lm -pthread -o app     # --gc=off
+cc -std=c11 -O2 app.o runtime/concurrency.c runtime/threads.c -lm -pthread -o app                      # --gc=off, no helpers
 ```
 
 Emitted LLVM IR declares the same runtime ABI and needs the same support when
@@ -481,13 +499,21 @@ The compiler emits a small C-ABI `main` wrapper that returns the low 8 bits of t
 `vacac app.vca --run -- alpha "two words"`. See the
 [standard library](../stdlib.md#stdio-stdfs-and-stdprocess).
 
-## Threading
+## Tasks and threading
 
-Vaca is currently single-threaded. There are no thread, task, or async/await
-language features, and the precise collector keeps its root frames, object
-lists, pins, registered roots, and statistics in process-global state without a
-collector lock. C callbacks must reenter Vaca on the same mutator thread and
-must not access managed storage from another thread. See
+Vaca async functions run cooperatively on each Vaca thread's independent
+executor. `task::block_on` drives cold futures from synchronous code; `await`,
+yields, and timers suspend without blocking other coroutines on that executor.
+The collector switches generated root-frame chains at every suspension and scans
+all suspended coroutine stacks on every mutator. See
+[Async functions and tasks](async-and-tasks.md).
+
+`std::thread::spawn` runs a closure on a new registered Vaca OS thread with a
+shared non-moving managed heap and a stop-the-world multi-mutator collector.
+`std::sync::with_lock` protects compound application-level updates. Native async
+jobs remain separate: their C callbacks run in parallel over copied native data
+and cannot enter Vaca or access managed storage. See
+[Vaca threads and synchronization](threads.md) and
 [Threading and root frames](../usage.md#threading-and-root-frames).
 
 ## Standard input
@@ -1590,6 +1616,22 @@ push/pop for a stack and back push/front pop for a queue. End operations do not
 shift the stored elements; clear releases the elements but retains ring
 capacity.
 
+## `std::task`
+
+`std::task` drives cooperative futures on the current Vaca executor thread.
+
+| Function | Behavior |
+|---|---|
+| `task::spawn<T>(future: Future<T>) -> Future<T>` | Schedule a cold future and return an alias to it. |
+| `task::block_on<T>(future: Future<T>) -> T` | Run the future and all spawned work to completion; intended for synchronous `main`. |
+| `task::yield_now() -> Future<unit>` | Await to requeue the current coroutine behind other ready tasks. |
+| `task::sleep_millis(milliseconds: i64) -> Future<unit>` | Await a monotonic timer without blocking other coroutines. |
+
+Each future body executes at most once and repeated awaits return its cached
+result. `block_on` uses structured shutdown, so spawned tasks finish before it
+returns and before collector finalization. See
+[Async functions and tasks](language/async-and-tasks.md).
+
 ## `std::gc`
 
 `std::gc` exposes the precise collector to Vaca code. These functions are safe
@@ -1629,6 +1671,23 @@ fn main() -> i64 {
 }
 ```
 
+## `std::thread` and `std::sync`
+
+`thread::spawn(function)` runs a zero-parameter function on a new registered
+Vaca OS thread and returns `Thread<T>`. `thread::join(handle)` waits and returns
+the memoized result; copied handles and repeated/concurrent joins are valid.
+`thread::yield_now()` yields the current OS time slice. Dropping handles does not
+cancel work, and normal process shutdown drains running threads before GC
+finalization. See [Vaca threads and synchronization](language/threads.md) for
+result-type restrictions, managed sharing, shutdown, and executor-local futures.
+
+`sync::mutex_new()` creates a copyable native mutex handle.
+`sync::with_lock(mutex, callback)` runs a callback while holding the lock and
+returns its result. Use it for compound application-level invariants; individual
+managed vector, closure-environment, and mutable-global operations are guarded
+separately in thread-using programs. Fatal runtime traps terminate the process,
+so mutexes are not poisoned.
+
 ## Loading and emitted code
 
 The standard-library sources are compiled into the `vacac` binary. Loading them
@@ -1642,9 +1701,13 @@ the standard library existed.
 `vacac` links an embedded object built from the small native support file
 `runtime/stdlib.c` into executable and `--run` builds that use directory, clock,
 sleeping, random, or simple path/environment helpers, in both GC modes. Precise
-builds also link the embedded object built from `runtime/gc.c`; the sources are
-precompiled by `build.rs` when `vacac` itself is built. When relinking an
-emitted object yourself, include the corresponding runtime sources; see
+builds also link the embedded object built from `runtime/gc.c`. Every executable
+links `runtime/concurrency.c` for task initialization/shutdown and pthread
+support, plus `runtime/threads.c` for Vaca thread and managed-synchronization
+support; async programs additionally use cooperative executors and the native
+worker pool. The sources are precompiled by `build.rs` when `vacac` itself is
+built. When relinking an emitted object yourself, include the corresponding
+runtime sources; see
 [Linking](usage.md#linking-native-code).
 
 ---
@@ -1695,6 +1758,81 @@ if missing == null::<*const Item>() {
 Form pointers to local or global storage with `&raw const place` or `&raw mut place`, including struct fields, fixed-array elements, and vector elements. Vector element pointers point into the vector's current backing storage. A later `vec_push` through any alias may relocate that storage, so reacquire the pointer afterward and never let C retain it beyond the storage's lifetime.
 
 Dereferencing a raw pointer, including one returned by C, has **no runtime validity, lifetime, or alignment check**. Vaca's struct, enum, vector, and closure layouts are not a promised C ABI. Pass scalar subplaces when C needs typed access, and use pointers to other Vaca values only as opaque handles.
+
+## Native async jobs
+
+Declare a worker callback with the explicit `async_native` modifier:
+
+```vaca
+use std::task;
+
+async_native extern "C" fn parallel_double(value: i64) -> i64;
+
+async fn run() -> i64 {
+    const first = parallel_double(20);
+    const second = parallel_double(21);
+    await first + await second - 82
+}
+
+fn main() -> i64 { task::block_on(run()) }
+```
+
+Calling an `async_native` declaration returns `NativeTask<T>` rather than invoking
+C synchronously. Awaiting it is valid only in an async function; the executor
+parks the task until the callback completes and wakes it through the native
+completion signal. Repeated awaits return a memoized result. A nonzero callback
+status, missing result, or wrong result size terminates the process with status
+1. Worker threads are created lazily on the first native job submission.
+
+Parameters may be `i64`, `f32`, `f64`, or `bool`; results may also be `unit`.
+There are at most eight parameters. Managed strings, vectors, aggregates,
+references, raw pointers, closures, futures, and weak handles cannot cross this
+boundary. The Vaca side packs arguments in declaration order into a packed C
+struct and the runtime copies those bytes before submission returns. The C
+symbol must have this worker-callback signature, **not** the ordinary scalar FFI
+signature:
+
+```c
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct __attribute__((packed)) {
+    int64_t value;
+} DoubleInput;
+
+void *parallel_double(const void *input, size_t input_size,
+                      size_t *output_size, int *status) {
+    if (input_size != sizeof(DoubleInput)) {
+        *status = 2;
+        return NULL;
+    }
+    DoubleInput *output = malloc(sizeof(*output));
+    if (output == NULL) {
+        *status = 3;
+        return NULL;
+    }
+    output->value = ((const DoubleInput *)input)->value * 2;
+    *output_size = sizeof(*output);
+    *status = 0;
+    return output;
+}
+```
+
+Multiple parameters form one `__attribute__((packed))` struct in declaration
+order. A non-unit result is a `malloc`-allocated buffer containing exactly the
+result scalar in its native representation (`int64_t`, `float`, `double`, or
+`bool`/`_Bool`), with the corresponding byte size. A unit result returns `NULL`.
+The runtime owns returned output after the callback returns and frees it unless
+Vaca first takes ownership while materializing the result. Set `*status` to zero
+on success and nonzero on failure.
+
+The callback executes on a native worker thread. It must eventually return and
+must not enter Vaca, call Vaca/GC/task APIs, access Vaca managed storage or
+globals, or retain its input pointer. Additional native shared state needs its
+own synchronization. `NativeTask<T>` handles are executor-local and are not a
+general `Send` type. Link callback objects normally with `--link-object`; the
+compiler supplies the worker runtime and pthread link flags.
 
 ## Precise GC
 
@@ -1782,10 +1920,11 @@ void release(void) {
 ```
 
 The scanner runs during every collection with the address passed to
-`vaca_gc_root_register`. It must mark each managed field with
-`vaca_gc_mark_address`, which accepts either a base or an interior managed
-address, and it must not allocate, trigger a collection, or register or
-unregister roots. Keep the registered address and callback valid until
+`vaca_gc_root_register`, on whichever registered Vaca thread performs that
+collection. It must mark each managed field with `vaca_gc_mark_address`, which
+accepts either a base or an interior managed address, and it must not allocate,
+trigger a collection, enter Vaca, or register or unregister roots. Keep the
+registered address and callback valid until
 `vaca_gc_root_unregister` is called, and unregister before freeing the C
 storage. Passing a null handle is a no-op, so a release path may run before the
 first registration and re-registration may drop the previous handle. A
@@ -1816,10 +1955,12 @@ the Vaca compiler flag to `--gc=off` is not a complete rollback: the legacy
 link omits the runtime that supplies these symbols. Rebuild the native
 integration in a legacy-compatible form, or use a previously built legacy
 executable, before switching back. Pin, unpin, and root registration calls must
-be balanced and must run on the single Vaca mutator thread.
+be balanced and must run on registered Vaca mutator threads, never on an
+`async_native` worker or an independently created native thread.
 `vaca_gc_collect` may run while native code holds a pinned address or registered
-root; it obeys the same thread restriction. Do not mix headers, object files, or
-a runtime from different compiler versions.
+root and uses the same restriction. Native root push/pop scopes must also remain
+balanced on their owning Vaca thread. Do not mix headers, object files, or a
+runtime from different compiler versions.
 
 Pins, registered roots, temporary `vaca_gc_push_root` slots, and raw pointers
 remain valid across generational and incremental cycles because the heap never
@@ -1848,10 +1989,11 @@ leaves the managed heap for the OS to reclaim instead of draining it at process
 exit. A build with `--gc-finalize`, or a run with GC diagnostics enabled,
 drains before libc `atexit` handlers run. Native cleanup must not rely on
 managed addresses surviving or being freed in an `atexit` handler; finish it
-before Vaca shuts down. Unwinding across Vaca frames (e.g. with
-`longjmp`) and reentry from another thread are unsupported. The collector and
-all native hooks are single-threaded; see
-[Threading and root frames](usage.md#threading-and-root-frames).
+before Vaca shuts down. Unwinding across Vaca frames (e.g. with `longjmp`) and
+reentry from an independent native thread are unsupported. Reentry from C on
+another registered Vaca thread is supported only when that thread entered C
+synchronously itself; the collector stops or blocks all other mutators during
+root scanning. See [Threading and root frames](usage.md#threading-and-root-frames).
 
 `VACA_GC_STAT_LIVE_BYTES` reports live object footprints after size-class
 rounding, including object headers; it does not include free slots retained by
@@ -1972,4 +2114,4 @@ A cross-file note adds a location naming the other source, for example `{"messag
 
 ---
 
-*Generated from vacac docs on 2026-12-28. Regenerate with `scripts/generate-skill.sh`.*
+*Generated from vacac docs on 2027-01-02. Regenerate with `scripts/generate-skill.sh`.*

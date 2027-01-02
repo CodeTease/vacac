@@ -354,6 +354,23 @@ fn main() -> i64 {
 }
 ```
 
+## `std::thread` and `std::sync`
+
+`thread::spawn(function)` runs a zero-parameter function on a new registered
+Vaca OS thread and returns `Thread<T>`. `thread::join(handle)` waits and returns
+the memoized result; copied handles and repeated/concurrent joins are valid.
+`thread::yield_now()` yields the current OS time slice. Dropping handles does not
+cancel work, and normal process shutdown drains running threads before GC
+finalization. See [Vaca threads and synchronization](language/threads.md) for
+result-type restrictions, managed sharing, shutdown, and executor-local futures.
+
+`sync::mutex_new()` creates a copyable native mutex handle.
+`sync::with_lock(mutex, callback)` runs a callback while holding the lock and
+returns its result. Use it for compound application-level invariants; individual
+managed vector, closure-environment, and mutable-global operations are guarded
+separately in thread-using programs. Fatal runtime traps terminate the process,
+so mutexes are not poisoned.
+
 ## Loading and emitted code
 
 The standard-library sources are compiled into the `vacac` binary. Loading them
@@ -369,7 +386,8 @@ the standard library existed.
 sleeping, random, or simple path/environment helpers, in both GC modes. Precise
 builds also link the embedded object built from `runtime/gc.c`. Every executable
 links `runtime/concurrency.c` for task initialization/shutdown and pthread
-support; async programs additionally use its cooperative executor and native
+support, plus `runtime/threads.c` for Vaca thread and managed-synchronization
+support; async programs additionally use cooperative executors and the native
 worker pool. The sources are precompiled by `build.rs` when `vacac` itself is
 built. When relinking an emitted object yourself, include the corresponding
 runtime sources; see

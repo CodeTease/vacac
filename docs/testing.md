@@ -44,6 +44,19 @@ python3 tests/fuzz/run.py target/release/vacac -O3
 
 Expected compile errors and runtime traps are part of the corpus; its runner checks their diagnostics and exit statuses and fails on unexpected results. See [`tests/fuzz/README.md`](../tests/fuzz/README.md) for coverage details and language limitations.
 
+## Vaca threads
+
+The `threads::` integration tests cover named and capturing closures, managed
+and unit results, repeated/concurrent joins, dropped-handle shutdown, real
+parallel entry through a native barrier, shared vector and mutex invariants,
+independent async executors, future-owner rejection, and non-allocating loop
+safepoints. `tests/compiler/gc/multi_mutator_probe.c` exercises two native
+mutators directly, and `tests/compiler/gc/threads.vca` adds multi-worker managed
+allocation churn at `-O0` and `-O3`. The precise stress matrix and the
+Valgrind/ASan fixture runner include that threaded workload. The ordinary test
+helpers use process-group timeouts so a scheduler or stop-the-world deadlock
+fails rather than hanging CI.
+
 ## Precise GC test matrix
 
 The precise tracing collector is covered by its dedicated integration tests, and the rest of the suite can run against it as well. The test helpers recognize these environment variables:

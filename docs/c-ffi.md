@@ -205,10 +205,11 @@ void release(void) {
 ```
 
 The scanner runs during every collection with the address passed to
-`vaca_gc_root_register`. It must mark each managed field with
-`vaca_gc_mark_address`, which accepts either a base or an interior managed
-address, and it must not allocate, trigger a collection, or register or
-unregister roots. Keep the registered address and callback valid until
+`vaca_gc_root_register`, on whichever registered Vaca thread performs that
+collection. It must mark each managed field with `vaca_gc_mark_address`, which
+accepts either a base or an interior managed address, and it must not allocate,
+trigger a collection, enter Vaca, or register or unregister roots. Keep the
+registered address and callback valid until
 `vaca_gc_root_unregister` is called, and unregister before freeing the C
 storage. Passing a null handle is a no-op, so a release path may run before the
 first registration and re-registration may drop the previous handle. A
@@ -239,10 +240,12 @@ the Vaca compiler flag to `--gc=off` is not a complete rollback: the legacy
 link omits the runtime that supplies these symbols. Rebuild the native
 integration in a legacy-compatible form, or use a previously built legacy
 executable, before switching back. Pin, unpin, and root registration calls must
-be balanced and must run on the single Vaca mutator thread.
+be balanced and must run on registered Vaca mutator threads, never on an
+`async_native` worker or an independently created native thread.
 `vaca_gc_collect` may run while native code holds a pinned address or registered
-root; it obeys the same thread restriction. Do not mix headers, object files, or
-a runtime from different compiler versions.
+root and uses the same restriction. Native root push/pop scopes must also remain
+balanced on their owning Vaca thread. Do not mix headers, object files, or a
+runtime from different compiler versions.
 
 Pins, registered roots, temporary `vaca_gc_push_root` slots, and raw pointers
 remain valid across generational and incremental cycles because the heap never
@@ -271,10 +274,11 @@ leaves the managed heap for the OS to reclaim instead of draining it at process
 exit. A build with `--gc-finalize`, or a run with GC diagnostics enabled,
 drains before libc `atexit` handlers run. Native cleanup must not rely on
 managed addresses surviving or being freed in an `atexit` handler; finish it
-before Vaca shuts down. Unwinding across Vaca frames (e.g. with
-`longjmp`) and reentry from another thread are unsupported. The collector and
-all native hooks are single-threaded; see
-[Threading and root frames](usage.md#threading-and-root-frames).
+before Vaca shuts down. Unwinding across Vaca frames (e.g. with `longjmp`) and
+reentry from an independent native thread are unsupported. Reentry from C on
+another registered Vaca thread is supported only when that thread entered C
+synchronously itself; the collector stops or blocks all other mutators during
+root scanning. See [Threading and root frames](usage.md#threading-and-root-frames).
 
 `VACA_GC_STAT_LIVE_BYTES` reports live object footprints after size-class
 rounding, including object headers; it does not include free slots retained by

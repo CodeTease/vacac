@@ -1,6 +1,6 @@
 /*
- * One-thread ucontext executor and a separate pool for blocking native jobs.
- * No Vaca code executes on a worker and no GC hook runs off the owner thread.
+ * Per-Vaca-thread ucontext executors and a shared pool for blocking native jobs.
+ * No Vaca code executes on a native worker and no GC hook runs there.
  */
 #define _DEFAULT_SOURCE
 #define _XOPEN_SOURCE 700
