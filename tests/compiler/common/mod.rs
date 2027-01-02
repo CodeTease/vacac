@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 mod process;
-use process::output_with_timeout;
+pub(crate) use process::output_with_timeout;
 
 pub(crate) fn compiler_bin() -> OsString {
     match std::env::var_os("VACAC_TEST_BIN") {

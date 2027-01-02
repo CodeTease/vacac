@@ -1,4 +1,4 @@
-use super::common::{assert_compile_error, run_compiler_with_args};
+use super::common::{assert_compile_error, output_with_timeout, run_compiler_with_args};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -107,38 +107,24 @@ fn native_jobs_memoize_two_waiters_without_parallelism() {
 
 #[test]
 fn native_job_release_wakes_parked_waiters_when_another_task_completes_job() {
-    let helper = native_helper("release_waiter");
-    let object = helper.to_str().unwrap();
-    let (dir, output) = run_compiler_with_args(
-        r#"
-        use std::task;
-        async_native extern "C" fn gated_double(value: i64) -> i64;
-        extern "C" fn release_gated_job() -> unit;
-
-        async fn waiter(job: NativeTask<i64>) -> i64 {
-            await job
-        }
-
-        async fn late_waiter(job: NativeTask<i64>) -> i64 {
-            release_gated_job();
-            await job
-        }
-
-        async fn run() -> i64 {
-            const job = gated_double(21);
-            const first = task::spawn(waiter(job));
-            const second = task::spawn(late_waiter(job));
-            const a = await first;
-            const b = await second;
-            if a != 42 || b != 42 { return 1; }
-            0
-        }
-
-        fn main() -> i64 { task::block_on(run()) }
-    "#,
-        "native_release_waiter",
-        &["--run", "--link-object", object],
-    );
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!(
+        "vacac-native-release-waiter-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let executable = dir.join("release-waiter");
+    let status = Command::new("cc")
+        .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread"])
+        .arg(root.join("tests/compiler/async_native_helper.c"))
+        .arg(root.join("tests/compiler/async_native_release_test.c"))
+        .arg(root.join("runtime/concurrency.c"))
+        .arg("-o")
+        .arg(&executable)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let output = output_with_timeout(&mut Command::new(&executable));
     assert!(
         output.status.success(),
         "status: {:?}, stdout: {}, stderr: {}",
@@ -147,7 +133,6 @@ fn native_job_release_wakes_parked_waiters_when_another_task_completes_job() {
         String::from_utf8_lossy(&output.stderr)
     );
     let _ = fs::remove_dir_all(dir);
-    let _ = fs::remove_file(helper);
 }
 
 #[test]

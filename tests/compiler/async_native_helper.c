@@ -2,7 +2,6 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <time.h>
 
 typedef struct { int64_t value; } I64Payload;
 typedef struct __attribute__((packed)) { int64_t left; double right; _Bool flag; } MixedPayload;
@@ -86,7 +85,4 @@ void release_gated_job(void) {
         pthread_cond_wait(&gated_cond, &gated_lock);
     }
     pthread_mutex_unlock(&gated_lock);
-    /* Let the worker publish NATIVE_FINISHED after the callback returns. */
-    struct timespec delay = {0, 50 * 1000 * 1000};
-    nanosleep(&delay, NULL);
 }

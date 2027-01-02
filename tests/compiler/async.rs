@@ -640,6 +640,148 @@ fn async_vector_writes_reach_retained_futures_and_queued_tasks() {
 }
 
 #[test]
+fn async_vector_writes_reach_futures_scheduled_through_wrappers() {
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn run_first(items: Vec<fn() -> i64>) -> i64 {
+            await task::yield_now();
+            items[0]()
+        }
+        fn launch(f: Future<i64>) -> i64 { task::spawn(f); 0 }
+        fn bad() -> i64 {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            let items: Vec<fn() -> i64> = vec_new();
+            const fut = run_first(items);
+            launch(fut);
+            vec_push(items, cb);
+            0
+        }
+        fn main() -> i64 { bad() }
+    "#,
+        "async_vector_write_after_wrapper_spawn",
+        "cannot schedule a future that borrows a local binding",
+    );
+    assert_success(
+        r#"
+        use std::task;
+        async fn run_first(items: Vec<fn() -> i64>) -> i64 {
+            await task::yield_now();
+            items[0]()
+        }
+        fn launch(f: Future<i64>) -> i64 { task::spawn(f); 0 }
+        fn good() -> i64 {
+            const cb = fn() -> i64 { 7 };
+            let items: Vec<fn() -> i64> = vec_new();
+            const fut = run_first(items);
+            launch(fut);
+            vec_push(items, cb);
+            0
+        }
+        fn main() -> i64 { good() }
+    "#,
+        "async_vector_write_after_wrapper_spawn_non_borrowing",
+        "",
+    );
+}
+
+#[test]
+fn async_vector_writes_extend_retained_storage_and_caller_summaries() {
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn run_first(items: Vec<fn() -> i64>) -> i64 {
+            await task::yield_now();
+            items[0]()
+        }
+        async fn run_futures(items: Vec<Future<i64>>) -> i64 {
+            await task::yield_now();
+            task::spawn(items[0]);
+            0
+        }
+        fn bad() -> i64 {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            let callbacks: Vec<fn() -> i64> = vec_new();
+            const nested = run_first(callbacks);
+            let futures: Vec<Future<i64>> = vec_new();
+            const queued = run_futures(futures);
+            task::spawn(queued);
+            vec_push(futures, nested);
+            vec_push(callbacks, cb);
+            0
+        }
+        fn main() -> i64 { bad() }
+    "#,
+        "async_vector_write_transitive_retained_storage",
+        "cannot schedule a future that borrows a local binding",
+    );
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn run_groups(groups: Vec<Vec<fn() -> i64>>) -> i64 {
+            await task::yield_now();
+            groups[0][0]()
+        }
+        fn bad() -> i64 {
+            let x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            let callbacks: Vec<fn() -> i64> = vec_new();
+            let groups: Vec<Vec<fn() -> i64>> = vec_new();
+            const empty: Vec<fn() -> i64> = vec_new();
+            vec_push(groups, empty);
+            const queued = run_groups(groups);
+            task::spawn(queued);
+            groups[0] = callbacks;
+            vec_push(callbacks, cb);
+            0
+        }
+        fn main() -> i64 { bad() }
+    "#,
+        "async_vector_element_assignment_transitive_storage",
+        "cannot schedule a future that borrows a local binding",
+    );
+    assert_compile_error(
+        r#"
+        use std::task;
+        async fn run_first(items: Vec<fn() -> i64>) -> i64 {
+            await task::yield_now();
+            items[0]()
+        }
+        async fn run_futures(items: Vec<Future<i64>>) -> i64 {
+            await task::yield_now();
+            task::spawn(items[0]);
+            0
+        }
+        fn launch(f: Future<i64>) -> i64 { task::spawn(f); 0 }
+        fn forward(f: fn() -> i64) -> i64 {
+            let callbacks: Vec<fn() -> i64> = vec_new();
+            const nested = run_first(callbacks);
+            let futures: Vec<Future<i64>> = vec_new();
+            const queued = run_futures(futures);
+            launch(queued);
+            vec_push(futures, nested);
+            vec_push(callbacks, f);
+            0
+        }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            forward(cb);
+            0
+        }
+    "#,
+        "async_vector_write_transitive_caller_summary",
+        "cannot schedule a future that borrows a local binding",
+    );
+}
+
+#[test]
 fn async_future_parameter_origins_preserve_borrowed_futures() {
     assert_compile_error(
         r#"
@@ -723,4 +865,91 @@ fn async_loop_scheduling_converges_to_fixed_point_for_all_loop_forms() {
             "cannot schedule a future that borrows a local binding",
         );
     }
+}
+
+#[test]
+fn async_loop_scheduling_rejects_local_borrows_from_back_edges() {
+    let source = |loop_text: &str| {
+        format!(
+            r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 {{ f }}
+        async fn clean() -> fn() -> i64 {{ fn() -> i64 {{ 0 }} }}
+        fn bad() -> i64 {{
+            const x = 5;
+            const r = &x;
+            const cb = fn() -> i64 {{ *r }};
+            let current = clean();
+            {loop_text}
+            0
+        }}
+        fn main() -> i64 {{ bad() }}
+        "#
+        )
+    };
+    for (loop_text, name) in [
+        (
+            "let i = 0; while i < 2 { task::spawn(current); current = hold(cb); i = i + 1; }",
+            "async_loop_local_borrow_while",
+        ),
+        (
+            "for i in 0..2 { task::spawn(current); current = hold(cb); }",
+            "async_loop_local_borrow_for",
+        ),
+        (
+            "for i in [0, 1] { task::spawn(current); current = hold(cb); }",
+            "async_loop_local_borrow_for_array",
+        ),
+        (
+            "let i = 0; const done = loop { task::spawn(current); current = hold(cb); i = i + 1; if i == 2 { break 0; } }; done;",
+            "async_loop_local_borrow_loop_expr",
+        ),
+        (
+            "let other = clean(); let i = 0; while i < 3 { task::spawn(other); other = current; current = hold(cb); i = i + 1; }",
+            "async_loop_local_borrow_multiple_transfers",
+        ),
+        (
+            "let i = 0; while i < 2 { task::spawn(current); const x = 5; const r = &x; const cb = fn() -> i64 { *r }; current = hold(cb); i = i + 1; }",
+            "async_loop_local_borrow_declared_in_body",
+        ),
+        (
+            "let other = clean(); let i = 0; while i < 2 { for j in 0..2 { task::spawn(other); other = current; } current = hold(cb); i = i + 1; }",
+            "async_loop_local_borrow_nested_loops",
+        ),
+    ] {
+        assert_compile_error(
+            &source(loop_text),
+            name,
+            "cannot schedule a future that borrows a local binding",
+        );
+    }
+}
+
+#[test]
+fn async_loop_scheduling_accepts_non_borrowing_reassignment() {
+    assert_success(
+        r#"
+        use std::task;
+        async fn clean() -> fn() -> i64 { fn() -> i64 { 0 } }
+        fn ignore(f: fn() -> i64) -> Future<fn() -> i64> { clean() }
+        fn good() -> i64 {
+            const x = 5;
+            const r = &x;
+            const cb = fn() -> i64 { *r };
+            let current = clean();
+            for i in 0..2 {
+                task::spawn(current);
+                current = clean();
+            }
+            for i in 0..2 {
+                current = ignore(cb);
+                task::spawn(current);
+            }
+            0
+        }
+        fn main() -> i64 { good() }
+    "#,
+        "async_loop_non_borrowing_reassignment",
+        "",
+    );
 }
