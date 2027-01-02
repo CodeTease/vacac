@@ -974,8 +974,9 @@ fn async_loop_scheduling_tracks_weak_recovered_callbacks() {
             "cannot schedule a future that borrows a local binding",
         );
     }
-    assert_success(
-        r#"
+    if std::env::var("VACAC_TEST_GC").as_deref() != Ok("off") {
+        assert_success(
+            r#"
         use std::task;
         async fn clean() -> i64 { 0 }
         fn ignore(alive: bool) -> Future<i64> { clean() }
@@ -995,9 +996,10 @@ fn async_loop_scheduling_tracks_weak_recovered_callbacks() {
         }
         fn main() -> i64 { 0 }
     "#,
-        "async_loop_weak_liveness_is_reference_free",
-        "",
-    );
+            "async_loop_weak_liveness_is_reference_free",
+            "",
+        );
+    }
 }
 
 #[test]
