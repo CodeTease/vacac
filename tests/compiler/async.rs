@@ -291,6 +291,56 @@ fn async_scheduling_summaries_keep_edges_after_ignored_future() {
 }
 
 #[test]
+fn async_scheduling_summaries_survive_body_errors_before_edges() {
+    for source in [
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            forward(bad);
+            0
+        }
+        fn forward(f: Future<fn() -> i64>) -> i64 {
+            const broken = 1 + true;
+            task::spawn(f);
+            0
+        }
+        "#,
+        r#"
+        use std::task;
+        async fn hold(f: fn() -> i64) -> fn() -> i64 { f }
+        fn spawner(f: Future<fn() -> i64>) -> i64 {
+            task::spawn(f);
+            0
+        }
+        fn main() -> i64 {
+            const y = 5;
+            const s = &y;
+            const cb = fn() -> i64 { *s };
+            const bad = hold(cb);
+            forward(spawner, bad);
+            0
+        }
+        fn forward(run: fn(Future<fn() -> i64>) -> i64, f: Future<fn() -> i64>) -> i64 {
+            const broken = 1 + true;
+            run(f);
+            0
+        }
+        "#,
+    ] {
+        assert_compile_error(
+            source,
+            "async_scheduling_after_body_error",
+            "cannot schedule a future that borrows a local binding",
+        );
+    }
+}
+
+#[test]
 fn async_rejects_invalid_await_and_reference_boundaries() {
     assert_compile_error(
         "fn main() -> i64 { await 1; 0 }",

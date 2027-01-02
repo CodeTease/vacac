@@ -1233,6 +1233,12 @@ impl Checker {
         self.return_lifetime_elided = false;
         self.current_return_type = return_type;
         let checked = self.check_block(&function.body, return_type, true);
+        if self.collecting_effects && checked.is_err() {
+            // A body error must not truncate the scheduling summary: callers
+            // still need every edge declared later in this function, and the
+            // original error remains visible to the final checking pass.
+            self.recollect_scheduling_after_body_error(function);
+        }
         let tracks_capture_effect =
             self.type_contains_function(return_type)? || self.type_contains_future(return_type)?;
         if self.collecting_effects {

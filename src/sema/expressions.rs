@@ -4,6 +4,12 @@ use super::nll::ConflictKind;
 use super::types::ReferencedPlaceKind;
 use super::*;
 
+#[derive(Clone)]
+struct FallbackBinding {
+    sources: Vec<usize>,
+    ty: Option<ValueType>,
+}
+
 impl Checker {
     /// Whether `name` is hidden from the module currently being checked.
     ///
@@ -248,6 +254,455 @@ impl Checker {
                 target: target.to_owned(),
                 arguments,
             });
+    }
+
+    fn push_scheduling_call(&mut self, target: &str, arguments: Vec<Vec<usize>>) {
+        self.function_scheduling_calls
+            .entry(self.current_function_owner.clone())
+            .or_default()
+            .push(SchedulingCall {
+                target: target.to_owned(),
+                arguments,
+            });
+    }
+
+    fn fallback_lookup_binding(
+        scopes: &[HashMap<String, FallbackBinding>],
+        name: &str,
+    ) -> Option<FallbackBinding> {
+        scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).cloned())
+    }
+
+    fn collect_fallback_pattern_bindings(pattern: &MatchPattern, out: &mut Vec<String>) {
+        match pattern {
+            MatchPattern::Wildcard
+            | MatchPattern::Bool(_)
+            | MatchPattern::I64(_)
+            | MatchPattern::F32(_)
+            | MatchPattern::F64(_) => {}
+            MatchPattern::Binding(name) => out.push(name.clone()),
+            MatchPattern::Tuple(patterns) | MatchPattern::Array(patterns) => {
+                for pattern in patterns {
+                    Self::collect_fallback_pattern_bindings(pattern, out);
+                }
+            }
+            MatchPattern::Struct {
+                fields, shorthand, ..
+            } => {
+                for ((field, pattern, _), shorthand) in fields.iter().zip(shorthand) {
+                    if *shorthand {
+                        out.push(field.clone());
+                    } else {
+                        Self::collect_fallback_pattern_bindings(pattern, out);
+                    }
+                }
+            }
+            MatchPattern::Variant { bindings, .. } => {
+                if let Some(bindings) = bindings {
+                    for binding in bindings {
+                        Self::collect_fallback_pattern_bindings(binding, out);
+                    }
+                }
+            }
+            MatchPattern::ImportedVariant { bindings, .. } => {
+                for binding in bindings {
+                    Self::collect_fallback_pattern_bindings(binding, out);
+                }
+            }
+        }
+    }
+
+    fn fallback_expr_type(
+        &self,
+        expr: &Expr,
+        scopes: &[HashMap<String, FallbackBinding>],
+    ) -> Option<ValueType> {
+        if let Some(ty) = self.checked_expression_types.get(&(expr as *const Expr)) {
+            return Some(*ty);
+        }
+        match expr {
+            Expr::Integer(..) => Some(ValueType::I64),
+            Expr::Float32(..) => Some(ValueType::F32),
+            Expr::Float(..) => Some(ValueType::F64),
+            Expr::Bool(..) => Some(ValueType::Bool),
+            Expr::String(..) => Some(ValueType::Str),
+            Expr::Unit(..) => Some(ValueType::Unit),
+            Expr::Variable(name, ..) => {
+                Self::fallback_lookup_binding(scopes, name).and_then(|binding| binding.ty)
+            }
+            Expr::Call { name, .. } => {
+                if let Some(binding) = Self::fallback_lookup_binding(scopes, name) {
+                    if let Some(ValueType::Function(id)) = binding.ty {
+                        return self.function_shapes.get(id).map(|shape| shape.return_type);
+                    }
+                    return None;
+                }
+                if name == "__std_task_spawn" || name == "__std_task_block_on" {
+                    return Some(ValueType::Unit);
+                }
+                self.find_function_name(name)
+                    .and_then(|target| self.signatures.get(&target))
+                    .map(|signature| signature.return_type)
+            }
+            Expr::CallValue { callee, .. } => match self.fallback_expr_type(callee, scopes)? {
+                ValueType::Function(id) => {
+                    self.function_shapes.get(id).map(|shape| shape.return_type)
+                }
+                _ => None,
+            },
+            Expr::Await { value, .. } => match self.fallback_expr_type(value, scopes)? {
+                ValueType::Future(id) => self.future_types.get(id).copied(),
+                _ => None,
+            },
+            Expr::Unary { value, .. } | Expr::Field { value, .. } => {
+                self.fallback_expr_type(value, scopes)
+            }
+            Expr::Index { array, .. } => match self.fallback_expr_type(array, scopes)? {
+                ValueType::Array(id) => self
+                    .array_shapes
+                    .get(id)
+                    .map(|shape| ValueType::from(shape.element)),
+                ValueType::Vector(id) => self
+                    .vector_shapes
+                    .get(id)
+                    .map(|shape| ValueType::from(shape.element)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn fallback_shape_for_type(&self, ty: ValueType) -> Option<FunctionShape> {
+        match ty {
+            ValueType::Function(id) => self.function_shapes.get(id).cloned(),
+            _ => None,
+        }
+    }
+
+    fn record_fallback_call_arguments(
+        &mut self,
+        shape: Option<&FunctionShape>,
+        arguments: &[Vec<usize>],
+    ) {
+        let Some(shape) = shape else {
+            return;
+        };
+        for (index, sources) in arguments.iter().enumerate() {
+            let schedules = shape
+                .params
+                .get(index)
+                .is_some_and(|parameter| self.type_contains_future(*parameter).unwrap_or(true));
+            if schedules {
+                self.push_scheduling_call("__std_task_spawn", vec![sources.clone()]);
+            }
+        }
+    }
+
+    /// Rebuild scheduling edges for a function whose body failed to check
+    /// during effect collection. The partial semantic pass may have stopped
+    /// before later calls, so walk the whole body syntactically instead; the
+    /// original error is still reported by the final checking pass.
+    pub(super) fn recollect_scheduling_after_body_error(&mut self, function: &Function) {
+        self.function_scheduling_calls.remove(&function.name);
+        let mut scopes = vec![HashMap::default()];
+        for (index, param) in function.params.iter().enumerate() {
+            let ty = self.resolve_type(&param.ty, param.span).ok();
+            scopes[0].insert(
+                param.name.clone(),
+                FallbackBinding {
+                    sources: vec![index],
+                    ty,
+                },
+            );
+        }
+        let mut ignored = Vec::new();
+        self.collect_fallback_block(&function.body, &mut scopes, &mut ignored);
+    }
+
+    fn collect_fallback_block(
+        &mut self,
+        block: &Block,
+        scopes: &mut Vec<HashMap<String, FallbackBinding>>,
+        out: &mut Vec<usize>,
+    ) {
+        scopes.push(HashMap::default());
+        for statement in &block.statements {
+            match statement {
+                Stmt::Let {
+                    pattern, ty, value, ..
+                } => {
+                    let mut sources = Vec::new();
+                    self.collect_fallback_expr(value, scopes, &mut sources);
+                    let binding_ty = match ty {
+                        Some(ty) => self.resolve_type(ty, span_of_expr(value)).ok(),
+                        None => self.fallback_expr_type(value, scopes),
+                    };
+                    let mut bindings = Vec::new();
+                    Self::collect_fallback_pattern_bindings(pattern, &mut bindings);
+                    let binding_ty = if bindings.len() == 1 {
+                        binding_ty
+                    } else {
+                        None
+                    };
+                    for binding in bindings {
+                        scopes.last_mut().unwrap().insert(
+                            binding,
+                            FallbackBinding {
+                                sources: sources.clone(),
+                                ty: binding_ty,
+                            },
+                        );
+                    }
+                }
+                Stmt::Assign { name, value, .. } => {
+                    let mut sources = Vec::new();
+                    self.collect_fallback_expr(value, scopes, &mut sources);
+                    let value_ty = self.fallback_expr_type(value, scopes);
+                    for scope in scopes.iter_mut().rev() {
+                        if let Some(existing) = scope.get_mut(name) {
+                            Self::extend_scheduling_sources(&mut existing.sources, sources);
+                            if existing.ty.is_none() {
+                                existing.ty = value_ty;
+                            }
+                            break;
+                        }
+                    }
+                }
+                Stmt::AssignPlace { target, value, .. } => {
+                    let mut ignored = Vec::new();
+                    self.collect_fallback_expr(target, scopes, &mut ignored);
+                    let mut sources = Vec::new();
+                    self.collect_fallback_expr(value, scopes, &mut sources);
+                    if let Expr::Variable(name, ..) = target {
+                        for scope in scopes.iter_mut().rev() {
+                            if let Some(existing) = scope.get_mut(name) {
+                                Self::extend_scheduling_sources(&mut existing.sources, sources);
+                                break;
+                            }
+                        }
+                    } else {
+                        Self::extend_scheduling_sources(out, sources);
+                    }
+                }
+                Stmt::Expr(value) => self.collect_fallback_expr(value, scopes, out),
+                Stmt::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    self.collect_fallback_expr(condition, scopes, out);
+                    self.collect_fallback_block(then_block, scopes, out);
+                    if let Some(else_block) = else_block {
+                        self.collect_fallback_block(else_block, scopes, out);
+                    }
+                }
+                Stmt::While { condition, body } => {
+                    self.collect_fallback_expr(condition, scopes, out);
+                    self.collect_fallback_block(body, scopes, out);
+                }
+                Stmt::For {
+                    name,
+                    start,
+                    end,
+                    body,
+                } => {
+                    self.collect_fallback_expr(start, scopes, out);
+                    self.collect_fallback_expr(end, scopes, out);
+                    let mut loop_scope = HashMap::default();
+                    loop_scope.insert(
+                        name.clone(),
+                        FallbackBinding {
+                            sources: Vec::new(),
+                            ty: Some(ValueType::I64),
+                        },
+                    );
+                    scopes.push(loop_scope);
+                    self.collect_fallback_block(body, scopes, out);
+                    scopes.pop();
+                }
+                Stmt::ForArray {
+                    name, array, body, ..
+                } => {
+                    let mut sources = Vec::new();
+                    self.collect_fallback_expr(array, scopes, &mut sources);
+                    Self::extend_scheduling_sources(out, sources.iter().copied());
+                    let element_ty = match self.fallback_expr_type(array, scopes) {
+                        Some(ValueType::Array(id)) => self
+                            .array_shapes
+                            .get(id)
+                            .map(|shape| ValueType::from(shape.element)),
+                        Some(ValueType::Vector(id)) => self
+                            .vector_shapes
+                            .get(id)
+                            .map(|shape| ValueType::from(shape.element)),
+                        _ => None,
+                    };
+                    let mut loop_scope = HashMap::default();
+                    loop_scope.insert(
+                        name.clone(),
+                        FallbackBinding {
+                            sources,
+                            ty: element_ty,
+                        },
+                    );
+                    scopes.push(loop_scope);
+                    self.collect_fallback_block(body, scopes, out);
+                    scopes.pop();
+                }
+                Stmt::Break { value, .. } | Stmt::Return { value, .. } => {
+                    if let Some(value) = value {
+                        self.collect_fallback_expr(value, scopes, out);
+                    }
+                }
+                Stmt::Continue { .. } => {}
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.collect_fallback_expr(tail, scopes, out);
+        }
+        scopes.pop();
+    }
+
+    fn collect_fallback_expr(
+        &mut self,
+        expr: &Expr,
+        scopes: &mut Vec<HashMap<String, FallbackBinding>>,
+        out: &mut Vec<usize>,
+    ) {
+        match expr {
+            Expr::Integer(..)
+            | Expr::Float32(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::String(..)
+            | Expr::Null { .. }
+            | Expr::Unit(..) => {}
+            Expr::Variable(name, ..) => {
+                if let Some(binding) = Self::fallback_lookup_binding(scopes, name) {
+                    Self::extend_scheduling_sources(out, binding.sources);
+                }
+            }
+            Expr::Tuple(values, _) | Expr::Array(values, _) => {
+                for value in values {
+                    self.collect_fallback_expr(value, scopes, out);
+                }
+            }
+            Expr::Index { array, index, .. } => {
+                self.collect_fallback_expr(array, scopes, out);
+                self.collect_fallback_expr(index, scopes, out);
+            }
+            Expr::Field { value, .. }
+            | Expr::Unary { value, .. }
+            | Expr::Await { value, .. }
+            | Expr::Try { value, .. } => self.collect_fallback_expr(value, scopes, out),
+            Expr::Struct { fields, .. } => {
+                for (_, value, _) in fields {
+                    self.collect_fallback_expr(value, scopes, out);
+                }
+            }
+            Expr::Binary { left, right, .. } => {
+                self.collect_fallback_expr(left, scopes, out);
+                self.collect_fallback_expr(right, scopes, out);
+            }
+            Expr::Call { name, args, .. } => {
+                let local_binding = Self::fallback_lookup_binding(scopes, name);
+                let mut arguments = Vec::with_capacity(args.len());
+                for argument in args {
+                    let mut sources = Vec::new();
+                    self.collect_fallback_expr(argument, scopes, &mut sources);
+                    Self::extend_scheduling_sources(out, sources.iter().copied());
+                    arguments.push(sources);
+                }
+                if let Some(binding) = local_binding {
+                    Self::extend_scheduling_sources(out, binding.sources);
+                    if let Some(shape) = binding.ty.and_then(|ty| self.fallback_shape_for_type(ty))
+                    {
+                        self.record_fallback_call_arguments(Some(&shape), &arguments);
+                    }
+                } else if name != "__std_task_block_on" {
+                    if name == "__std_task_spawn" {
+                        self.push_scheduling_call(name, arguments);
+                    } else if let Some(target) = self.find_function_name(name) {
+                        self.push_scheduling_call(&target, arguments);
+                    }
+                }
+            }
+            Expr::TraitCall { args, .. } => {
+                for argument in args {
+                    self.collect_fallback_expr(argument, scopes, out);
+                }
+            }
+            Expr::CallValue { callee, args, .. } => {
+                self.collect_fallback_expr(callee, scopes, out);
+                let shape = self
+                    .fallback_expr_type(callee, scopes)
+                    .and_then(|ty| self.fallback_shape_for_type(ty));
+                let mut arguments = Vec::with_capacity(args.len());
+                for argument in args {
+                    let mut sources = Vec::new();
+                    self.collect_fallback_expr(argument, scopes, &mut sources);
+                    Self::extend_scheduling_sources(out, sources.iter().copied());
+                    arguments.push(sources);
+                }
+                self.record_fallback_call_arguments(shape.as_ref(), &arguments);
+            }
+            Expr::Lambda { params, body, .. } => {
+                let mut lambda_scope = HashMap::default();
+                for param in params {
+                    let ty = self.resolve_type(&param.ty, param.span).ok();
+                    lambda_scope.insert(
+                        param.name.clone(),
+                        FallbackBinding {
+                            sources: Vec::new(),
+                            ty,
+                        },
+                    );
+                }
+                scopes.push(lambda_scope);
+                let mut ignored = Vec::new();
+                self.collect_fallback_block(body, scopes, &mut ignored);
+                scopes.pop();
+            }
+            Expr::If {
+                condition,
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.collect_fallback_expr(condition, scopes, out);
+                self.collect_fallback_block(then_block, scopes, out);
+                self.collect_fallback_block(else_block, scopes, out);
+            }
+            Expr::Match { value, arms, .. } => {
+                self.collect_fallback_expr(value, scopes, out);
+                for arm in arms {
+                    let mut arm_scope = HashMap::default();
+                    let mut bindings = Vec::new();
+                    Self::collect_fallback_pattern_bindings(&arm.pattern, &mut bindings);
+                    for binding in bindings {
+                        arm_scope.insert(
+                            binding,
+                            FallbackBinding {
+                                sources: Vec::new(),
+                                ty: None,
+                            },
+                        );
+                    }
+                    scopes.push(arm_scope);
+                    self.collect_fallback_block(&arm.body, scopes, out);
+                    scopes.pop();
+                }
+            }
+            Expr::Loop { body, .. } => self.collect_fallback_block(body, scopes, out),
+            Expr::Variant { payload, .. } => {
+                for value in payload.iter().flatten() {
+                    self.collect_fallback_expr(value, scopes, out);
+                }
+            }
+        }
     }
 
     fn validate_scheduling_call(
