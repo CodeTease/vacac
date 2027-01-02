@@ -167,7 +167,7 @@ fn non_allocating_loops_reach_gc_safepoints() {
         }
     "#,
         "threads-loop-safepoint",
-        &["--run", "--link-object", object.to_str().unwrap()],
+        &["--run", "--gc=precise", "--link-object", object.to_str().unwrap()],
     );
     assert!(
         output.status.success(),
