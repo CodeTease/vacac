@@ -6,4 +6,5 @@ mod native_tasks;
 mod printing;
 mod stdlib;
 mod strings;
+mod threads;
 mod vectors;

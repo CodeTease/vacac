@@ -34,6 +34,7 @@ impl Checker {
                     | "vaca_vec_truncate"
             ) || crate::ast::is_std_intrinsic(&global.name)
                 || global.name.starts_with("vaca_gc_")
+                || global.name.starts_with("vaca_thread_")
                 || global.name.starts_with("vaca_std_")
                 || global.name.starts_with("vaca_task_")
                 || global.name.starts_with("vaca_native_job_")
@@ -174,6 +175,7 @@ impl Checker {
                     | "vaca_vec_truncate"
             ) || crate::ast::is_std_intrinsic(&function.name)
                 || function.name.starts_with("vaca_gc_")
+                || function.name.starts_with("vaca_thread_")
                 || function.name.starts_with("vaca_std_")
                 || function.name.starts_with("vaca_task_")
                 || function.name.starts_with("vaca_native_job_")
@@ -353,6 +355,7 @@ impl Checker {
             if RESERVED_LINK_SYMBOLS.contains(&function.link_name.as_str())
                 || crate::ast::is_std_intrinsic(&function.link_name)
                 || function.link_name.starts_with("vaca_gc_")
+                || function.link_name.starts_with("vaca_thread_")
                 || function.link_name.starts_with("vaca_std_")
                 || function.link_name.starts_with("vaca_task_")
                 || function.link_name.starts_with("vaca_native_job_")

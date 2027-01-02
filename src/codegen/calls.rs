@@ -436,6 +436,13 @@ impl<'ctx> Codegen<'ctx> {
                 ty: ValueType::I64,
             });
         }
+        if matches!(
+            name,
+            "__std_thread_spawn" | "__std_thread_join" | "__std_thread_yield"
+        ) && let Some(value) = self.emit_thread_intrinsic(name, args, span)?
+        {
+            return Ok(value);
+        }
         if matches!(name, "__std_task_spawn" | "__std_task_block_on") {
             let future = self.emit_expression(&args[0])?;
             let ValueType::Future(index) = future.ty else {

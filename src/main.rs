@@ -58,6 +58,7 @@ const GC_RUNTIME_OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vaca_
 const STDLIB_RUNTIME_OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vaca_stdlib.o"));
 const CONCURRENCY_RUNTIME_OBJECT: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/vaca_concurrency.o"));
+const THREAD_RUNTIME_OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vaca_threads.o"));
 
 enum OutputMode {
     Executable {
@@ -634,8 +635,8 @@ fn link_object(
         .arg("-o")
         .arg(linker_argument(output));
     // Every generated entry point initializes/shuts down the cooperative task
-    // runtime, so its object is always part of the link. Native stdlib and GC
-    // objects remain demand-driven.
+    // and thread runtimes, so their objects are always part of the link. Native
+    // stdlib and GC objects remain demand-driven.
     let runtime = Some(TempBuildDir::new()?);
     if let Some(runtime) = &runtime {
         if needs_native_stdlib {
@@ -651,6 +652,10 @@ fn link_object(
         std::fs::write(&concurrency_object, CONCURRENCY_RUNTIME_OBJECT)
             .map_err(|e| Diagnostic::new(format!("could not write task runtime object: {e}")))?;
         command.arg(linker_argument(&concurrency_object));
+        let thread_object = runtime.path().join("vaca_threads.o");
+        std::fs::write(&thread_object, THREAD_RUNTIME_OBJECT)
+            .map_err(|e| Diagnostic::new(format!("could not write thread runtime object: {e}")))?;
+        command.arg(linker_argument(&thread_object));
         if precise_gc {
             let object = runtime.path().join("vaca_gc.o");
             std::fs::write(&object, GC_RUNTIME_OBJECT)

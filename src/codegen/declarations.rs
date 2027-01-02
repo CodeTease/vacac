@@ -118,6 +118,7 @@ impl<'ctx> Codegen<'ctx> {
                 "pthread_condattr_init",
                 "pthread_condattr_setclock",
                 "pthread_create",
+                "pthread_detach",
                 "pthread_equal",
                 "pthread_join",
                 "pthread_mutex_destroy",
@@ -125,6 +126,7 @@ impl<'ctx> Codegen<'ctx> {
                 "pthread_mutex_lock",
                 "pthread_mutex_unlock",
                 "pthread_self",
+                "sched_yield",
                 "stderr",
                 "swapcontext",
                 "sysconf",
@@ -1314,6 +1316,7 @@ impl<'ctx> Codegen<'ctx> {
                     | "vaca_vec_push"
             ) || is_std_intrinsic(&function.name)
                 || function.name.starts_with("vaca_gc_")
+                || function.name.starts_with("vaca_thread_")
                 || function.name.starts_with("vaca_std_")
                 || function.name.starts_with("vaca_task_")
                 || function.name.starts_with("vaca_native_job_")
@@ -1444,6 +1447,7 @@ impl<'ctx> Codegen<'ctx> {
         for function in &program.extern_functions {
             self.module_context = function.module.clone();
             if function.link_name.starts_with("vaca_gc_")
+                || function.link_name.starts_with("vaca_thread_")
                 || function.link_name.starts_with("vaca_std_")
                 || function.link_name.starts_with("vaca_task_")
                 || function.link_name.starts_with("vaca_native_job_")

@@ -2250,6 +2250,66 @@ impl Checker {
                     return Ok(target);
                 }
                 if !local_callee
+                    && matches!(
+                        name.as_str(),
+                        "__std_thread_spawn" | "__std_thread_join" | "__std_thread_yield"
+                    )
+                {
+                    if name == "__std_thread_yield" {
+                        if !args.is_empty() {
+                            return Err(at(*span, "thread::yield_now expects 0 arguments"));
+                        }
+                        return Ok(ValueType::Unit);
+                    }
+                    if args.len() != 1 {
+                        return Err(at(
+                            *span,
+                            format!("function `{name}` expects 1 argument, got {}", args.len()),
+                        ));
+                    }
+                    let value = self.check_expr(&args[0], false)?;
+                    if name == "__std_thread_join" {
+                        if !self.is_thread_handle(value) {
+                            return Err(at(
+                                span_of_expr(&args[0]),
+                                "thread::join requires a Thread<T> handle",
+                            ));
+                        }
+                        if !self.thread_type_is_supported(self.current_return_type)? {
+                            return Err(at(
+                                *span,
+                                "thread results cannot contain references, raw pointers, function values, futures, or native tasks",
+                            ));
+                        }
+                        return Ok(self.current_return_type);
+                    }
+
+                    let ValueType::Function(function_id) = value else {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "thread::spawn requires a fn() -> T value",
+                        ));
+                    };
+                    let shape = self.function_shapes[function_id].clone();
+                    if !shape.params.is_empty() {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "thread::spawn requires a zero-parameter function",
+                        ));
+                    }
+                    if !self.thread_type_is_supported(shape.return_type)? {
+                        return Err(at(
+                            span_of_expr(&args[0]),
+                            "thread results cannot contain references, raw pointers, function values, futures, or native tasks",
+                        ));
+                    }
+                    if !self.is_thread_handle(self.current_return_type) {
+                        return Err(at(*span, "thread spawn wrapper must return Thread<T>"));
+                    }
+                    self.reject_spawn_local_borrow(&args[0], span_of_expr(&args[0]))?;
+                    return Ok(self.current_return_type);
+                }
+                if !local_callee
                     && matches!(name.as_str(), "__std_task_spawn" | "__std_task_block_on")
                 {
                     if args.len() != 1 {

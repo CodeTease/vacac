@@ -1184,6 +1184,16 @@ static void finish_list(Object **list) {
 void vaca_gc_finish(void) {
     assert(!frames);
     ensure_mutator();
+    /* Thread shutdown publishes native completion before the final mutator
+     * detach. Wait for that last step before freeing global heap metadata. */
+    vaca_gc_blocked_enter();
+    pthread_mutex_lock(&mutator_lock);
+    while (mutators != current_mutator || current_mutator->next) {
+        pthread_cond_wait(&mutator_changed, &mutator_lock);
+    }
+    pthread_mutex_unlock(&mutator_lock);
+    /* blocked_exit polls the same registry mutex when a stop is pending. */
+    vaca_gc_blocked_exit();
     assert(mutators == current_mutator && current_mutator->next == NULL);
     heap_acquire();
     finished = 1;

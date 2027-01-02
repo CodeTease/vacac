@@ -58,6 +58,8 @@ mod stdlib;
 mod strings;
 #[path = "compiler/structs.rs"]
 mod structs;
+#[path = "compiler/threads.rs"]
+mod threads;
 #[path = "compiler/traits.rs"]
 mod traits;
 #[path = "compiler/tuples.rs"]

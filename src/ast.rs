@@ -15,6 +15,8 @@ pub fn is_std_opaque_struct(name: &str) -> bool {
     ) || name.starts_with("std::collections::HashMap::<")
         || name.starts_with("std::collections::HashSet::<")
         || name.starts_with("std::collections::Deque::<")
+        || name == "std::thread::Thread"
+        || name.starts_with("std::thread::Thread::<")
 }
 
 /// Compiler-provided primitives behind the Vaca-written standard library.

@@ -119,6 +119,21 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         signature: None,
     },
     IntrinsicSpec {
+        name: "__std_thread_spawn",
+        module: "std::thread",
+        signature: None,
+    },
+    IntrinsicSpec {
+        name: "__std_thread_join",
+        module: "std::thread",
+        signature: None,
+    },
+    IntrinsicSpec {
+        name: "__std_thread_yield",
+        module: "std::thread",
+        signature: None,
+    },
+    IntrinsicSpec {
         name: "__std_vec_reserve",
         module: "std::vec",
         signature: None,

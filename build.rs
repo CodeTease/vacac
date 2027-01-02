@@ -15,8 +15,10 @@ fn main() {
         "runtime/gc.c",
         "runtime/stdlib.c",
         "runtime/concurrency.c",
+        "runtime/threads.c",
         "runtime/vaca_gc.h",
         "runtime/vaca_concurrency.h",
+        "runtime/vaca_threads.h",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -36,11 +38,12 @@ fn main() {
         .file("runtime/gc.c")
         .file("runtime/stdlib.c")
         .file("runtime/concurrency.c")
+        .file("runtime/threads.c")
         .flag_if_supported("-pthread")
         .compile_intermediates();
 
-    let [gc, stdlib, concurrency] = objects.as_slice() else {
-        panic!("expected three C runtime objects, got {}", objects.len());
+    let [gc, stdlib, concurrency, threads] = objects.as_slice() else {
+        panic!("expected four C runtime objects, got {}", objects.len());
     };
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"));
@@ -51,6 +54,8 @@ fn main() {
     });
     fs::copy(concurrency, out_dir.join("vaca_concurrency.o"))
         .unwrap_or_else(|error| panic!("could not copy the concurrency runtime object: {error}"));
+    fs::copy(threads, out_dir.join("vaca_threads.o"))
+        .unwrap_or_else(|error| panic!("could not copy the thread runtime object: {error}"));
 
     // Generate build metadata for --version output.
     generate_build_info(&out_dir);
