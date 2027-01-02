@@ -114,6 +114,17 @@ impl<'ctx> Codegen<'ctx> {
             .expect("missing GC runtime declaration")
     }
 
+    /// Cooperative stop-the-world poll used only where multiple mutators are
+    /// possible. Single-thread programs retain their existing frame shapes.
+    pub(super) fn emit_gc_safepoint(&mut self) -> Result<(), Diagnostic> {
+        if self.precise_gc && self.threads_enabled {
+            self.builder
+                .build_call(self.gc_runtime("vaca_gc_safepoint"), &[], "")
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn gc_scanner_pointer(
         &self,
         scanner: Option<FunctionValue<'ctx>>,

@@ -140,6 +140,47 @@ fn vaca_threads_execute_in_parallel() {
 }
 
 #[test]
+fn non_allocating_loops_reach_gc_safepoints() {
+    let object = native_helper();
+    let (dir, output) = run_compiler_with_args(
+        r#"
+        use std::thread;
+        use std::gc;
+        extern "C" fn thread_test_loop_start() -> unit;
+        extern "C" fn thread_test_loop_finish() -> unit;
+        extern "C" fn thread_test_loop_state() -> i64;
+        extern "C" fn thread_test_loop_release() -> unit;
+
+        fn main() -> i64 {
+            const worker = thread::spawn(fn() -> unit {
+                thread_test_loop_start();
+                for value in 0..10000000 { }
+                thread_test_loop_finish();
+            });
+            while thread_test_loop_state() == -1 { }
+            gc::collect();
+            const failed = thread_test_loop_state() != 0;
+            thread_test_loop_release();
+            thread::join(worker);
+            if failed { return 1; }
+            0
+        }
+    "#,
+        "threads-loop-safepoint",
+        &["--run", "--link-object", object.to_str().unwrap()],
+    );
+    assert!(
+        output.status.success(),
+        "status: {:?}, stdout: {}, stderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_file(object);
+}
+
+#[test]
 fn spawned_threads_run_independent_async_executors() {
     assert_success(
         r#"
@@ -286,6 +327,20 @@ fn managed_data_guards_are_emitted_only_for_thread_users() {
 
 #[test]
 fn thread_boundaries_and_runtime_symbols_are_checked() {
+    assert_compile_error(
+        r#"
+        use std::thread;
+        fn main() -> i64 {
+            let value = 1;
+            const reference = &value;
+            const worker = thread::spawn(fn() -> i64 { *reference });
+            value = 2;
+            thread::join(worker)
+        }
+    "#,
+        "thread-borrowed-capture",
+        "`thread::spawn` cannot run a closure that borrows a local binding",
+    );
     assert_compile_error(
         r#"
         use std::thread;

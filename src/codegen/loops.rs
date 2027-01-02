@@ -13,6 +13,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(body_bb)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(body_bb);
+        self.emit_gc_safepoint()?;
         let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: body_bb,
@@ -73,6 +74,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(cond_bb)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(cond_bb);
+        self.emit_gc_safepoint()?;
         let roots = self.root_depth();
         let cond = self.emit_expression(condition)?;
         let cond_value =
@@ -82,6 +84,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_conditional_branch(cond_value, body_bb, end_bb)
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(body_bb);
+        self.emit_gc_safepoint()?;
         let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: cond_bb,
@@ -170,6 +173,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(cond_bb);
+        self.emit_gc_safepoint()?;
         let current = self
             .builder
             .build_load(self.i64_type(), counter, "for.index")
@@ -184,6 +188,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(body_bb);
+        self.emit_gc_safepoint()?;
         let loop_roots = self.root_depth();
         self.loop_targets.push(LoopTarget {
             continue_target: step_bb,
@@ -312,6 +317,7 @@ impl<'ctx> Codegen<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(cond_bb);
+        self.emit_gc_safepoint()?;
         let index = self
             .builder
             .build_load(self.i64_type(), index_slot, "for.array.index")
@@ -454,6 +460,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_unconditional_branch(cond)
             .map_err(|error| error.to_string())?;
         self.builder.position_at_end(cond);
+        self.emit_gc_safepoint()?;
         let index = self
             .builder
             .build_load(self.i64_type(), index_slot, "vec.iter.index")

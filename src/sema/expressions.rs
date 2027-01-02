@@ -83,6 +83,29 @@ impl Checker {
         Ok(())
     }
 
+    fn reject_thread_spawn_local_borrow(
+        &mut self,
+        argument: &Expr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.collecting_effects {
+            return Ok(());
+        }
+        let borrowed = self
+            .reference_origin(argument)?
+            .is_some_and(|origin| Self::provenance_borrows_local(&origin))
+            || self
+                .scheduling_expr_sources(argument)
+                .contains(&LOOP_LOCAL_SCHEDULING_SOURCE);
+        if borrowed {
+            return Err(at(
+                span,
+                "`thread::spawn` cannot run a closure that borrows a local binding",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn extend_scheduling_sources(
         out: &mut Vec<usize>,
         sources: impl IntoIterator<Item = usize>,
@@ -1323,6 +1346,7 @@ impl Checker {
     pub(super) fn finalize_scheduling_effects(&mut self) {
         let mut effects = HashMap::<String, Vec<usize>>::default();
         effects.insert("__std_task_spawn".to_owned(), vec![0]);
+        effects.insert("__std_thread_spawn".to_owned(), vec![0]);
         loop {
             let mut changed = false;
             for (caller, calls) in &self.function_scheduling_calls {
@@ -2336,6 +2360,7 @@ impl Checker {
                     if !self.is_thread_handle(self.current_return_type) {
                         return Err(at(*span, "thread spawn wrapper must return Thread<T>"));
                     }
+                    self.record_scheduling_call(name, args);
                     self.reject_spawn_local_borrow(&args[0], span_of_expr(&args[0]))?;
                     return Ok(self.current_return_type);
                 }
@@ -2586,6 +2611,11 @@ impl Checker {
                 {
                     self.reject_spawn_local_borrow(&args[0], *span)?;
                     self.record_spawned_future(&args[0]);
+                }
+                if function_name == "std::thread::spawn"
+                    || function_name.starts_with("std::thread::spawn::<")
+                {
+                    self.reject_thread_spawn_local_borrow(&args[0], *span)?;
                 }
                 self.validate_scheduling_call(&function_name, args, *span)?;
                 if is_async_call {
