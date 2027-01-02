@@ -2252,9 +2252,39 @@ impl Checker {
                 if !local_callee
                     && matches!(
                         name.as_str(),
-                        "__std_thread_spawn" | "__std_thread_join" | "__std_thread_yield"
+                        "__std_thread_spawn"
+                            | "__std_thread_join"
+                            | "__std_thread_yield"
+                            | "__std_mutex_new"
+                            | "__std_mutex_lock"
+                            | "__std_mutex_unlock"
                     )
                 {
+                    if name.starts_with("__std_mutex_") {
+                        if name == "__std_mutex_new" {
+                            if !args.is_empty() {
+                                return Err(at(*span, "sync::mutex_new expects 0 arguments"));
+                            }
+                            if !self.is_sync_mutex(self.current_return_type) {
+                                return Err(at(
+                                    *span,
+                                    "mutex constructor wrapper must return Mutex",
+                                ));
+                            }
+                            return Ok(self.current_return_type);
+                        }
+                        if args.len() != 1 {
+                            return Err(at(*span, format!("function `{name}` expects 1 argument")));
+                        }
+                        let mutex = self.check_expr(&args[0], false)?;
+                        if !self.is_sync_mutex(mutex) {
+                            return Err(at(
+                                span_of_expr(&args[0]),
+                                "mutex operation requires Mutex",
+                            ));
+                        }
+                        return Ok(ValueType::Unit);
+                    }
                     if name == "__std_thread_yield" {
                         if !args.is_empty() {
                             return Err(at(*span, "thread::yield_now expects 0 arguments"));

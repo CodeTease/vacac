@@ -190,10 +190,12 @@ impl<'ctx> Codegen<'ctx> {
                             ty: ValueType::Unit,
                         });
                     }
+                    self.emit_managed_data_lock()?;
                     let value = self
                         .builder
                         .build_load(self.llvm_type(local.ty).unwrap(), local.pointer, name)
                         .map_err(|e| e.to_string())?;
+                    self.emit_managed_data_unlock()?;
                     return Ok(TypedValue {
                         value: Some(value),
                         ty: local.ty,
@@ -208,6 +210,7 @@ impl<'ctx> Codegen<'ctx> {
                         ));
                     }
                     let ty = self.global_types[&global_name];
+                    self.emit_managed_data_lock()?;
                     let value = self
                         .builder
                         .build_load(
@@ -216,6 +219,7 @@ impl<'ctx> Codegen<'ctx> {
                             name,
                         )
                         .map_err(|error| error.to_string())?;
+                    self.emit_managed_data_unlock()?;
                     return Ok(TypedValue {
                         value: Some(value),
                         ty,
@@ -251,25 +255,13 @@ impl<'ctx> Codegen<'ctx> {
                 if let Some(name) = codegen_borrow_root(expr)
                     && let Some(local) = self.lookup_local(name)
                 {
-                    let (pointer, ty) =
-                        self.emit_place_pointer(expr, name, local.pointer, local.ty)?;
-                    let value = self
-                        .builder
-                        .build_load(
-                            self.llvm_type(ty).ok_or("indexed place has no LLVM type")?,
-                            pointer,
-                            "array.place",
-                        )
-                        .map_err(|error| error.to_string())?;
-                    return Ok(TypedValue {
-                        value: Some(value),
-                        ty,
-                    });
+                    return self.emit_place_value(expr, name, local.pointer, local.ty);
                 }
                 let array_value = self.emit_expression(array)?;
                 let index = self.emit_expression(index)?;
                 let index = self.expect_i64(index, "array index", *span)?;
                 if let ValueType::Vector(vector_id) = array_value.ty {
+                    self.emit_managed_data_lock()?;
                     let header = array_value
                         .value
                         .ok_or("vector has no handle")?
@@ -335,6 +327,7 @@ impl<'ctx> Codegen<'ctx> {
                         .builder
                         .build_load(llvm_element_type, typed_pointer, "vec.element")
                         .map_err(|error| error.to_string())?;
+                    self.emit_managed_data_unlock()?;
                     return Ok(TypedValue {
                         value: Some(value),
                         ty: element_type,

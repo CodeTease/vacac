@@ -11,14 +11,39 @@ impl<'ctx> Codegen<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let void = self.context.void_type();
         let signature = match name {
-            "vaca_thread_init" | "vaca_thread_shutdown" | "vaca_thread_yield" => {
-                void.fn_type(&[], false)
+            "vaca_thread_shutdown"
+            | "vaca_thread_yield"
+            | "vaca_thread_data_lock"
+            | "vaca_thread_data_unlock" => void.fn_type(&[], false),
+            "vaca_thread_init" => void.fn_type(&[self.context.i32_type().into()], false),
+            "vaca_thread_start" | "vaca_mutex_init" => {
+                self.context.i32_type().fn_type(&[ptr.into()], false)
             }
-            "vaca_thread_start" => self.context.i32_type().fn_type(&[ptr.into()], false),
             "vaca_thread_join" => ptr.fn_type(&[ptr.into()], false),
+            "vaca_mutex_lock" | "vaca_mutex_unlock" => void.fn_type(&[ptr.into()], false),
             _ => return Err(format!("unknown thread runtime function `{name}`").into()),
         };
         Ok(self.module.add_function(name, signature, None))
+    }
+
+    pub(in crate::codegen) fn emit_managed_data_lock(&mut self) -> Result<(), Diagnostic> {
+        if self.threads_enabled {
+            let lock = self.thread_runtime("vaca_thread_data_lock")?;
+            self.builder
+                .build_call(lock, &[], "")
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::codegen) fn emit_managed_data_unlock(&mut self) -> Result<(), Diagnostic> {
+        if self.threads_enabled {
+            let unlock = self.thread_runtime("vaca_thread_data_unlock")?;
+            self.builder
+                .build_call(unlock, &[], "")
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// VacaThread in runtime/vaca_threads.h. Typed result storage is a separate
@@ -289,6 +314,86 @@ impl<'ctx> Codegen<'ctx> {
             value: Some(value),
             ty: result,
         })
+    }
+
+    fn emit_mutex_new(&mut self, span: Span) -> Result<TypedValue<'ctx>, Diagnostic> {
+        let handle_type = self.return_type;
+        let ValueType::Struct(handle_id) = handle_type else {
+            return Err(Diagnostic::at(
+                span.into(),
+                "mutex wrapper must return Mutex",
+            ));
+        };
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let control = self.allocate_managed_object(
+            self.context.struct_type(&[ptr.into()], false),
+            None,
+            "mutex.control",
+        )?;
+        self.root_managed_pointer(control, false)?;
+        let init = self.thread_runtime("vaca_mutex_init")?;
+        let status = self
+            .builder
+            .build_call(init, &[control.into()], "mutex.init.status")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .unwrap()
+            .into_int_value();
+        self.emit_runtime_trap_unless_zero(status, span)?;
+        let handle = self
+            .builder
+            .build_insert_value(
+                self.struct_types[handle_id].const_zero(),
+                control,
+                0,
+                "mutex.handle",
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(TypedValue {
+            value: Some(handle.as_basic_value_enum()),
+            ty: handle_type,
+        })
+    }
+
+    fn emit_mutex_operation(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<TypedValue<'ctx>, Diagnostic> {
+        let mutex = self.emit_expression(&args[0])?;
+        let control = self
+            .builder
+            .build_extract_value(mutex.value.unwrap().into_struct_value(), 0, "mutex.control")
+            .map_err(|e| e.to_string())?
+            .into_pointer_value();
+        let runtime = self.thread_runtime(if name == "__std_mutex_lock" {
+            "vaca_mutex_lock"
+        } else {
+            "vaca_mutex_unlock"
+        })?;
+        self.builder
+            .build_call(runtime, &[control.into()], "")
+            .map_err(|e| e.to_string())?;
+        Ok(TypedValue {
+            value: None,
+            ty: ValueType::Unit,
+        })
+    }
+
+    pub(in crate::codegen) fn emit_mutex_intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<TypedValue<'ctx>>, Diagnostic> {
+        match name {
+            "__std_mutex_new" => self.emit_mutex_new(span).map(Some),
+            "__std_mutex_lock" | "__std_mutex_unlock" => {
+                self.emit_mutex_operation(name, args).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 
     pub(in crate::codegen) fn emit_thread_intrinsic(

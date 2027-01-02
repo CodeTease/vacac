@@ -134,6 +134,21 @@ pub const INTRINSICS: &[IntrinsicSpec] = &[
         signature: None,
     },
     IntrinsicSpec {
+        name: "__std_mutex_new",
+        module: "std::sync",
+        signature: None,
+    },
+    IntrinsicSpec {
+        name: "__std_mutex_lock",
+        module: "std::sync",
+        signature: None,
+    },
+    IntrinsicSpec {
+        name: "__std_mutex_unlock",
+        module: "std::sync",
+        signature: None,
+    },
+    IntrinsicSpec {
         name: "__std_vec_reserve",
         module: "std::vec",
         signature: None,

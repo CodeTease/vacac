@@ -3548,7 +3548,10 @@ impl Checker {
     ) -> Result<bool, Diagnostic> {
         if let ValueType::Struct(index) = ty {
             let name = &self.structs[index].name;
-            if name == "std::thread::Thread" || name.starts_with("std::thread::Thread::<") {
+            if name == "std::thread::Thread"
+                || name.starts_with("std::thread::Thread::<")
+                || name == "std::sync::Mutex"
+            {
                 return Ok(true);
             }
         }
@@ -3616,6 +3619,13 @@ impl Checker {
         };
         let name = &self.structs[index].name;
         name == "std::thread::Thread" || name.starts_with("std::thread::Thread::<")
+    }
+
+    pub(super) fn is_sync_mutex(&self, ty: ValueType) -> bool {
+        let ValueType::Struct(index) = ty else {
+            return false;
+        };
+        self.structs[index].name == "std::sync::Mutex"
     }
 
     pub(super) fn type_from_value(&self, ty: ValueType) -> Type {

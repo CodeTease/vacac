@@ -12,6 +12,10 @@ impl<'ctx> Codegen<'ctx> {
         let mut codegen = Self::new(context, "vaca");
         codegen.precise_gc = precise_gc;
         codegen.finalize_gc = finalize_gc;
+        codegen.threads_enabled = program
+            .functions
+            .iter()
+            .any(|function| function.name.starts_with("std::thread::spawn"));
         codegen.record_program_symbols(program);
         if precise_gc {
             codegen.reject_runtime_libc_collisions(
@@ -202,6 +206,7 @@ impl<'ctx> Codegen<'ctx> {
             extern_symbols: HashMap::default(),
             precise_gc: false,
             finalize_gc: false,
+            threads_enabled: false,
             gc_frame: gc::GcFrame::default(),
             pending_gc_frames: Vec::new(),
             gc_scanners: HashMap::default(),

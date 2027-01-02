@@ -16,3 +16,4 @@ mod debug;
 mod gc;
 mod task;
 mod thread;
+mod sync;

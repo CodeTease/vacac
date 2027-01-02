@@ -1,5 +1,23 @@
 use super::common::{assert_compile_error, compile_and_run, run_compiler_with_args};
 use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn native_helper() -> PathBuf {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/compiler/thread_helper.c");
+    let object = std::env::temp_dir().join(format!("vacac-thread-helper-{}.o", std::process::id()));
+    let status = Command::new("cc")
+        .args([
+            "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-c",
+        ])
+        .arg(source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    object
+}
 
 fn assert_success(source: &str, name: &str, stdout: &str) {
     let output = compile_and_run(source, name);
@@ -86,6 +104,131 @@ fn dropped_thread_handles_are_drained_during_shutdown() {
         "threads-dropped-drain",
         "drained\n",
     );
+}
+
+#[test]
+fn vaca_threads_execute_in_parallel() {
+    let object = native_helper();
+    let (dir, output) = run_compiler_with_args(
+        r#"
+        use std::thread;
+        extern "C" fn thread_test_barrier() -> unit;
+
+        fn rendezvous() -> i64 {
+            thread_test_barrier();
+            7
+        }
+
+        fn main() -> i64 {
+            const first = thread::spawn(rendezvous);
+            const second = thread::spawn(rendezvous);
+            thread::join(first) + thread::join(second) - 14
+        }
+    "#,
+        "threads-native-barrier",
+        &["--run", "--link-object", object.to_str().unwrap()],
+    );
+    assert!(
+        output.status.success(),
+        "status: {:?}, stdout: {}, stderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_file(object);
+}
+
+#[test]
+fn threaded_allocation_churn_survives_gc_at_o0_and_o3() {
+    let source = include_str!("gc/threads.vca");
+    for optimization in ["-O0", "-O3"] {
+        let (dir, output) =
+            run_compiler_with_args(source, "threads-gc-churn", &["--run", optimization]);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "160\n160\n");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn shared_vectors_and_mutex_protected_globals_keep_their_invariants() {
+    assert_success(
+        r#"
+        use std::thread;
+        use std::sync;
+
+        let total = 0;
+
+        fn main() -> i64 {
+            const shared: Vec<i64> = vec_new();
+            const mutex = sync::mutex_new();
+            const first = thread::spawn(fn() -> unit {
+                for value in 0..250 {
+                    vec_push(shared, 1);
+                    sync::with_lock(mutex, fn() -> unit { total = total + 1; });
+                }
+            });
+            const second = thread::spawn(fn() -> unit {
+                for value in 0..250 {
+                    vec_push(shared, 2);
+                    sync::with_lock(mutex, fn() -> unit { total = total + 1; });
+                }
+            });
+            const third = thread::spawn(fn() -> unit {
+                for value in 0..250 {
+                    vec_push(shared, 3);
+                    sync::with_lock(mutex, fn() -> unit { total = total + 1; });
+                }
+            });
+            thread::join(first);
+            thread::join(second);
+            thread::join(third);
+            print_i64(len(shared));
+            let sum = 0;
+            for value in shared { sum = sum + value; }
+            print_i64(sum);
+            print_i64(total);
+            if len(shared) != 750 || sum != 1500 || total != 750 { return 1; }
+            0
+        }
+    "#,
+        "threads-shared-state",
+        "750\n1500\n750\n",
+    );
+}
+
+#[test]
+fn managed_data_guards_are_emitted_only_for_thread_users() {
+    let plain = "fn main() -> i64 { const values: Vec<i64> = vec_new(); vec_push(values, 1); len(values) - 1 }";
+    let (plain_dir, plain_output) =
+        run_compiler_with_args(plain, "thread-guards-plain", &["--emit-llvm", "plain.ll"]);
+    assert!(plain_output.status.success());
+    let plain_ir = fs::read_to_string(plain_dir.join("plain.ll")).unwrap();
+    assert!(!plain_ir.contains("vaca_thread_data_lock"));
+    let _ = fs::remove_dir_all(plain_dir);
+
+    let (thread_dir, thread_output) = run_compiler_with_args(
+        r#"
+        use std::thread;
+        fn main() -> i64 {
+            const values: Vec<i64> = vec_new();
+            const worker = thread::spawn(fn() -> unit { vec_push(values, 1); });
+            thread::join(worker);
+            len(values) - 1
+        }
+    "#,
+        "thread-guards-enabled",
+        &["--emit-llvm", "thread.ll"],
+    );
+    assert!(thread_output.status.success());
+    let thread_ir = fs::read_to_string(thread_dir.join("thread.ll")).unwrap();
+    assert!(thread_ir.contains("vaca_thread_data_lock"));
+    let _ = fs::remove_dir_all(thread_dir);
 }
 
 #[test]

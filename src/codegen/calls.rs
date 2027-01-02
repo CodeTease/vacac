@@ -293,6 +293,7 @@ impl<'ctx> Codegen<'ctx> {
             } else {
                 None
             };
+            self.emit_managed_data_lock()?;
             self.emit_vec_push(
                 header,
                 element,
@@ -302,6 +303,7 @@ impl<'ctx> Codegen<'ctx> {
                 runtime,
                 scanner,
             )?;
+            self.emit_managed_data_unlock()?;
             return Ok(TypedValue {
                 value: None,
                 ty: ValueType::Unit,
@@ -332,6 +334,7 @@ impl<'ctx> Codegen<'ctx> {
                 ));
             }
             let runtime = self.vector_runtime("truncate")?;
+            self.emit_managed_data_lock()?;
             self.builder
                 .build_call(
                     runtime,
@@ -342,6 +345,7 @@ impl<'ctx> Codegen<'ctx> {
                     "vec.truncate",
                 )
                 .map_err(|error| error.to_string())?;
+            self.emit_managed_data_unlock()?;
             return Ok(TypedValue {
                 value: None,
                 ty: ValueType::Unit,
@@ -372,6 +376,7 @@ impl<'ctx> Codegen<'ctx> {
                 ));
             }
             let runtime = self.vector_runtime("reserve")?;
+            self.emit_managed_data_lock()?;
             self.builder
                 .build_call(
                     runtime,
@@ -385,6 +390,7 @@ impl<'ctx> Codegen<'ctx> {
                     "vec.reserve",
                 )
                 .map_err(|error| error.to_string())?;
+            self.emit_managed_data_unlock()?;
             return Ok(TypedValue {
                 value: None,
                 ty: ValueType::Unit,
@@ -403,6 +409,7 @@ impl<'ctx> Codegen<'ctx> {
                     .i64_type()
                     .const_int(u64::from(self.array_shapes[index].length), false),
                 ValueType::Vector(_) => {
+                    self.emit_managed_data_lock()?;
                     let header = value
                         .value
                         .ok_or("vector has no handle")?
@@ -419,10 +426,13 @@ impl<'ctx> Codegen<'ctx> {
                         .builder
                         .build_struct_gep(header_type, header, 1, "vec.len.ptr")
                         .map_err(|error| error.to_string())?;
-                    self.builder
+                    let length = self
+                        .builder
                         .build_load(self.i64_type(), length_ptr, "vec.len")
                         .map_err(|error| error.to_string())?
-                        .into_int_value()
+                        .into_int_value();
+                    self.emit_managed_data_unlock()?;
+                    length
                 }
                 _ => {
                     return Err(Diagnostic::at(
@@ -435,6 +445,13 @@ impl<'ctx> Codegen<'ctx> {
                 value: Some(length.into()),
                 ty: ValueType::I64,
             });
+        }
+        if matches!(
+            name,
+            "__std_mutex_new" | "__std_mutex_lock" | "__std_mutex_unlock"
+        ) && let Some(value) = self.emit_mutex_intrinsic(name, args, span)?
+        {
+            return Ok(value);
         }
         if matches!(
             name,

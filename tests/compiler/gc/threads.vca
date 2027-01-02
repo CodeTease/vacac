@@ -1,0 +1,30 @@
+use std::thread;
+use std::gc;
+
+fn churn(shared: Vec<str>) -> i64 {
+    const local: Vec<str> = vec_new();
+    for index in 0..40 {
+        vec_push(local, "local:" + "payload");
+        vec_push(shared, "shared:" + "payload");
+        if index % 7 == 0 { gc::collect(); }
+    }
+    len(local)
+}
+
+fn main() -> i64 {
+    const shared: Vec<str> = vec_new();
+    const first = thread::spawn(fn() -> i64 { churn(shared) });
+    const second = thread::spawn(fn() -> i64 { churn(shared) });
+    const third = thread::spawn(fn() -> i64 { churn(shared) });
+    const fourth = thread::spawn(fn() -> i64 { churn(shared) });
+    const total = thread::join(first) + thread::join(second)
+        + thread::join(third) + thread::join(fourth);
+    print_i64(total);
+    print_i64(len(shared));
+    if total != 160 || len(shared) != 160 { return 1; }
+    for value in shared {
+        if value != "shared:payload" { return 2; }
+    }
+    gc::collect();
+    0
+}

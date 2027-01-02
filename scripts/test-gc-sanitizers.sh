@@ -279,7 +279,7 @@ build_helpers() {
     done
 
     if (( use_asan )); then
-        for runtime_source in gc.c stdlib.c concurrency.c; do
+        for runtime_source in gc.c stdlib.c concurrency.c threads.c; do
             local base="${runtime_source%.c}"
             printf '[runtime] %s (asan/ubsan)\n' "$runtime_source"
             "$CC" -std=c11 -O2 -g -fsanitize=address,undefined \
@@ -378,6 +378,7 @@ run_asan() {
         "$work_dir/helpers/gc.asan.o"
         "$work_dir/helpers/stdlib.asan.o"
         "$work_dir/helpers/concurrency.asan.o"
+        "$work_dir/helpers/threads.asan.o"
     )
     if ! "$CC" -std=c11 -O2 -g -fsanitize=address,undefined \
         -fno-omit-frame-pointer "${inputs[@]}" -lm -pthread -o "$executable"; then

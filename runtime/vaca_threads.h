@@ -23,8 +23,12 @@ struct VacaThread {
 /* Initialize/shutdown the process-wide registry. Shutdown rejects new spawns,
  * waits for running threads, and returns only after their managed stacks have
  * been detached. It is called before collector finalization. */
-void vaca_thread_init(void);
+void vaca_thread_init(int multithreaded);
 void vaca_thread_shutdown(void);
+
+/* Recursive managed-container guards emitted only in thread-using programs. */
+void vaca_thread_data_lock(void);
+void vaca_thread_data_unlock(void);
 
 /* Start control->entry on a new registered Vaca mutator. Returns nonzero for
  * shutdown, allocation, root-registration, or pthread creation failure. */
@@ -34,6 +38,12 @@ int vaca_thread_start(VacaThread *control);
  * and concurrent joins are valid. NULL reports self-join or invalid state. */
 void *vaca_thread_join(VacaThread *control);
 void vaca_thread_yield(void);
+
+/* Managed opaque mutex controls. The control prefix is one native-state
+ * pointer; result/value storage remains entirely in generated Vaca code. */
+int vaca_mutex_init(void *control);
+void vaca_mutex_lock(void *control);
+void vaca_mutex_unlock(void *control);
 
 #ifdef __cplusplus
 }

@@ -35,6 +35,9 @@ typedef struct ThreadState {
 
 static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t registry_empty = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t managed_data_mutex = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local unsigned managed_data_depth;
+static int managed_data_enabled;
 static ThreadState *running_threads;
 static _Thread_local VacaThread *current_thread;
 static size_t running_count;
@@ -143,10 +146,42 @@ static void *thread_trampoline(void *argument) {
     return NULL;
 }
 
-void vaca_thread_init(void) {
+void vaca_thread_init(int multithreaded) {
+    managed_data_enabled = multithreaded;
     pthread_mutex_lock(&registry_lock);
     accepting_threads = 1;
     pthread_mutex_unlock(&registry_lock);
+}
+
+void vaca_thread_data_lock(void) {
+    if (!managed_data_enabled) {
+        return;
+    }
+    if (managed_data_depth) {
+        ++managed_data_depth;
+        return;
+    }
+    if (vaca_gc_blocked_enter) {
+        vaca_gc_blocked_enter();
+    }
+    pthread_mutex_lock(&managed_data_mutex);
+    if (vaca_gc_blocked_exit) {
+        vaca_gc_blocked_exit();
+    }
+    managed_data_depth = 1;
+}
+
+void vaca_thread_data_unlock(void) {
+    if (!managed_data_enabled) {
+        return;
+    }
+    if (!managed_data_depth) {
+        fputs("vaca_thread_data_unlock: unbalanced managed-data guard\n", stderr);
+        abort();
+    }
+    if (--managed_data_depth == 0) {
+        pthread_mutex_unlock(&managed_data_mutex);
+    }
 }
 
 int vaca_thread_start(VacaThread *control) {
@@ -229,6 +264,61 @@ void *vaca_thread_join(VacaThread *control) {
 
 void vaca_thread_yield(void) {
     (void)sched_yield();
+}
+
+typedef struct {
+    pthread_mutex_t mutex;
+} MutexState;
+
+static void finalize_mutex(void *control) {
+    void **native_state = control;
+    MutexState *state = *native_state;
+    if (state) {
+        pthread_mutex_destroy(&state->mutex);
+        free(state);
+        *native_state = NULL;
+    }
+}
+
+int vaca_mutex_init(void *control) {
+    if (!control) {
+        return 1;
+    }
+    MutexState *state = calloc(1, sizeof(*state));
+    if (!state) {
+        return 1;
+    }
+    if (pthread_mutex_init(&state->mutex, NULL) != 0) {
+        free(state);
+        return 1;
+    }
+    *(void **)control = state;
+    if (gc_api_complete()) {
+        vaca_gc_set_finalizer(control, finalize_mutex);
+    }
+    return 0;
+}
+
+void vaca_mutex_lock(void *control) {
+    if (!control || !*(void **)control) {
+        abort();
+    }
+    MutexState *state = *(MutexState **)control;
+    if (vaca_gc_blocked_enter) {
+        vaca_gc_blocked_enter();
+    }
+    pthread_mutex_lock(&state->mutex);
+    if (vaca_gc_blocked_exit) {
+        vaca_gc_blocked_exit();
+    }
+}
+
+void vaca_mutex_unlock(void *control) {
+    if (!control || !*(void **)control) {
+        abort();
+    }
+    MutexState *state = *(MutexState **)control;
+    pthread_mutex_unlock(&state->mutex);
 }
 
 void vaca_thread_shutdown(void) {
